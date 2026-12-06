@@ -762,6 +762,39 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // M26: a writable capability-native shell — `ls` / `touch` / `cat` over a
+    // writable easyfs server, all through capability endpoints + a data page.
+    serial::write_str("[mk] M26: writable cap-native shell (touch a file)\n");
+    {
+        let fs_img = unsafe {
+            let s = &_binary_build_fswrite_elf_start as *const u8;
+            let e = &_binary_build_fswrite_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let sh_img = unsafe {
+            let s = &_binary_build_shell2_elf_start as *const u8;
+            let e = &_binary_build_shell2_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let fs = sched::spawn(fs_img).expect("spawn writable fs backend");
+        let sh = sched::spawn(sh_img).expect("spawn shell2");
+        let blk = object::create(object::ObjType::Block).expect("m26 blk");
+        let page = object::create(object::ObjType::SharedPage).expect("m26 page");
+        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(sh, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(sh, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(sh, ObjKind::Endpoint(51), Rights::RECV, 0);
+        serial::write_str("[mk]   shell2 session:\n");
+        sched::run();
+    }
+    pass(
+        sched::SHELL2_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "cap-native shell ran ls/touch/cat on a writable fs (created a file)",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -905,6 +938,8 @@ extern "C" {
     static _binary_build_fswrite_elf_end: u8;
     static _binary_build_fswriteclient_elf_start: u8;
     static _binary_build_fswriteclient_elf_end: u8;
+    static _binary_build_shell2_elf_start: u8;
+    static _binary_build_shell2_elf_end: u8;
 }
 
 fn run_virtio_demo() {

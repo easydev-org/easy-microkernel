@@ -37,6 +37,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M23** | Multi-cap message: a mount server transfers a complete fs handle (data page + req/reply endpoint caps) in one IPC message | ✅ |
 | **M24** | Block write path: virtio-blk write; a ring-3 task with a `Block` WRITE cap writes a real disk sector (verified persisted in the image file) | ✅ |
 | **M25** | Writable easyfs: a ring-3 task creates a file on disk (superblock + data sector updated); kernel re-reads the image to confirm persistence | ✅ |
+| **M26** | Writable cap-native shell: `ls`/`touch`/`cat` over a writable fs server, creating and reading a file from the shell | ✅ |
 
 ## Layout
 
@@ -270,6 +271,10 @@ RUST-MK-M1-OK
   `SYS_BLK_WRITE`, and writes the file's data sector; `ls` immediately reflects the
   new file and its content reads back correctly. Verified end-to-end: the on-host
   disk image's superblock now reports 4 files and the new file's bytes are on disk.
+- **Writable shell (M26):** the capability-native shell now runs `ls`, `touch`
+  and `cat` against a writable fs server. Typing `touch notes.txt` creates a file
+  on disk, the next `ls` shows it, and `cat` reads it back — all through the same
+  capability endpoints + shared data page, no POSIX.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -341,5 +346,8 @@ RUST-MK-M1-OK
   server appends a superblock entry (flushed to sector 0) and writes the data
   sector; `ls` grows and the content reads back; the kernel re-reads the image to
   confirm the new file persisted.
-- **Next**: file append/truncate + multi-sector files; virtio-net server; a
-  name-keyed mount table; a real shell command (`touch`/`echo >`).
+- ~~**M26**~~: ✅ writable capability-native shell — `ls`/`touch`/`cat` over a
+  writable fs server: the shell lists files, `touch` creates one on disk, `ls`
+  reflects it, and `cat` reads it back.
+- **Next**: `echo > file` / append / truncate; virtio-net server; a name-keyed
+  mount table; multi-sector files.

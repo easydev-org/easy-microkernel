@@ -225,6 +225,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xB107 {
                 sched::FSWRITE_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xE203 {
+                sched::SHELL2_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
