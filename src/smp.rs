@@ -107,16 +107,19 @@ unsafe fn delay() {
     for _ in 0..5_000_000 { core::hint::spin_loop(); }
 }
 
-/// Bring up all APs in `ids` except `bsp_id`. Returns number launched.
+/// Bring up all APs in `ids` except `bsp_id`. Each AP gets its own stack.
 pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
     let cr3 = paging::read_cr3();
-    // Shared stack for the first AP; each AP could get its own (future).
-    place_trampoline(cr3, AP_STACK_BASE + AP_STACK_SIZE);
-    let mut sent = 0;
+    let mut sent = 0usize;
+    let mut stack_idx = 0u64;
     for &id in ids {
         if id == bsp_id {
             continue;
         }
+        // Place a fresh trampoline copy with this AP's stack top.
+        let stack_top = AP_STACK_BASE + (stack_idx + 1) * AP_STACK_SIZE;
+        place_trampoline(cr3, stack_top);
+        stack_idx += 1;
         unsafe {
             send_ipi(id, 0x000C_4500); // INIT assert
             delay();
