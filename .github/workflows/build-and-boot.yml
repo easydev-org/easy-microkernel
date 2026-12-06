@@ -66,6 +66,8 @@ jobs:
           ! grep -q "FAIL" serial.log
           grep -q "ACPI MADT reports CPUs; LAPIC enabled" serial.log
           grep -q "reached long mode and checked in" serial.log
+          grep -q "APs set up per-CPU GDT/TSS/IDT and entered the scheduler" serial.log
+          grep -q "multiple cores executing in parallel" serial.log
           grep -q "ring-3 net driver initialised the device" serial.log
           grep -q "ring-3 virtio-blk driver read a sector" serial.log
           grep -q "writable fs (via ring-3 driver)" serial.log
