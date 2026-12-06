@@ -1,0 +1,46 @@
+name: build-and-boot
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust bare-metal target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-none
+
+      - name: Install toolchain + qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential qemu-system-x86
+
+      - name: Build kernel
+        run: ./build.sh
+
+      - name: Boot on qemu -machine microvm and collect serial output
+        run: |
+          # GitHub runners have KVM; fall back to TCG if unavailable.
+          ACCEL=tcg
+          if [ -r /dev/kvm ]; then ACCEL=kvm; fi
+          echo "using accel=$ACCEL"
+          timeout 60 qemu-system-x86_64 \
+            -machine microvm,accel=$ACCEL -m 256M -nographic -no-reboot \
+            -serial mon:stdio -kernel build/kernel.elf \
+            > serial.log 2>&1 || true
+          echo "===== serial output ====="
+          cat serial.log
+          echo "===== assertions ====="
+          grep -q "RUST-MK-OK" serial.log
+          grep -q "RUST-MK-M1-OK" serial.log
+          ! grep -q "FAIL" serial.log
+          passes=$(grep -c "PASS" serial.log)
+          echo "PASS count: $passes"
+          test "$passes" -ge 20
