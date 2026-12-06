@@ -34,6 +34,18 @@ pub const MEM_RAM: u32 = 1;
 /// Parse the boot info pointer. Returns the (base, len) of the RAM region with
 /// the highest address — on microvm that is the bulk of guest memory, since the
 /// low 1 MiB..~16 MiB holds the kernel image and reserved areas.
+/// RSDP physical address from PVH start_info (0 if absent).
+pub fn rsdp_addr(start_info: u64) -> u64 {
+    if start_info == 0 {
+        return 0;
+    }
+    let si = unsafe { &*(start_info as *const HvmStartInfo) };
+    if si.magic != PVH_MAGIC {
+        return 0;
+    }
+    si.rsdp_paddr
+}
+
 pub fn find_main_ram(start_info: u64) -> Option<(u64, u64, u32)> {
     if start_info == 0 {
         return None;

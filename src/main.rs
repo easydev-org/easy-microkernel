@@ -6,10 +6,12 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 mod boot;
+mod acpi;
 mod cap;
 mod clock;
-mod elf;
-mod gdt;
+mod cpu;
+mod sync;
+mod elf;mod gdt;
 mod heap;
 mod idt;
 mod ipc;
@@ -98,6 +100,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 
     pass(heap::selftest(), "heap alloc: Box + Vec(1000) round-trip");
     pmm::report();
+
+    // ---- SMP: platform CPU topology from ACPI MADT ----
+    serial::write_str("[mk] SMP: ACPI CPU topology\n");
+    {
+        let rsdp = boot::rsdp_addr(start_info);
+        serial::write_str("[mk]   rsdp=");
+        serial::write_hex(rsdp);
+        serial::write_str("\n");
+        match acpi::parse(rsdp) {
+            Some(t) => {
+                serial::write_str("[mk]   this CPU lapic_id=");
+                serial::write_u32(crate::cpu::lapic_id() as u32);
+                serial::write_str("\n");
+                pass(t.cpu_count >= 1, "ACPI MADT reports CPU count and LAPIC base");
+            }
+            None => pass(false, "ACPI MADT parsed"),
+        }
+    }
 
     // ---- M2c: static ELF loader (load + run a self-contained server image) ----
     serial::write_str("[mk] M2c: static ELF loader\n");

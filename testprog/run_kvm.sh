@@ -31,7 +31,7 @@ trap cleanup EXIT
 
 # qemu connects to the peer as a socket netdev client.
 qemu-system-x86_64 \
-  -machine microvm,accel=kvm -cpu host \
+  -machine microvm,accel=kvm -cpu host -smp 4 \
   -m 256M -nographic -no-reboot -serial mon:stdio \
   -drive id=hd0,file="$DISK",if=none,format=raw \
   -device virtio-blk-device,drive=hd0 \
