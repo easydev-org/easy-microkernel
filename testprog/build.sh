@@ -77,6 +77,10 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
     -o "$OUT/fswriteclient.elf" fswriteclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/shell2.elf" shell2.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/netserver.elf" netserver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/netclient.elf" netclient.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
@@ -102,6 +106,8 @@ ld -r -b binary -o "$OUT/blkwrite_elf.o" "$OUT/blkwrite.elf"
 ld -r -b binary -o "$OUT/fswrite_elf.o" "$OUT/fswrite.elf"
 ld -r -b binary -o "$OUT/fswriteclient_elf.o" "$OUT/fswriteclient.elf"
 ld -r -b binary -o "$OUT/shell2_elf.o" "$OUT/shell2.elf"
+ld -r -b binary -o "$OUT/netserver_elf.o" "$OUT/netserver.elf"
+ld -r -b binary -o "$OUT/netclient_elf.o" "$OUT/netclient.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"

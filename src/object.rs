@@ -19,6 +19,7 @@ pub enum ObjType {
     Endpoint,
     SharedPage,
     Block,
+    Net,
 }
 
 #[derive(Clone, Copy)]

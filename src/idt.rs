@@ -94,6 +94,7 @@ pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
 pub const SYS_BLK_WRITE: u64 = 35; // write a disk sector from a shared page via a Block WRITE cap
+pub const SYS_NET_SEND: u64 = 36; // send an Ethernet frame from a shared page via a Net cap
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -228,6 +229,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xE203 {
                 sched::SHELL2_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xC102 {
+                sched::NET_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
@@ -264,6 +268,7 @@ fn syscall(f: &mut TrapFrame) {
             let ty = match f.rdi {
                 0 => crate::object::ObjType::Endpoint,
                 2 => crate::object::ObjType::Block,
+                3 => crate::object::ObjType::Net,
                 _ => crate::object::ObjType::SharedPage,
             };
             let rights = crate::cap::Rights(f.rsi as u8);
@@ -273,6 +278,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Endpoint => crate::cap::ObjKind::Endpoint(id),
                         crate::object::ObjType::SharedPage => crate::cap::ObjKind::SharedPage(id),
                         crate::object::ObjType::Block => crate::cap::ObjKind::Block(id),
+                        crate::object::ObjType::Net => crate::cap::ObjKind::Net(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -441,6 +447,32 @@ fn syscall(f: &mut TrapFrame) {
                 u64::MAX
             }
         }
+        SYS_NET_SEND => {
+            // rdi = Net cap slot, rsi = frame length, rdx = SharedPage cap slot.
+            // Sends the first `len` bytes of the page as one Ethernet frame.
+            let net_slot = f.rdi as usize;
+            let len = f.rsi as usize;
+            let page_slot = f.rdx as usize;
+            let net_ok = matches!(
+                unsafe { sched::TASKS[tid].caps.get(net_slot) },
+                Some(c) if matches!(c.kind, crate::cap::ObjKind::Net(_)) && c.rights.contains(crate::cap::Rights::WRITE)
+            );
+            let frame = match unsafe { sched::TASKS[tid].caps.get(page_slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => crate::object::shared_frame(id),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !net_ok {
+                u64::MAX
+            } else if let Some(fr) = frame {
+                let data = unsafe { core::slice::from_raw_parts(fr as *const u8, len.min(1514)) };
+                if crate::virtio::net_send(data) { 0 } else { 1 }
+            } else {
+                u64::MAX
+            }
+        }
         SYS_CAP_LAST => {
             let s = unsafe { sched::TASKS[tid].last_recv_slot };
             if s < 0 { u64::MAX } else { s as u64 }
@@ -457,6 +489,7 @@ fn syscall(f: &mut TrapFrame) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
                         (2, crate::cap::ObjKind::Block(x)) => any || x == id,
+                        (3, crate::cap::ObjKind::Net(x)) => any || x == id,
                         _ => false,
                     };
                     if m {

@@ -38,6 +38,7 @@ jobs:
             -serial mon:stdio -kernel build/kernel.elf \
             -drive id=hd0,file=disk.img,if=none,format=raw \
             -device virtio-blk-device,drive=hd0 \
+            -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
             > serial.log 2>&1 || true
           echo "===== serial output ====="
           cat serial.log

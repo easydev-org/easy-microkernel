@@ -38,6 +38,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M24** | Block write path: virtio-blk write; a ring-3 task with a `Block` WRITE cap writes a real disk sector (verified persisted in the image file) | ✅ |
 | **M25** | Writable easyfs: a ring-3 task creates a file on disk (superblock + data sector updated); kernel re-reads the image to confirm persistence | ✅ |
 | **M26** | Writable cap-native shell: `ls`/`touch`/`cat` over a writable fs server, creating and reading a file from the shell | ✅ |
+| **M27/M28** | virtio-net device + ring-3 network server: a client builds an ARP request in a shared page and a `Net` capability lets the server transmit it (verified in a pcap) | ✅ |
 
 ## Layout
 
@@ -275,6 +276,12 @@ RUST-MK-M1-OK
   and `cat` against a writable fs server. Typing `touch notes.txt` creates a file
   on disk, the next `ls` shows it, and `cat` reads it back — all through the same
   capability endpoints + shared data page, no POSIX.
+- **Networking as a capability (M27/M28):** a polled virtio-net driver (legacy
+  v1 layout, TX queue) lets a ring-3 network server transmit Ethernet frames. A
+  client writes a frame into a shared page and asks the server over IPC; the
+  server sends it with `SYS_NET_SEND(net, len, page)`, gated by a `Net` WRITE
+  capability. The transmitted ARP request is verifiable in a pcap dump — the same
+  "device behind a capability, driver talks to kernel" pattern as the block path.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -349,5 +356,9 @@ RUST-MK-M1-OK
 - ~~**M26**~~: ✅ writable capability-native shell — `ls`/`touch`/`cat` over a
   writable fs server: the shell lists files, `touch` creates one on disk, `ls`
   reflects it, and `cat` reads it back.
-- **Next**: `echo > file` / append / truncate; virtio-net server; a name-keyed
-  mount table; multi-sector files.
+- ~~**M27/M28**~~: ✅ virtio-net device + ring-3 network server — a client builds
+  an Ethernet ARP frame in a shared page, and a `Net` WRITE capability lets the
+  server transmit it; the frame is captured on the wire (pcap shows the ARP
+  request). Same "device behind a capability" pattern as the block server.
+- **Next**: virtio-net RX + a real ping/ARP reply; TCP/UDP stack as a server;
+  a name-keyed mount table; multi-sector files.

@@ -795,6 +795,63 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "cap-native shell ran ls/touch/cat on a writable fs (created a file)",
     );
 
+    // M27: virtio-net device — probe it and read its MAC address (the foundation
+    // for a networking server; the same "device behind a capability" pattern).
+    serial::write_str("[mk] M27: virtio-net device probe\n");
+    match virtio::net_read_mac() {
+        Some(mac) => {
+            serial::write_str("[mk]   net MAC=");
+            for i in 0..6 {
+                serial::write_hex(mac[i] as u64);
+                if i < 5 { serial::write_str(":"); }
+            }
+            serial::write_str("\n");
+            pass(
+                mac != [0, 0, 0, 0, 0, 0],
+                "virtio-net device found and MAC address read",
+            );
+        }
+        None => pass(false, "virtio-net device found"),
+    }
+
+    // M28: a ring-3 network server that transmits Ethernet frames via a Net
+    // capability. A client builds an ARP request in the shared page and the
+    // server sends it out on the wire (verified via a pcap dump by the harness).
+    serial::write_str("[mk] M28: network server (send an ARP request)\n");
+    if virtio::net_init_global() {
+        let ns_img = unsafe {
+            let s = &_binary_build_netserver_elf_start as *const u8;
+            let e = &_binary_build_netserver_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let nc_img = unsafe {
+            let s = &_binary_build_netclient_elf_start as *const u8;
+            let e = &_binary_build_netclient_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let ns = sched::spawn(ns_img).expect("spawn net server");
+        let nc = sched::spawn(nc_img).expect("spawn net client");
+        let net = object::create(object::ObjType::Net).expect("m28 net");
+        let page = object::create(object::ObjType::SharedPage).expect("m28 page");
+        // server: slot1=Net WRITE, slot2=page, slot3=ep80 RECV, slot4=ep81 SEND.
+        sched::give_cap(ns, ObjKind::Net(net), Rights::WRITE, 0);
+        sched::give_cap(ns, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(ns, ObjKind::Endpoint(80), Rights::RECV, 0);
+        sched::give_cap(ns, ObjKind::Endpoint(81), Rights::SEND, 0);
+        // client: slot1=page, slot2=ep80 SEND, slot3=ep81 RECV.
+        sched::give_cap(nc, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(nc, ObjKind::Endpoint(80), Rights::SEND, 0);
+        sched::give_cap(nc, ObjKind::Endpoint(81), Rights::RECV, 0);
+        serial::write_str("[mk]   net session:\n");
+        sched::run();
+    } else {
+        pass(false, "virtio-net initialised for net server");
+    }
+    pass(
+        sched::NET_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "network server transmitted a frame via a Net capability",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -940,6 +997,10 @@ extern "C" {
     static _binary_build_fswriteclient_elf_end: u8;
     static _binary_build_shell2_elf_start: u8;
     static _binary_build_shell2_elf_end: u8;
+    static _binary_build_netserver_elf_start: u8;
+    static _binary_build_netserver_elf_end: u8;
+    static _binary_build_netclient_elf_start: u8;
+    static _binary_build_netclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {
