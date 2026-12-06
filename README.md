@@ -25,6 +25,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M10** | Declarative capability topology + atomic switch: plan reconcile (mint/revoke/unchanged), idempotent re-apply | ✅ |
 | **M11** | Two-phase atomic apply (plan-first, reject-on-infeasible, no partial effects) + `SYS_TOPO_APPLY` user-space interface | ✅ |
 | **M12** | Shared-page objects bound to physical frames; zero-copy mapping into multiple tasks (`SYS_SHARED_MAP`) | ✅ |
+| **M13** | `fs` resource server (ring-3 ramdisk) serving files through the shared-page data plane; IPC carries only request/length | ✅ |
 
 ## Layout
 
@@ -197,6 +198,11 @@ RUST-MK-M1-OK
   space via `SYS_SHARED_MAP`. Two tasks exchange data by writing/reading the
   shared frame directly — IPC carries only the capability (authorization) and a
   signal, never the data. Destroying the object frees the frame.
+- **Filesystem as a service (M13):** a ring-3 ramdisk server serves files over the
+  shared-page data plane. A client sends a file id (IPC), the server writes the
+  file bytes into the shared frame and replies with the length (IPC); the client
+  reads the bytes straight from the shared frame. **No file data crosses IPC** —
+  the same pattern `fs`/`net` servers use for bulk transfer.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -236,5 +242,7 @@ RUST-MK-M1-OK
   infeasible with zero partial effects) + `SYS_TOPO_APPLY` user-space interface.
 - ~~**M12**~~: ✅ shared-page objects bound to physical frames, mapped zero-copy
   into multiple tasks (`SYS_SHARED_MAP`); data never crosses IPC.
-- **Next**: `fs`/`net` resource servers on top of the shared-page data plane;
-  a POSIX-shaped cap-native shell; topology generations + rollback.
+- ~~**M13**~~: ✅ `fs` resource server (ring-3 ramdisk) serving files through the
+  shared-page data plane; IPC carries only the request id and length.
+- **Next**: `net` server on the same data plane; a POSIX-shaped cap-native shell;
+  topology generations + rollback; unmap-from-all on destroy.

@@ -293,6 +293,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "shared-page object owns a physical frame",
     );
 
+    // M13: filesystem resource server + client over a shared-page data plane.
+    // File data lives in the shared frame; IPC carries only request id + length.
+    let fss_img = unsafe {
+        let s = &_binary_build_fsserver_elf_start as *const u8;
+        let e = &_binary_build_fsserver_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let fsc_img = unsafe {
+        let s = &_binary_build_fsclient_elf_start as *const u8;
+        let e = &_binary_build_fsclient_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let fss_tid = sched::spawn(fss_img).expect("spawn fs server");
+    let fsc_tid = sched::spawn(fsc_img).expect("spawn fs client");
+    let fs_page = object::create(object::ObjType::SharedPage).expect("create fs shared page");
+    // Both get the shared page in slot 1 (slot 0 = clock cap).
+    sched::give_cap(fss_tid, ObjKind::SharedPage(fs_page), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(fsc_tid, ObjKind::SharedPage(fs_page), Rights::READ | Rights::WRITE, 0);
+    // Server: RECV ep50, SEND ep51. Client: SEND ep50, RECV ep51.
+    sched::give_cap(fss_tid, ObjKind::Endpoint(50), Rights::RECV, 0);
+    sched::give_cap(fss_tid, ObjKind::Endpoint(51), Rights::SEND, 0);
+    sched::give_cap(fsc_tid, ObjKind::Endpoint(50), Rights::SEND, 0);
+    sched::give_cap(fsc_tid, ObjKind::Endpoint(51), Rights::RECV, 0);
+    pass(
+        sched::holds_obj_cap(fss_tid, fs_page) && sched::holds_obj_cap(fsc_tid, fs_page),
+        "fs server and client share one data-plane page",
+    );
+
     // Kernel-side cross-task revoke: create an object, hand its cap to two tasks,
     // destroy it, and confirm both task tables lost the cap.
     let obj = object::create(object::ObjType::SharedPage).expect("create shared-page object");
@@ -382,6 +410,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pass(
         sched::SHM_READER_OK.load(core::sync::atomic::Ordering::SeqCst),
         "writer and reader shared one physical frame zero-copy (no data via IPC)",
+    );
+
+    // M13: the fs client read all three files from the shared data-plane page.
+    pass(
+        sched::FS_CLIENT_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "fs server served all 3 files through the shared-page data plane",
     );
 
     // ---- M1 primitives: capability table + endpoint IPC ----
@@ -499,6 +533,10 @@ extern "C" {
     static _binary_build_shmwriter_elf_end: u8;
     static _binary_build_shmreader_elf_start: u8;
     static _binary_build_shmreader_elf_end: u8;
+    static _binary_build_fsserver_elf_start: u8;
+    static _binary_build_fsserver_elf_end: u8;
+    static _binary_build_fsclient_elf_start: u8;
+    static _binary_build_fsclient_elf_end: u8;
 }
 
 fn run_topology_demo() {

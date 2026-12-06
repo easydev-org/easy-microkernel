@@ -47,6 +47,10 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
     -o "$OUT/shmwriter.elf" shmwriter.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/shmreader.elf" shmreader.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/fsserver.elf" fsserver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/fsclient.elf" fsclient.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
@@ -57,6 +61,8 @@ ld -r -b binary -o "$OUT/objectdemo_elf.o" "$OUT/objectdemo.elf"
 ld -r -b binary -o "$OUT/topoclient_elf.o" "$OUT/topoclient.elf"
 ld -r -b binary -o "$OUT/shmwriter_elf.o" "$OUT/shmwriter.elf"
 ld -r -b binary -o "$OUT/shmreader_elf.o" "$OUT/shmreader.elf"
+ld -r -b binary -o "$OUT/fsserver_elf.o" "$OUT/fsserver.elf"
+ld -r -b binary -o "$OUT/fsclient_elf.o" "$OUT/fsclient.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"

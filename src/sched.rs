@@ -18,7 +18,7 @@ use crate::paging;
 use crate::serial;
 use crate::user;
 
-pub const MAX_TASKS: usize = 16;
+pub const MAX_TASKS: usize = 20;
 const KSTACK: usize = 32768;
 
 pub const ST_UNUSED: u8 = 0;
@@ -82,6 +82,7 @@ pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static FS_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);

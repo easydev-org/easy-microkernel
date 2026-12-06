@@ -166,6 +166,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xB002 {
                 sched::SHM_READER_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xD103 {
+                sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
