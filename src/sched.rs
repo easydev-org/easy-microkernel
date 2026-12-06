@@ -95,6 +95,7 @@ pub static MOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 pub static DYMOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static HANDLE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static BLKWRITE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static FSWRITE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);

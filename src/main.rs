@@ -704,6 +704,64 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // M25: writable filesystem — a ring-3 task creates a file on the disk, and
+    // the kernel independently re-reads the superblock to confirm it persisted.
+    serial::write_str("[mk] M25: writable easyfs (create a file on disk)\n");
+    {
+        let fs_img = unsafe {
+            let s = &_binary_build_fswrite_elf_start as *const u8;
+            let e = &_binary_build_fswrite_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let fc_img = unsafe {
+            let s = &_binary_build_fswriteclient_elf_start as *const u8;
+            let e = &_binary_build_fswriteclient_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let fs = sched::spawn(fs_img).expect("spawn fswrite server");
+        let fc = sched::spawn(fc_img).expect("spawn fswrite client");
+        let blk = object::create(object::ObjType::Block).expect("m25 blk");
+        let page = object::create(object::ObjType::SharedPage).expect("m25 page");
+        // server: slot1=Block RW, slot2=page, slot3=ep50 RECV, slot4=ep51 SEND.
+        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        // client: slot1=page, slot2=ep50 SEND, slot3=ep51 RECV.
+        sched::give_cap(fc, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fc, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(fc, ObjKind::Endpoint(51), Rights::RECV, 0);
+        serial::write_str("[mk]   writable fs session:\n");
+        sched::run();
+    }
+    pass(
+        sched::FSWRITE_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "client created a file on disk and read it back (ls grew, content matches)",
+    );
+    // Kernel re-reads the superblock: file count must now be 4, and the new
+    // file's bytes must be on disk.
+    {
+        let mut sb = [0u8; 512];
+        let ok = virtio::kernel_read_sector(0, &mut sb);
+        let cnt = if ok {
+            let mut v = 0u64;
+            for i in (8..16).rev() { v = (v << 8) | sb[i] as u64; }
+            v
+        } else { 0 };
+        serial::write_str("[mk]   superblock file count after create=");
+        serial::write_u32(cnt as u32);
+        serial::write_str("\n");
+        pass(ok && cnt >= 4, "superblock on disk shows the newly created file");
+        // The new file's data sector is (count-1)+1 = cnt; read it.
+        let mut db = [0u8; 512];
+        let dok = virtio::kernel_read_sector(cnt, &mut db);
+        let expect = b"created on easyos!";
+        pass(
+            dok && &db[..expect.len()] == expect,
+            "new file's content persisted to disk",
+        );
+    }
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -843,6 +901,10 @@ extern "C" {
     static _binary_build_mountclient_elf_end: u8;
     static _binary_build_blkwrite_elf_start: u8;
     static _binary_build_blkwrite_elf_end: u8;
+    static _binary_build_fswrite_elf_start: u8;
+    static _binary_build_fswrite_elf_end: u8;
+    static _binary_build_fswriteclient_elf_start: u8;
+    static _binary_build_fswriteclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {

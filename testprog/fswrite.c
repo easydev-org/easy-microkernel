@@ -1,0 +1,149 @@
+/* Writable filesystem server (ring 3) — easyfs with create.
+ *
+ * Same read protocol as fsdisk plus create:
+ *   req >= 0 : cat file id  -> reply=len; page[0..]=data; page[1024..]=name
+ *   req -2   : ls           -> reply=count; page[i*40..]=name[32]+len
+ *   req -3   : mount        -> page[0..]="easyfs", reply=1
+ *   req -4   : create begin -> page[0..32]=name, page[32..40]=len(u64)
+ *                              reply = new file id; page[40..]=data sector
+ *   req -5   : write data   -> whole page is the file's bytes; writes to the
+ *                              last-created file's data sector; reply=0
+ *   req -1   : stop
+ *
+ * On create it appends a table entry in memory and flushes the updated
+ * superblock (sector 0) to disk; write -5 flushes the data sector.
+ *
+ * Cap slots (0=clock): 1=Block(READ|WRITE), 2=page, 3=ep50 RECV, 4=ep51 SEND. */
+
+#define SYS_LOG 1
+#define SYS_EXIT 2
+#define SYS_SEND 10
+#define SYS_RECV 11
+#define SYS_SHARED_MAP 24
+#define SYS_BLK_READ 31
+#define SYS_BLK_WRITE 35
+
+#define BLK_SLOT 1
+#define PAGE_SLOT 2
+#define REQ_EP 50
+#define REP_EP 51
+#define MAX_FILES 8
+#define NAME_OFF 1024
+#define DIR_ENTRY 40
+#define SECSIZE 512
+
+static inline long sc1(long n, long a) {
+    long r;
+    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a) : "memory", "rcx", "r11");
+    return r;
+}
+static inline long sc3(long n, long a, long b, long c) {
+    long r;
+    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c)
+                     : "memory", "rcx", "r11");
+    return r;
+}
+static void sys_log(long t) { sc1(SYS_LOG, t); }
+static void sys_exit(void) { sc1(SYS_EXIT, 0); for (;;) {} }
+
+static unsigned long rd64(const unsigned char *p) {
+    unsigned long v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+static void wr64(unsigned char *p, unsigned long v) {
+    for (int i = 0; i < 8; i++) { p[i] = (unsigned char)(v & 0xff); v >>= 8; }
+}
+
+struct entry { unsigned long data_sector, length; char name[32]; };
+
+static struct entry ents[MAX_FILES];
+static unsigned long count;
+
+/* Build the superblock into the page and write it to sector 0. */
+static long flush_super(volatile unsigned char *page) {
+    for (int i = 0; i < SECSIZE; i++) page[i] = 0;
+    page[0]='E';page[1]='A';page[2]='S';page[3]='Y';page[4]='F';page[5]='S';page[6]='0';page[7]='1';
+    wr64((unsigned char*)(page + 8), count);
+    for (unsigned long i = 0; i < count; i++) {
+        unsigned char *e = (unsigned char*)(page + 16 + i*64);
+        for (int k = 0; k < 32; k++) e[k] = (unsigned char)ents[i].name[k];
+        wr64(e + 32, ents[i].data_sector);
+        wr64(e + 40, ents[i].length);
+    }
+    return sc3(SYS_BLK_WRITE, BLK_SLOT, 0, PAGE_SLOT);
+}
+
+long _start(void) {
+    sys_log(0xA001);                         /* FS_WR_UP */
+    long va = sc1(SYS_SHARED_MAP, PAGE_SLOT);
+    if (va <= 0) { sys_log(0xABAD); sys_exit(); }
+    volatile unsigned char *page = (volatile unsigned char *)va;
+
+    long rc = sc3(SYS_BLK_READ, BLK_SLOT, 0, PAGE_SLOT);
+    if (rc != 0) { sys_log(0xABAD); sys_exit(); }
+    if (!(page[0]=='E'&&page[1]=='A'&&page[2]=='S'&&page[3]=='Y')) { sys_log(0xABAD); sys_exit(); }
+    count = rd64((const unsigned char*)(page + 8));
+    if (count > MAX_FILES) count = MAX_FILES;
+    for (unsigned long i = 0; i < count; i++) {
+        const unsigned char *e = (const unsigned char*)(page + 16 + i*64);
+        ents[i].data_sector = rd64(e + 32);
+        ents[i].length = rd64(e + 40);
+        for (int k = 0; k < 32; k++) ents[i].name[k] = (char)e[k];
+    }
+    sys_log(0xA002);                         /* FS_WR_PARSED */
+    sys_log(0xA100 + (long)count);
+
+    long last_new = -1;
+    for (;;) {
+        long req = sc1(SYS_RECV, REQ_EP);
+        if (req == -1) break;
+        if (req == -2) {                     /* ls */
+            for (unsigned long i = 0; i < count; i++) {
+                unsigned char *d = (unsigned char*)(page + i*DIR_ENTRY);
+                for (int k = 0; k < 32; k++) d[k] = (unsigned char)ents[i].name[k];
+                wr64(d + 32, ents[i].length);
+            }
+            sc3(SYS_SEND, REP_EP, (long)count, -1);
+            continue;
+        }
+        if (req == -3) {                     /* mount */
+            const char *nm = "easyfs";
+            int k = 0; for (; nm[k]; k++) page[k] = (unsigned char)nm[k];
+            page[k] = 0; wr64((unsigned char*)(page + 16), count);
+            sc3(SYS_SEND, REP_EP, 1, -1);
+            continue;
+        }
+        if (req == -4) {                     /* create begin */
+            if (count >= MAX_FILES) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
+            struct entry *e = &ents[count];
+            for (int k = 0; k < 32; k++) e->name[k] = (char)page[k];
+            e->length = rd64((const unsigned char*)(page + 32));
+            e->data_sector = count + 1;       /* sectors 1.. are data */
+            long id = (long)count;
+            count++;
+            /* write the updated superblock back */
+            if (flush_super(page) != 0) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
+            last_new = id;
+            /* reply id, and put data_sector at page[40] for the client */
+            wr64((unsigned char*)(page + 40), e->data_sector);
+            sc3(SYS_SEND, REP_EP, id + 1, -1); /* id+1 so 0 means error */
+            continue;
+        }
+        if (req == -5) {                     /* write data: whole page -> data sector */
+            if (last_new < 0) { sc3(SYS_SEND, REP_EP, 1, -1); continue; }
+            long r = sc3(SYS_BLK_WRITE, BLK_SLOT, ents[last_new].data_sector, PAGE_SLOT);
+            sc3(SYS_SEND, REP_EP, r, -1);
+            continue;
+        }
+        if (req < 0 || (unsigned long)req >= count) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
+        /* cat */
+        long r = sc3(SYS_BLK_READ, BLK_SLOT, ents[req].data_sector, PAGE_SLOT);
+        if (r != 0) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
+        for (int k = 0; k < 32; k++) page[NAME_OFF + k] = (unsigned char)ents[req].name[k];
+        sc3(SYS_SEND, REP_EP, ents[req].length, -1);
+    }
+    sys_log(0xA003);                         /* FS_WR_DONE */
+    sys_exit();
+    return 0;
+}

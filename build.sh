@@ -35,6 +35,8 @@ cp testprog/build/mountdemo_elf.o "$OUT/mountdemo_elf.o"
 cp testprog/build/mountsrv_elf.o "$OUT/mountsrv_elf.o"
 cp testprog/build/mountclient_elf.o "$OUT/mountclient_elf.o"
 cp testprog/build/blkwrite_elf.o "$OUT/blkwrite_elf.o"
+cp testprog/build/fswrite_elf.o "$OUT/fswrite_elf.o"
+cp testprog/build/fswriteclient_elf.o "$OUT/fswriteclient_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -76,6 +78,8 @@ rustc \
   -C link-arg="$OUT/mountsrv_elf.o" \
   -C link-arg="$OUT/mountclient_elf.o" \
   -C link-arg="$OUT/blkwrite_elf.o" \
+  -C link-arg="$OUT/fswrite_elf.o" \
+  -C link-arg="$OUT/fswriteclient_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 

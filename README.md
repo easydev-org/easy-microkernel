@@ -36,6 +36,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M21** | Multiple FS servers coexist: one client mounts both a disk easyfs and an in-memory memfs, selected purely by capability set | ✅ |
 | **M23** | Multi-cap message: a mount server transfers a complete fs handle (data page + req/reply endpoint caps) in one IPC message | ✅ |
 | **M24** | Block write path: virtio-blk write; a ring-3 task with a `Block` WRITE cap writes a real disk sector (verified persisted in the image file) | ✅ |
+| **M25** | Writable easyfs: a ring-3 task creates a file on disk (superblock + data sector updated); kernel re-reads the image to confirm persistence | ✅ |
 
 ## Layout
 
@@ -264,6 +265,11 @@ RUST-MK-M1-OK
   to disk; the write is verified by reading the sector back and by the kernel
   re-reading the image file. Writes are gated by the capability's rights, so a
   read-only `Block` cap can never write.
+- **Writable filesystem (M25):** the fs server now *creates* files. On a create it
+  appends a file-table entry, flushes the updated superblock (sector 0) to disk via
+  `SYS_BLK_WRITE`, and writes the file's data sector; `ls` immediately reflects the
+  new file and its content reads back correctly. Verified end-to-end: the on-host
+  disk image's superblock now reports 4 files and the new file's bytes are on disk.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -331,5 +337,9 @@ RUST-MK-M1-OK
 - ~~**M24**~~: ✅ block write path — virtio-blk write; a ring-3 task holding a
   `Block` WRITE cap writes a real disk sector (`SYS_BLK_WRITE`), reads it back,
   and the kernel independently re-reads the image to confirm persistence.
-- **Next**: a writable easyfs (create/append files on disk); virtio-net server;
-  a name-keyed mount table.
+- ~~**M25**~~: ✅ writable easyfs — a ring-3 task creates a file on disk: the fs
+  server appends a superblock entry (flushed to sector 0) and writes the data
+  sector; `ls` grows and the content reads back; the kernel re-reads the image to
+  confirm the new file persisted.
+- **Next**: file append/truncate + multi-sector files; virtio-net server; a
+  name-keyed mount table; a real shell command (`touch`/`echo >`).

@@ -71,6 +71,10 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
     -o "$OUT/mountclient.elf" mountclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkwrite.elf" blkwrite.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/fswrite.elf" fswrite.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/fswriteclient.elf" fswriteclient.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
@@ -93,6 +97,8 @@ ld -r -b binary -o "$OUT/mountdemo_elf.o" "$OUT/mountdemo.elf"
 ld -r -b binary -o "$OUT/mountsrv_elf.o" "$OUT/mountsrv.elf"
 ld -r -b binary -o "$OUT/mountclient_elf.o" "$OUT/mountclient.elf"
 ld -r -b binary -o "$OUT/blkwrite_elf.o" "$OUT/blkwrite.elf"
+ld -r -b binary -o "$OUT/fswrite_elf.o" "$OUT/fswrite.elf"
+ld -r -b binary -o "$OUT/fswriteclient_elf.o" "$OUT/fswriteclient.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"
