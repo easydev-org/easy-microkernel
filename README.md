@@ -33,6 +33,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M18** | Ring-3 block server: disk exposed as a `Block` capability; client reads sectors through it, zero-copy via shared page | ✅ |
 | **M19** | Disk-backed filesystem server: parses an easyfs on-disk format from real disk sectors and serves files over the *same* IPC — a swappable fs server | ✅ |
 | **M20** | fs protocol carries metadata: `ls` reads directory names from the on-disk table (not client-side constants); cat returns name too | ✅ |
+| **M21** | Multiple FS servers coexist: one client mounts both a disk easyfs and an in-memory memfs, selected purely by capability set | ✅ |
 
 ## Layout
 
@@ -243,6 +244,12 @@ RUST-MK-M1-OK
   it (ext4, FAT, network fs) and, as long as it holds the same endpoint + page
   caps and speaks the same protocol, clients are unaffected. In this OS multiple
   filesystem servers can even coexist, each behind its own caps.
+- **Mount by capability (M21):** two different fs servers run at once — a disk
+  easyfs server (needs a `Block` cap) and an in-memory memfs server (needs none).
+  A single client mounts **both** simultaneously, addressing each by its own
+  endpoint caps + data page; a `mount` request (`-3`) returns the fs type name. No
+  global mount table, no VFS singleton: which filesystem you see is decided purely
+  by which capabilities you hold.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -299,5 +306,9 @@ RUST-MK-M1-OK
   a filesystem server is a swappable capability component (client unchanged).
 - ~~**M20**~~: ✅ fs protocol carries metadata — `ls` reads directory names from
   the on-disk file table (not client-side constants); cat also returns the name.
-- **Next**: a write path + allocation; a capability-aware `mount` protocol so
-  multiple fs servers (ext4, FAT, ...) coexist, each behind its own caps; virtio-net.
+- ~~**M21**~~: ✅ multiple filesystem servers coexist — one client mounts a disk
+  easyfs server *and* an in-memory memfs server at once, distinguished purely by
+  which capability set (endpoints + data pages) it was granted; a `mount` request
+  reports each fs type.
+- **Next**: a write path + allocation; virtio-net server; capability-aware mount
+  table so a shell can `cd`/`mount` dynamically.

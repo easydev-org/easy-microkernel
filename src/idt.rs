@@ -206,6 +206,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x7521 {
                 sched::FSDISK_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x7716 {
+                sched::MOUNT_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {

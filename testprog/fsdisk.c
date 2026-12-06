@@ -103,6 +103,15 @@ long _start(void) {
             sc3(SYS_SEND, REP_EP, (long)count, -1);
             continue;
         }
+        if (req == -3) {                     /* mount: report fs type name + file count */
+            const char *nm = "easyfs";
+            int k = 0;
+            for (; nm[k]; k++) page[k] = (unsigned char)nm[k];
+            page[k] = 0;
+            wr64((unsigned char*)(page + 16), count);
+            sc3(SYS_SEND, REP_EP, 1, -1);
+            continue;
+        }
         if (req < 0 || (unsigned long)req >= count) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
         /* cat file req: read its data sector into the page, put name at NAME_OFF. */
         long r = sc3(SYS_BLK_READ, BLK_SLOT, ents[req].data_sector, PAGE_SLOT);

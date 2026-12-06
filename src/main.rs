@@ -555,6 +555,63 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "disk-backed fs server served real files from disk (client unchanged)",
     );
 
+    // M21: multiple, coexisting filesystem servers, selected purely by capability
+    // set. One client mounts BOTH a disk easyfs server and an in-memory memfs
+    // server (different endpoint caps + different data pages) at the same time.
+    serial::write_str("[mk] M21: multiple FS servers coexist (mount by capability)\n");
+    {
+        let dsk_img = unsafe {
+            let s = &_binary_build_fsdisk_elf_start as *const u8;
+            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let mem_img = unsafe {
+            let s = &_binary_build_memfs_elf_start as *const u8;
+            let e = &_binary_build_memfs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let mt_img = unsafe {
+            let s = &_binary_build_mountdemo_elf_start as *const u8;
+            let e = &_binary_build_mountdemo_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let dsk = sched::spawn(dsk_img).expect("spawn easyfs server");
+        let mem = sched::spawn(mem_img).expect("spawn memfs server");
+        let mt = sched::spawn(mt_img).expect("spawn mount client");
+
+        let blk = object::create(object::ObjType::Block).expect("mount blk");
+        let page_a = object::create(object::ObjType::SharedPage).expect("mount pageA");
+        let page_b = object::create(object::ObjType::SharedPage).expect("mount pageB");
+
+        // Disk easyfs server: slot1=Block, slot2=pageA, slot3=ep50 RECV, slot4=ep51 SEND.
+        sched::give_cap(dsk, ObjKind::Block(blk), Rights::READ, 0);
+        sched::give_cap(dsk, ObjKind::SharedPage(page_a), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(dsk, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(dsk, ObjKind::Endpoint(51), Rights::SEND, 0);
+        // memfs server: slot2=pageB, slot3=ep52 RECV, slot4=ep53 SEND.
+        sched::give_cap(mem, ObjKind::SharedPage(page_b), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(mem, ObjKind::Endpoint(52), Rights::RECV, 0);
+        sched::give_cap(mem, ObjKind::Endpoint(53), Rights::SEND, 0);
+        // mount client: slot1=pageA, slot2=pageB, slot3=ep50 SEND, slot4=ep51 RECV,
+        //               slot5=ep52 SEND, slot6=ep53 RECV.
+        sched::give_cap(mt, ObjKind::SharedPage(page_a), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(mt, ObjKind::SharedPage(page_b), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(mt, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(mt, ObjKind::Endpoint(51), Rights::RECV, 0);
+        sched::give_cap(mt, ObjKind::Endpoint(52), Rights::SEND, 0);
+        sched::give_cap(mt, ObjKind::Endpoint(53), Rights::RECV, 0);
+        pass(
+            sched::holds_obj_cap(mt, page_a) && sched::holds_obj_cap(mt, page_b),
+            "mount client holds both filesystems' data pages",
+        );
+        serial::write_str("[mk]   mount session:\n");
+        sched::run();
+    }
+    pass(
+        sched::MOUNT_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "one client mounted two different fs servers via different capability sets",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -684,6 +741,10 @@ extern "C" {
     static _binary_build_fsdisk_elf_end: u8;
     static _binary_build_fsdiskclient_elf_start: u8;
     static _binary_build_fsdiskclient_elf_end: u8;
+    static _binary_build_memfs_elf_start: u8;
+    static _binary_build_memfs_elf_end: u8;
+    static _binary_build_mountdemo_elf_start: u8;
+    static _binary_build_mountdemo_elf_end: u8;
 }
 
 fn run_virtio_demo() {
