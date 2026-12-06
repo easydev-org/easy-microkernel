@@ -21,6 +21,7 @@
 #define SYS_RECV 11
 #define SYS_SHARED_MAP 24
 #define SYS_BLK_READ 31
+#define SYS_BLK_READ_AT 38
 #define SYS_BLK_WRITE 35
 
 #define BLK_SLOT 1
@@ -40,6 +41,13 @@ static inline long sc1(long n, long a) {
 static inline long sc3(long n, long a, long b, long c) {
     long r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c)
+                     : "memory", "rcx", "r11");
+    return r;
+}
+static inline long sc4(long n, long a, long b, long c, long d) {
+    long r;
+    register long r10 __asm__("r10") = d;
+    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10)
                      : "memory", "rcx", "r11");
     return r;
 }
@@ -119,7 +127,15 @@ long _start(void) {
             struct entry *e = &ents[count];
             for (int k = 0; k < 32; k++) e->name[k] = (char)page[k];
             e->length = rd64((const unsigned char*)(page + 32));
-            e->data_sector = count + 1;       /* sectors 1.. are data */
+            /* allocate a data sector after all existing files' data */
+            unsigned long cursor = 1;
+            for (unsigned long j = 0; j < count; j++) {
+                unsigned long ns = (ents[j].length + SECSIZE - 1) / SECSIZE;
+                if (ns == 0) ns = 1;
+                unsigned long endj = ents[j].data_sector + ns;
+                if (endj > cursor) cursor = endj;
+            }
+            e->data_sector = cursor;
             long id = (long)count;
             count++;
             /* write the updated superblock back */
@@ -137,11 +153,21 @@ long _start(void) {
             continue;
         }
         if (req < 0 || (unsigned long)req >= count) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
-        /* cat */
-        long r = sc3(SYS_BLK_READ, BLK_SLOT, ents[req].data_sector, PAGE_SLOT);
-        if (r != 0) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
-        for (int k = 0; k < 32; k++) page[NAME_OFF + k] = (unsigned char)ents[req].name[k];
-        sc3(SYS_SEND, REP_EP, ents[req].length, -1);
+        /* cat: read the file's sectors into the page (multi-sector). */
+        {
+            unsigned long len = ents[req].length;
+            unsigned long sec = ents[req].data_sector;
+            unsigned long nsec = (len + SECSIZE - 1) / SECSIZE;
+            if (nsec > 8) nsec = 8;             /* page holds 8 sectors (4096B) */
+            long bad = 0;
+            for (unsigned long s = 0; s < nsec; s++) {
+                /* read sector (sec+s) into page at byte offset s*512 */
+                long r = sc4(SYS_BLK_READ_AT, BLK_SLOT, sec + s, PAGE_SLOT, s * SECSIZE);
+                if (r != 0) { bad = 1; break; }
+            }
+            if (bad) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
+            sc3(SYS_SEND, REP_EP, (long)len, -1);
+        }
     }
     sys_log(0xA003);                         /* FS_WR_DONE */
     sys_exit();

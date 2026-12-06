@@ -736,7 +736,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     pass(
         sched::FSWRITE_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "client created a file on disk and read it back (ls grew, content matches)",
+        "writable fs: create a file, read it back, and read a multi-sector file (>1KiB)",
     );
     // Kernel re-reads the superblock: file count must now be 4, and the new
     // file's bytes must be on disk.
@@ -752,12 +752,26 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_u32(cnt as u32);
         serial::write_str("\n");
         pass(ok && cnt >= 4, "superblock on disk shows the newly created file");
-        // The new file's data sector is (count-1)+1 = cnt; read it.
+        // Read the new (last) file's data_sector from the superblock table, then
+        // read that sector and verify its content.
+        let last = (cnt.saturating_sub(1)) as usize;
+        let base = 16 + last * 64;
+        let mut ds = 0u64;
+        let mut dl = 0u64;
+        for i in (0..8).rev() {
+            ds = (ds << 8) | sb[base + 32 + i] as u64;
+            dl = (dl << 8) | sb[base + 40 + i] as u64;
+        }
+        serial::write_str("[mk]   new file data_sector=");
+        serial::write_u32(ds as u32);
+        serial::write_str(" len=");
+        serial::write_u32(dl as u32);
+        serial::write_str("\n");
         let mut db = [0u8; 512];
-        let dok = virtio::kernel_read_sector(cnt, &mut db);
+        let dok = virtio::kernel_read_sector(ds, &mut db);
         let expect = b"created on easyos!";
         pass(
-            dok && &db[..expect.len()] == expect,
+            dok && dl as usize >= expect.len() && &db[..expect.len()] == expect,
             "new file's content persisted to disk",
         );
     }

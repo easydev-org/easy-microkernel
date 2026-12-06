@@ -84,11 +84,17 @@ long _start(void) {
     long len = sc1(SYS_RECV, REP_EP);
     int content_ok = (len == blen) && content_is((const volatile char*)page, body);
 
+    /* 6. read the multi-sector file (id 3 = big.txt) and verify it's > 2KiB. */
+    sc3(SYS_SEND, REQ_EP, 3, -1);
+    long blen2 = sc1(SYS_RECV, REP_EP);
+    int multi_ok = (blen2 > 2048)
+        && page[0]=='m' && page[1]=='u' && page[13]=='f';
+
     sc3(SYS_SEND, REQ_EP, -1, -1);            /* stop server */
 
-    /* Report: 0xB100 + (count grew)*4 + saw_name*2 + content_ok. Expect 0xB107. */
+    /* Report: 0xB100 + grew*4 + saw_name*2 + content_ok + multi_ok. Expect 0xB10F. */
     long grew = (n1 == n0 + 1) ? 1 : 0;
-    sys_log(0xB100 + grew*4 + saw_name*2 + (content_ok ? 1 : 0));
+    sys_log(0xB100 + grew*64 + saw_name*32 + (content_ok ? 16 : 0) + (multi_ok ? 1 : 0));
     sys_exit();
     return 0;
 }

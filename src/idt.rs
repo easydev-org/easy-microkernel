@@ -90,6 +90,7 @@ pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the conso
 pub const SYS_TOPO_SWITCH: u64 = 28; // apply a plan and record it as a new generation
 pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
 pub const SYS_BLK_READ: u64 = 31; // read a disk sector into a shared page via a Block cap
+pub const SYS_BLK_READ_AT: u64 = 38; // read a sector into page+offset (multi-sector cat)
 pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
@@ -224,7 +225,7 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x9003 {
                 sched::BLKWRITE_OK.store(true, Ordering::SeqCst);
             }
-            if f.rdi == 0xB107 {
+            if f.rdi == 0xB171 {
                 sched::FSWRITE_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xE203 {
@@ -403,6 +404,32 @@ fn syscall(f: &mut TrapFrame) {
                 } else {
                     1
                 }
+            } else {
+                u64::MAX
+            }
+        }
+        SYS_BLK_READ_AT => {
+            // Like SYS_BLK_READ but into page + offset: rdi=Block, rsi=sector,
+            // rdx=page slot, rcx=byte offset within the page.
+            let blk_slot = f.rdi as usize;
+            let sector = f.rsi;
+            let page_slot = f.rdx as usize;
+            let off = f.r10 as u64;
+            let blk_ok = matches!(
+                unsafe { sched::TASKS[tid].caps.get(blk_slot) },
+                Some(c) if matches!(c.kind, crate::cap::ObjKind::Block(_)) && c.rights.contains(crate::cap::Rights::READ)
+            );
+            let frame = match unsafe { sched::TASKS[tid].caps.get(page_slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => crate::object::shared_frame(id),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !blk_ok {
+                u64::MAX
+            } else if let Some(fr) = frame {
+                if crate::virtio::read_sector_into(fr + off, sector) { 0 } else { 1 }
             } else {
                 u64::MAX
             }
