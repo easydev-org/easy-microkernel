@@ -19,6 +19,7 @@ const AP_STACK_BASE: u64 = 0x0009_0000;
 const AP_STACK_SIZE: u64 = 0x4000;
 
 pub static AP_COUNT: AtomicUsize = AtomicUsize::new(0);
+static AP_ID_BITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 extern "C" {
     static __trampoline_start: u8;
@@ -84,7 +85,12 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
 #[no_mangle]
 pub extern "C" fn ap_main() -> ! {
     crate::cpu::disable_interrupts();
-    AP_COUNT.fetch_add(1, Ordering::SeqCst);
+    let id = cpu::lapic_id();
+    let bit = 1u32 << (id & 31);
+    let prev = AP_ID_BITS.fetch_or(bit, Ordering::SeqCst);
+    if prev & bit == 0 {
+        AP_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
     loop {
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
     }

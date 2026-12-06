@@ -65,6 +65,7 @@ jobs:
           grep -q "RUST-MK-M1-OK" serial.log
           ! grep -q "FAIL" serial.log
           grep -q "ACPI MADT reports CPUs; LAPIC enabled" serial.log
+          grep -q "reached long mode and checked in" serial.log
           grep -q "ring-3 net driver initialised the device" serial.log
           grep -q "ring-3 virtio-blk driver read a sector" serial.log
           grep -q "writable fs (via ring-3 driver)" serial.log
