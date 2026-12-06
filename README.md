@@ -170,6 +170,13 @@ RUST-MK-OK
 RUST-MK-M1-OK
 ```
 
+## Kernel ABI (frozen)
+
+The userspace ABI is **frozen** — see [`docs/KERNEL-ABI.md`](docs/KERNEL-ABI.md)
+for the syscall table, object kinds, rights, and the freeze rules. New
+functionality is added by writing ring-3 servers; the kernel ABI only grows
+(additive), never breaks.
+
 ## Design notes embedded here
 
 - **Kernel purity boundary.** The kernel holds only *mechanisms*: paging, the
