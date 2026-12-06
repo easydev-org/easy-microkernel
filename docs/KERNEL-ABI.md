@@ -100,10 +100,24 @@ very first user process.
 - ACPI table parsing / SMP INIT-SIPI — boot-time CPU bring-up (platform, like
   firmware).
 
+## SMP / multi-core (stage 0 + 1 done)
+
+- **Per-CPU state.** The kernel keeps a per-core current-task slot, idle context,
+  and a per-core TSS in the GDT (each core loads its own TSS and `rsp0`). Tasks
+  carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
+- **AP bring-up.** `smp::bring_up` INIT-SIPI-SIPIs each AP; APs reach long mode,
+  run `ap_main`, and bump a per-core work counter. Verified under KVM `-smp 4`:
+  `APs launched=3 online=3 work=0,1,1,1` — i.e. the BSP plus every AP execute
+  kernel code in parallel (distinct non-zero per-core counters).
+- **What is not done yet:** user tasks still run on the BSP core. APs execute
+  kernel code in parallel and park; running *ring-3 user* tasks on APs (with
+  cross-core IPI wake + per-CPU timer preemption) is the next stage. The
+  per-CPU scheduling state and GDT/TSS infrastructure this needs is in place.
+
 ## Known follow-ups (additive, non-breaking)
 
-- Application-processor scheduling: APs reach long mode and are parked; the
-  kernel runs user work on the BSP (per-CPU GDT/IDT + cross-core preemption next).
+- Stage 2: dispatch ring-3 user tasks onto AP cores (needs per-CPU timer
+  preemption, cross-core IPI wake, and a per-AP idle scheduler loop).
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
