@@ -11,7 +11,8 @@ mod cap;
 mod clock;
 mod cpu;
 mod sync;
-mod elf;mod gdt;
+mod elf;
+mod gdt;
 mod heap;
 mod idt;
 mod ipc;
@@ -23,8 +24,8 @@ mod sched;
 mod serial;
 mod timer;
 mod topology;
+mod smp;
 mod user;
-
 use cap::{CapTable, ObjKind, Rights};
 use ipc::{Endpoint, Message};
 
@@ -113,7 +114,17 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_str("[mk]   this CPU lapic_id=");
                 serial::write_u32(crate::cpu::lapic_id() as u32);
                 serial::write_str("\n");
-                pass(t.cpu_count >= 1, "ACPI MADT reports CPU count and LAPIC base");
+                // Enable the LAPIC and confirm the APIC ID register agrees with CPUID.
+                smp::map_lapic();
+                smp::enable_lapic();
+                let apic = smp::apic_id_from_lapic().unwrap_or(0xff);
+                serial::write_str("[mk]   LAPIC enabled, APIC id register=");
+                serial::write_u32(apic as u32);
+                serial::write_str("\n");
+                pass(
+                    t.cpu_count >= 1 && apic == crate::cpu::lapic_id(),
+                    "ACPI MADT reports CPUs; LAPIC enabled and APIC id matches CPUID",
+                );
             }
             None => pass(false, "ACPI MADT parsed"),
         }
