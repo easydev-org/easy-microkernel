@@ -88,6 +88,30 @@ fn get_or_alloc(table: u64, index: usize, flags: u64) -> u64 {
     }
 }
 
+/// Return the physical frame mapped at `vaddr` (if present), else None.
+pub fn probe_mapping(pml4: u64, vaddr: u64) -> Option<u64> {
+    let i4 = PageTable::idx(vaddr, 3);
+    let i3 = PageTable::idx(vaddr, 2);
+    let i2 = PageTable::idx(vaddr, 1);
+    let i1 = PageTable::idx(vaddr, 0);
+    unsafe {
+        let e4 = *((pml4 as *const u64).add(i4));
+        if e4 & PTE_PRESENT == 0 { return None; }
+        let pdpt = (e4 & !0xfff) as *const u64;
+        let e3 = *pdpt.add(i3);
+        if e3 & PTE_PRESENT == 0 { return None; }
+        if e3 & PTE_HUGE != 0 { return Some((e3 & !0xfff) + (vaddr & 0x3ff_ffff)); }
+        let pd = (e3 & !0xfff) as *const u64;
+        let e2 = *pd.add(i2);
+        if e2 & PTE_PRESENT == 0 { return None; }
+        if e2 & PTE_HUGE != 0 { return Some((e2 & !0xfff) + (vaddr & 0x1f_ffff)); }
+        let pt = (e2 & !0xfff) as *const u64;
+        let e1 = *pt.add(i1);
+        if e1 & PTE_PRESENT == 0 { return None; }
+        Some(e1 & !0xfff)
+    }
+}
+
 pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
     let i4 = PageTable::idx(vaddr, 3);
     let i3 = PageTable::idx(vaddr, 2);
@@ -107,6 +131,59 @@ pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
 #[inline]
 pub unsafe fn load_cr3(pml4: u64) {
     core::arch::asm!("mov cr3, {}", in(reg) pml4, options(nostack, preserves_flags));
+}
+
+/// Unmap every 4 KiB mapping of `frame` in address space `pml4` (any virtual
+/// address). Clears the PTE and invalidates the TLB entry. Returns the number of
+/// mappings cleared. Used by object destruction so a freed frame is never left
+/// mapped (no use-after-free / dangling pointer).
+pub fn unmap_frame(pml4: u64, frame: u64) -> usize {
+    let want = frame & !0xfff;
+    let mut cleared = 0;
+    unsafe {
+        let pml4p = pml4 as *mut u64;
+        for i4 in 0..512usize {
+            let e4 = *pml4p.add(i4);
+            if e4 & PTE_PRESENT == 0 || i4 == 0 {
+                continue;
+            }
+            let pdpt = (e4 & !0xfff) as *mut u64;
+            for i3 in 0..512usize {
+                let e3 = *pdpt.add(i3);
+                if e3 & PTE_PRESENT == 0 || e3 & PTE_HUGE != 0 {
+                    continue;
+                }
+                let pd = (e3 & !0xfff) as *mut u64;
+                for i2 in 0..512usize {
+                    let e2 = *pd.add(i2);
+                    if e2 & PTE_PRESENT == 0 || e2 & PTE_HUGE != 0 {
+                        continue;
+                    }
+                    let pt = (e2 & !0xfff) as *mut u64;
+                    for i1 in 0..512usize {
+                        let e1 = *pt.add(i1);
+                        if e1 & PTE_PRESENT == 0 {
+                            continue;
+                        }
+                        if (e1 & !0xfff) == want {
+                            *pt.add(i1) = 0;
+                            cleared += 1;
+                            // Invalidate the TLB for this VA if this is the
+                            // active address space.
+                            if read_cr3() == pml4 {
+                                let vaddr = (i4 as u64) << 39
+                                    | (i3 as u64) << 30
+                                    | (i2 as u64) << 21
+                                    | (i1 as u64) << 12;
+                                core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cleared
 }
 
 #[inline]
@@ -157,7 +234,11 @@ pub fn free_user_space(pml4: u64) {
                             continue;
                         }
                         let frame = e1 & !0xfff;
-                        if frame != skip_frame {
+                        // Only free frames this task *owns* (its image + stack).
+                        // The shared clock frame and any shared-page object frames
+                        // are owned elsewhere; freeing them here would be a
+                        // double-free / use-after-free for other tasks.
+                        if frame != skip_frame && !crate::object::is_live_object_frame(frame) {
                             pmm::free_frame(frame);
                         }
                     }

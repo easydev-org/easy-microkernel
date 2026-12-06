@@ -412,6 +412,25 @@ pub fn holds_obj_cap(tid: usize, id: u64) -> bool {
     false
 }
 
+/// Unmap `frame` from every task's address space. Returns total mappings cleared.
+/// Called by object::destroy BEFORE the frame is freed, so no task is left
+/// holding a dangling mapping to memory about to be returned to the PMM.
+pub fn unmap_frame_everywhere(frame: u64) -> usize {
+    let mut n = 0;
+    for i in 0..MAX_TASKS {
+        let cr3 = task(i).cr3;
+        if cr3 != 0 {
+            n += crate::paging::unmap_frame(cr3, frame);
+        }
+    }
+    // The active address space may be the boot/idle one (task 0 with cr3 0).
+    let boot = crate::paging::read_cr3();
+    if task(0).cr3 == 0 {
+        n += crate::paging::unmap_frame(boot, frame);
+    }
+    n
+}
+
 pub fn task_state(tid: usize) -> u8 {
     task(tid).state
 }

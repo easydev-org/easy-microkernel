@@ -122,13 +122,28 @@ pub fn destroy(id: u64) -> usize {
         f
     };
     let n = crate::sched::revoke_object_everywhere(id);
-    // Free the backing frame only after every mapping holder's caps are revoked;
-    // the callers' address spaces may still map it until they next fault, but the
-    // capability that let them map it is gone.
+    // Unmap the backing frame from every address space BEFORE freeing it, so no
+    // task keeps a dangling mapping (use-after-free) after revocation.
     if frame != 0 {
+        crate::sched::unmap_frame_everywhere(frame);
         pmm::free_frame(frame);
     }
     n
+}
+
+/// Is `frame` the backing frame of any live shared-page object?
+pub fn is_live_object_frame(frame: u64) -> bool {
+    let f = frame & !0xfff;
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SharedPage && OBJS[i].frame != 0
+                && (OBJS[i].frame & !0xfff) == f
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Revoke matching capabilities from a specific table (e.g. the kernel's own).

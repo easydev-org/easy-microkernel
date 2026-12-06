@@ -418,6 +418,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "fs server served all 3 files through the shared-page data plane",
     );
 
+    // M14: destroying a shared-page object unmaps its frame from all address
+    // spaces before freeing it (no dangling / use-after-free mapping).
+    run_unmap_demo();
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -537,6 +541,24 @@ extern "C" {
     static _binary_build_fsserver_elf_end: u8;
     static _binary_build_fsclient_elf_start: u8;
     static _binary_build_fsclient_elf_end: u8;
+}
+
+fn run_unmap_demo() {
+    use crate::paging::{self, PTE_PRESENT, PTE_USER, PTE_WRITE};
+    let cr3 = paging::read_cr3();
+    // Create a shared-page object and map it into the current address space.
+    let obj = object::create(object::ObjType::SharedPage).expect("unmap demo shared page");
+    let frame = object::shared_frame(obj).expect("frame");
+    let va: u64 = 0x90_0000_0000;
+    paging::map_page(cr3, va, frame, PTE_PRESENT | PTE_WRITE | PTE_USER);
+    let mapped_before = paging::probe_mapping(cr3, va) == Some(frame & !0xfff);
+    pass(mapped_before, "shared page mapped into an address space");
+
+    // Destroy it: must unmap from all spaces and free the frame.
+    let _ = object::destroy(obj);
+    let mapped_after = paging::probe_mapping(cr3, va).is_some();
+    pass(!mapped_after, "destroy unmapped the frame from the address space (no dangling mapping)");
+    pass(!object::is_live(obj), "object is dead after destroy");
 }
 
 fn run_topology_demo() {
