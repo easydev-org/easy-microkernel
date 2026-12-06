@@ -87,6 +87,8 @@ pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
 pub const SYS_TOPO_APPLY: u64 = 23; // declaratively reconcile capability topology
 pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` into self
 pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the console (shell)
+pub const SYS_TOPO_SWITCH: u64 = 28; // apply a plan and record it as a new generation
+pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -150,6 +152,31 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             halt();
         }
     }
+}
+
+/// Parse a user grant descriptor array into a Plan. Returns None if malformed.
+fn parse_plan(ptr: *const u64, n: usize) -> Option<crate::topology::Plan> {
+    if n > crate::topology::MAX_GRANTS {
+        return None;
+    }
+    let mut plan = crate::topology::Plan::empty();
+    for i in 0..n {
+        let base = unsafe { ptr.add(i * 4) };
+        let tid_raw = unsafe { *base } as usize;
+        let tid = if tid_raw == 0xFFFF { unsafe { sched::CURRENT } } else { tid_raw };
+        let kind_tag = unsafe { *base.add(1) };
+        let id = unsafe { *base.add(2) };
+        let rights = crate::cap::Rights(unsafe { *base.add(3) } as u8);
+        let kind = if kind_tag == 0 {
+            crate::cap::ObjKind::Endpoint(id)
+        } else {
+            crate::cap::ObjKind::SharedPage(id)
+        };
+        if !plan.push(crate::topology::Grant::new(tid, kind, rights)) {
+            return None;
+        }
+    }
+    Some(plan)
 }
 
 fn syscall(f: &mut TrapFrame) {
@@ -285,41 +312,43 @@ fn syscall(f: &mut TrapFrame) {
             // rdi = user pointer to an array of grants, rsi = grant count.
             // Each grant is 4 * u64: [tid, kind(0=ep,1=page), id, rights].
             // Returns 0 on success, 1 if infeasible (nothing applied).
-            let ptr = f.rdi as *const u64;
-            let n = f.rsi as usize;
-            let mut plan = crate::topology::Plan::empty();
-            let mut ok = n <= crate::topology::MAX_GRANTS;
-            for i in 0..n {
-                if !ok {
-                    break;
-                }
-                let base = unsafe { ptr.add(i * 4) };
-                let tid_raw = unsafe { *base } as usize;
-                let tid = if tid_raw == 0xFFFF { unsafe { sched::CURRENT } } else { tid_raw };
-                let kind_tag = unsafe { *base.add(1) };
-                let id = unsafe { *base.add(2) };
-                let rights = crate::cap::Rights(unsafe { *base.add(3) } as u8);
-                let kind = if kind_tag == 0 {
-                    crate::cap::ObjKind::Endpoint(id)
-                } else {
-                    crate::cap::ObjKind::SharedPage(id)
-                };
-                if !plan.push(crate::topology::Grant::new(tid, kind, rights)) {
-                    ok = false;
-                }
-            }
-            if !ok {
-                u64::MAX
-            } else {
-                match crate::topology::apply_atomic(&plan) {
+            match parse_plan(f.rdi as *const u64, f.rsi as usize) {
+                None => u64::MAX,
+                Some(plan) => match crate::topology::apply_atomic(&plan) {
                     Ok(d) => {
                         sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
                         sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
                         sched::TOPO_APPLIES.fetch_add(1, Ordering::SeqCst);
                         0
                     }
-                    Err(_) => 1, // infeasible: nothing applied
+                    Err(_) => 1,
+                },
+            }
+        }
+        SYS_TOPO_SWITCH => {
+            // Like TOPO_APPLY but records the plan as a new generation.
+            match parse_plan(f.rdi as *const u64, f.rsi as usize) {
+                None => u64::MAX,
+                Some(plan) => match crate::topology::switch(&plan) {
+                    Ok((d, gen)) => {
+                        sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
+                        sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
+                        sched::TOPO_APPLIES.fetch_add(1, Ordering::SeqCst);
+                        gen as u64
+                    }
+                    Err(_) => 1,
+                },
+            }
+        }
+        SYS_TOPO_ROLLBACK => {
+            match crate::topology::rollback() {
+                Ok(d) => {
+                    sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
+                    sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
+                    sched::TOPO_ROLLBACKS.fetch_add(1, Ordering::SeqCst);
+                    0
                 }
+                Err(_) => 1,
             }
         }
         n => {

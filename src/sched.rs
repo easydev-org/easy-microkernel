@@ -79,6 +79,7 @@ pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic:
 pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static TOPO_ROLLBACKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

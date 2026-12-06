@@ -274,7 +274,94 @@ fn commit(set: &ActionSet) -> Diff {
 /// modified (planning is read-only). On `Ok`, the full plan was applied.
 pub fn apply_atomic(plan: &Plan) -> Result<Diff, TopoError> {
     let actions = plan_actions(plan)?;
-    Ok(commit(&actions))
+    let diff = commit(&actions);
+    Ok(diff)
+}
+
+// ---- Generations + rollback (M16): NixOS-style topology history. ----
+
+pub const MAX_GENERATIONS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Generation {
+    plan: Plan,
+    live: bool,
+}
+
+static mut GENS: [Generation; MAX_GENERATIONS] = [Generation { plan: Plan::empty(), live: false }; MAX_GENERATIONS];
+/// Index of the current generation in GENS, or usize::MAX if none.
+static mut CURRENT_GEN: usize = usize::MAX;
+/// Next slot to write (ring buffer).
+static mut NEXT_GEN: usize = 0;
+
+/// Apply a plan and record it as a new generation (only on success).
+/// Returns the diff and the new generation number (1-based count of slot+1).
+pub fn switch(plan: &Plan) -> Result<(Diff, usize), TopoError> {
+    let diff = apply_atomic(plan)?;
+    unsafe {
+        let slot = NEXT_GEN % MAX_GENERATIONS;
+        GENS[slot] = Generation { plan: *plan, live: true };
+        CURRENT_GEN = slot;
+        NEXT_GEN += 1;
+        Ok((diff, NEXT_GEN))
+    }
+}
+
+/// Roll back to the previous generation by re-applying its plan. Returns the
+/// diff of the rollback switch, or an error if there is no earlier generation
+/// or it can no longer be applied.
+pub fn rollback() -> Result<Diff, RollbackError> {
+    unsafe {
+        if CURRENT_GEN == usize::MAX {
+            return Err(RollbackError::NoGeneration);
+        }
+        // Find the most recent live generation that isn't the current one.
+        let mut prev: Option<usize> = None;
+        // Walk back through the ring from the current slot.
+        let cur = CURRENT_GEN;
+        // Deterministically: the previous slot written before `cur`. We track a
+        // monotonically increasing NEXT_GEN, so the previous generation is the
+        // one written immediately before the current.
+        if NEXT_GEN >= 2 {
+            let prev_seq = NEXT_GEN - 2; // sequence number of previous generation
+            let slot = prev_seq % MAX_GENERATIONS;
+            if GENS[slot].live {
+                prev = Some(slot);
+            }
+        }
+        let slot = match prev {
+            Some(s) => s,
+            None => return Err(RollbackError::NoPrevious),
+        };
+        let plan = GENS[slot].plan;
+        match apply_atomic(&plan) {
+            Ok(diff) => {
+                CURRENT_GEN = slot;
+                NEXT_GEN -= 1;
+                // Invalidate the generation we rolled back FROM so it can't be
+                // silently reused as "previous" next time.
+                let from_slot = cur;
+                if from_slot != slot {
+                    GENS[from_slot].live = false;
+                }
+                GENS[slot].live = true;
+                Ok(diff)
+            }
+            Err(_) => Err(RollbackError::Infeasible),
+        }
+    }
+}
+
+/// Number of generations recorded so far.
+pub fn generation_count() -> usize {
+    unsafe { NEXT_GEN }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RollbackError {
+    NoGeneration,
+    NoPrevious,
+    Infeasible,
 }
 
 impl Diff {

@@ -647,6 +647,38 @@ fn run_topology_demo() {
     let after_a = sched::cap_count(a);
     pass(matches!(res, Err(topology::TopoError::BadTask)), "infeasible plan rejected (BadTask)");
     pass(before_a == after_a, "rejected plan applied nothing (atomic: no partial effects)");
+
+    // M16: generations + rollback. Re-derive a clean baseline, record it as
+    // generation 1, switch to a different topology as generation 2, then roll
+    // back to generation 1 and verify the state is exactly restored.
+    let mut g1 = Plan::empty();
+    g1.push(Grant::new(a, ObjKind::Endpoint(60), Rights::SEND));
+    g1.push(Grant::new(a, ObjKind::Endpoint(61), Rights::NONE)); // explicitly absent
+    let (_d, gen1) = topology::switch(&g1).expect("switch gen1");
+    let a60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
+
+    let mut g2 = Plan::empty();
+    g2.push(Grant::new(a, ObjKind::Endpoint(60), Rights::NONE)); // revoke ep60
+    g2.push(Grant::new(a, ObjKind::Endpoint(61), Rights::SEND)); // grant ep61
+    let (_d2, gen2) = topology::switch(&g2).expect("switch gen2");
+    let after_g2_60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
+    let after_g2_61 = sched::find_endpoint_cap(a, 61, Rights::SEND).is_some();
+
+    pass(gen1 >= 1 && gen2 == gen1 + 1, "each switch records a new generation");
+    pass(a60, "gen1 granted ep60");
+    pass(!after_g2_60 && after_g2_61, "gen2 revoked ep60 and granted ep61");
+
+    // One-step rollback to gen1.
+    let _dr = topology::rollback().expect("rollback to gen1");
+    let rb60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
+    let rb61 = sched::find_endpoint_cap(a, 61, Rights::SEND).is_some();
+    pass(rb60 && !rb61, "rollback restored gen1 exactly (ep60 back, ep61 gone)");
+
+    // Clean up so later tests aren't affected.
+    let mut clean = Plan::empty();
+    clean.push(Grant::new(a, ObjKind::Endpoint(60), Rights::NONE));
+    clean.push(Grant::new(a, ObjKind::Endpoint(61), Rights::NONE));
+    let _ = topology::apply_atomic(&clean);
 }
 
 fn elf_err(e: elf::ElfError) -> &'static str {
