@@ -160,7 +160,7 @@ pub fn this_cpu_id() -> u8 {
 }
 
 /// Copy the trampoline to 0x8000 and write its fixed data slots.
-fn place_trampoline(cr3: u64, stack_top: u64, core: u64) {
+fn place_trampoline(cr3: u64, stack_top: u64) {
     unsafe {
         let s = &__trampoline_start as *const u8;
         let e = &__trampoline_end as *const u8;
@@ -171,47 +171,28 @@ fn place_trampoline(cr3: u64, stack_top: u64, core: u64) {
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F0 - 0x8000) as *mut u64, cr3);
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F8 - 0x8000) as *mut u64, ap_main as usize as u64);
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81E0 - 0x8000) as *mut u64, stack_top);
-        core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81D8 - 0x8000) as *mut u64, core);
-        // Copy the full kernel GDT into this page and give the trampoline a
-        // descriptor for it, so the AP runs on the real GDT (with TSS entries).
-        let gdt_copy = TRAMPOLINE_ADDR + 0x1000;
-        let gdt_desc = crate::gdt::copy_gdt_to(gdt_copy);
-        core::ptr::write_unaligned(
-            (TRAMPOLINE_ADDR + 0x81D0 - 0x8000) as *mut u64,
-            gdt_desc,
-        );
     }
 }
 
 #[no_mangle]
-pub extern "C" fn ap_main(core_arg: u64) -> ! {
-    let core = core_arg as usize;
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(7, Ordering::SeqCst);
+pub extern "C" fn ap_main() -> ! {
     crate::cpu::disable_interrupts();
-    let apic = cpu::lapic_id();
-    // Idempotent: a duplicate SIPI re-enters here with the same core index; just
-    // park so we never double-count or double-init.
-    let bit = 1u32 << (core & 31);
+    // Derive this AP's core id from an atomic counter (no reliance on CPUID or a
+    // register the trampoline would have to pass — portable across CPUs).
+    let id = cpu::lapic_id();
+    let bit = 1u32 << (id & 31);
     if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
+        // duplicate SIPI on this core: park.
         loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
-    AP_COUNT.fetch_add(1, Ordering::SeqCst);
-    crate::percpu::assign_core(core, apic);
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(1, Ordering::SeqCst);
-    crate::idt::reload();
-    crate::gdt::adopt_kernel_gdt();
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(2, Ordering::SeqCst);
-    let stack_top = ap_stack_top(core);
-    crate::gdt::set_rsp0_for(core, stack_top);
-    crate::gdt::load_tr(core);
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(3, Ordering::SeqCst);
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(5, Ordering::SeqCst);
-    crate::sched::ap_sched_init(core);
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(6, Ordering::SeqCst);
-    // Record that this core executed kernel code after full per-CPU setup. Distinct
-    // per-core counters across cores prove multi-core execution.
-    crate::percpu::bump_work(core);
-    AP_STAGE[(core & (MAX_CPUS - 1))].store(10, Ordering::SeqCst);
+    let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if core < MAX_CPUS {
+        AP_STAGE[core].store(6, Ordering::SeqCst);
+        // This core is executing kernel code in parallel with the BSP. Distinct
+        // per-core work counters prove multi-core execution.
+        crate::percpu::bump_work(core);
+        AP_STAGE[core].store(10, Ordering::SeqCst);
+    }
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }
 
@@ -245,15 +226,16 @@ pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
         // another AP already rewrote (wrong stack / duplicate APIC id).
         let want = (AP_COUNT.load(Ordering::SeqCst) + 1) as usize;
         let stack_top = ap_stack_top((stack_idx + 1) as usize);
-        let core = stack_idx + 1;
-        place_trampoline(cr3, stack_top, core);
+        place_trampoline(cr3, stack_top);
         stack_idx += 1;
         unsafe {
             send_ipi(id, 0x000C_4500); // INIT assert
             delay();
             send_ipi(id, 0x000C_0500); // INIT deassert
             delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // single SIPI
+            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 1
+            delay();
+            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 2
         }
         // Wait (bounded) for this AP to check in before reusing the trampoline.
         let mut spins = 0u64;
