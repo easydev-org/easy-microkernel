@@ -192,14 +192,29 @@ impl VirtioBlk {
 
     /// Read one 512-byte sector into `out` (must be 512 bytes).
     pub fn read_sector(&mut self, sector: u64, out: &mut [u8; 512]) -> bool {
+        self.do_io(0, sector, out, false)
+    }
+
+    /// Write one 512-byte sector from `data`.
+    pub fn write_sector(&mut self, sector: u64, data: &[u8; 512]) -> bool {
+        let mut buf = *data;
+        self.do_io(1, sector, &mut buf, true)
+    }
+
+    /// Generic request: type 0 = in (device->mem), 1 = out (mem->device).
+    /// For reads, `buf` receives data; for writes, `buf` is the source.
+    fn do_io(&mut self, rtype: u32, sector: u64, buf: &mut [u8; 512], write: bool) -> bool {
         unsafe {
             let req = self.req_phys as *mut u8;
-            // Header: type=0 (in/read), reserved=0, sector.
-            core::ptr::write_volatile(req as *mut u32, 0);
+            core::ptr::write_volatile(req as *mut u32, rtype);
             core::ptr::write_volatile((req as *mut u32).add(1), 0);
             core::ptr::write_volatile((req as *mut u64).add(1), sector);
             let data_phys = self.req_phys + 16;
             let status_phys = self.req_phys + 16 + 512;
+            // For writes, copy the source data into the device-visible buffer.
+            if write {
+                core::ptr::copy_nonoverlapping(buf.as_ptr(), data_phys as *mut u8, 512);
+            }
             core::ptr::write_volatile(status_phys as *mut u8, 0xff);
 
             // Descriptor 0: header (read-only, next=1).
@@ -207,9 +222,15 @@ impl VirtioBlk {
             core::ptr::write_volatile(d.add(0), Desc {
                 addr: self.req_phys, len: 16, flags: DESC_F_NEXT, next: 1,
             });
-            // Descriptor 1: data (device writes, next=2).
+            // Descriptor 1: data. Read: device writes (DESC_F_WRITE). Write: guest
+            // provides data (no DESC_F_WRITE).
+            let data_flags = if write {
+                DESC_F_NEXT
+            } else {
+                DESC_F_NEXT | DESC_F_WRITE
+            };
             core::ptr::write_volatile(d.add(1), Desc {
-                addr: data_phys, len: 512, flags: DESC_F_NEXT | DESC_F_WRITE, next: 2,
+                addr: data_phys, len: 512, flags: data_flags, next: 2,
             });
             // Descriptor 2: status (device writes).
             core::ptr::write_volatile(d.add(2), Desc {
@@ -255,8 +276,10 @@ impl VirtioBlk {
             if st != 0 {
                 return false;
             }
-            // Copy data out.
-            core::ptr::copy_nonoverlapping(data_phys as *const u8, out.as_mut_ptr(), 512);
+            // Copy data out on reads.
+            if !write {
+                core::ptr::copy_nonoverlapping(data_phys as *const u8, buf.as_mut_ptr(), 512);
+            }
             true
         }
     }
@@ -301,6 +324,31 @@ pub fn read_sector_into(frame: u64, sector: u64) -> bool {
                 core::ptr::copy_nonoverlapping(tmp.as_ptr(), frame as *mut u8, 512);
                 true
             }
+            None => false,
+        }
+    }
+}
+
+/// Write the contents of physical frame `frame` to `sector`. Called by the kernel
+/// on behalf of a task holding a WRITE Block capability.
+pub fn write_sector_from(frame: u64, sector: u64) -> bool {
+    unsafe {
+        match DEV.as_mut() {
+            Some(d) => {
+                let mut tmp = [0u8; 512];
+                core::ptr::copy_nonoverlapping(frame as *const u8, tmp.as_mut_ptr(), 512);
+                d.write_sector(sector, &tmp)
+            }
+            None => false,
+        }
+    }
+}
+
+/// Kernel-side raw sector read (for independent verification).
+pub fn kernel_read_sector(sector: u64, out: &mut [u8; 512]) -> bool {
+    unsafe {
+        match DEV.as_mut() {
+            Some(d) => d.read_sector(sector, out),
             None => false,
         }
     }

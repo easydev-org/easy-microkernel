@@ -35,6 +35,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M20** | fs protocol carries metadata: `ls` reads directory names from the on-disk table (not client-side constants); cat returns name too | ✅ |
 | **M21** | Multiple FS servers coexist: one client mounts both a disk easyfs and an in-memory memfs, selected purely by capability set | ✅ |
 | **M23** | Multi-cap message: a mount server transfers a complete fs handle (data page + req/reply endpoint caps) in one IPC message | ✅ |
+| **M24** | Block write path: virtio-blk write; a ring-3 task with a `Block` WRITE cap writes a real disk sector (verified persisted in the image file) | ✅ |
 
 ## Layout
 
@@ -257,6 +258,12 @@ RUST-MK-M1-OK
   endpoint caps — in one message, so a client that started with only mount-server
   access ends up able to talk to the filesystem directly. This is the practical
   form of "dynamic mount by capability transfer".
+- **Write path (M24):** the virtio-blk driver now supports writes (a request with
+  a guest-provided data descriptor). A ring-3 task holding a `Block` cap with
+  WRITE rights calls `SYS_BLK_WRITE(block, sector, page)` to flush a shared page
+  to disk; the write is verified by reading the sector back and by the kernel
+  re-reading the image file. Writes are gated by the capability's rights, so a
+  read-only `Block` cap can never write.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -321,5 +328,8 @@ RUST-MK-M1-OK
   capabilities, and a mount server transfers a complete filesystem handle (data
   page + request-SEND + reply-RECV endpoint caps) in a single message; a client
   that started with only mount access gains and uses a full fs connection.
-- **Next**: a write path + allocation; virtio-net server; per-message cap transfer
-  limits raised + a real mount table keyed by name.
+- ~~**M24**~~: ✅ block write path — virtio-blk write; a ring-3 task holding a
+  `Block` WRITE cap writes a real disk sector (`SYS_BLK_WRITE`), reads it back,
+  and the kernel independently re-reads the image to confirm persistence.
+- **Next**: a writable easyfs (create/append files on disk); virtio-net server;
+  a name-keyed mount table.

@@ -93,6 +93,7 @@ pub const SYS_BLK_READ: u64 = 31; // read a disk sector into a shared page via a
 pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
+pub const SYS_BLK_WRITE: u64 = 35; // write a disk sector from a shared page via a Block WRITE cap
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -217,6 +218,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0x8401 {
                 sched::HANDLE_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0x9003 {
+                sched::BLKWRITE_OK.store(true, Ordering::SeqCst);
             }
             0
         }
@@ -405,6 +409,31 @@ fn syscall(f: &mut TrapFrame) {
             }
             sched::send_multi(tid, ep, word, x);
             0
+        }
+        SYS_BLK_WRITE => {
+            // rdi = Block cap slot, rsi = sector, rdx = SharedPage cap slot.
+            let blk_slot = f.rdi as usize;
+            let sector = f.rsi;
+            let page_slot = f.rdx as usize;
+            let blk_ok = matches!(
+                unsafe { sched::TASKS[tid].caps.get(blk_slot) },
+                Some(c) if matches!(c.kind, crate::cap::ObjKind::Block(_)) && c.rights.contains(crate::cap::Rights::WRITE)
+            );
+            let frame = match unsafe { sched::TASKS[tid].caps.get(page_slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => crate::object::shared_frame(id),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !blk_ok {
+                serial::write_str("[mk]   BLK write denied: no WRITE Block cap\n");
+                u64::MAX
+            } else if let Some(fr) = frame {
+                if crate::virtio::write_sector_from(fr, sector) { 0 } else { 1 }
+            } else {
+                u64::MAX
+            }
         }
         SYS_CAP_LAST => {
             let s = unsafe { sched::TASKS[tid].last_recv_slot };

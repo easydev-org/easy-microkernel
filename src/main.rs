@@ -666,6 +666,44 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "client received a 3-cap fs handle and used it directly",
     );
 
+    // M24: write path — a ring-3 task with a Block WRITE cap writes a real disk
+    // sector, reads it back, and the kernel independently re-reads it to confirm
+    // persistence to the actual disk image.
+    serial::write_str("[mk] M24: block write path (write a real disk sector)\n");
+    {
+        let bw_img = unsafe {
+            let s = &_binary_build_blkwrite_elf_start as *const u8;
+            let e = &_binary_build_blkwrite_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let bw = sched::spawn(bw_img).expect("spawn blkwrite");
+        let blk = object::create(object::ObjType::Block).expect("m24 blk");
+        let page = object::create(object::ObjType::SharedPage).expect("m24 page");
+        sched::give_cap(bw, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(bw, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        pass(
+            sched::find_endpoint_cap(bw, 0, Rights::NONE).is_none()
+                && sched::holds_obj_cap(bw, blk),
+            "writer holds a Block WRITE capability",
+        );
+        serial::write_str("[mk]   block write session:\n");
+        sched::run();
+    }
+    pass(
+        sched::BLKWRITE_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "writer round-tripped a sector through the disk (write then read)",
+    );
+    // Kernel independently re-reads sector 5 to confirm it persisted to the image.
+    {
+        let mut buf = [0u8; 512];
+        let ok = virtio::kernel_read_sector(5, &mut buf);
+        let expect = b"WRITTEN-BY-CLIENT";
+        pass(
+            ok && &buf[..expect.len()] == expect,
+            "kernel re-read confirms the sector was written to disk",
+        );
+    }
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -803,6 +841,8 @@ extern "C" {
     static _binary_build_mountsrv_elf_end: u8;
     static _binary_build_mountclient_elf_start: u8;
     static _binary_build_mountclient_elf_end: u8;
+    static _binary_build_blkwrite_elf_start: u8;
+    static _binary_build_blkwrite_elf_end: u8;
 }
 
 fn run_virtio_demo() {
