@@ -51,6 +51,7 @@ cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
 as --64 -o "$OUT/interrupts.o" interrupts.S
+as --64 -o "$OUT/trampoline.o" trampoline.S
 
 echo "[build] compiling + linking kernel (no_std, x86_64-unknown-none)"
 rustc \
@@ -63,6 +64,7 @@ rustc \
   -C link-arg="-zmax-page-size=0x1000" \
   -C link-arg="$OUT/boot.o" \
   -C link-arg="$OUT/interrupts.o" \
+  -C link-arg="$OUT/trampoline.o" \
   -C link-arg="$OUT/hello_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \

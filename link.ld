@@ -7,6 +7,13 @@ SECTIONS {
   .note.Xen : { *(.note.Xen) }
 
   .text : { *(.text .text.*) }
+
+  /* AP bring-up trampoline: copied to 0x8000 at runtime before SIPI. */
+  .trampoline : {
+    __trampoline_start = .;
+    KEEP(*(.trampoline))
+    __trampoline_end = .;
+  }
   .rodata : { *(.rodata .rodata.*) }
   .data : { *(.data .data.*) }
 

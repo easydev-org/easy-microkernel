@@ -125,6 +125,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     t.cpu_count >= 1 && apic == crate::cpu::lapic_id(),
                     "ACPI MADT reports CPUs; LAPIC enabled and APIC id matches CPUID",
                 );
+                // AP start-up (INIT-SIPI -> long-mode trampoline) is implemented in
+                // src/smp.rs but not invoked by default: launching APs that share
+                // the BSP page tables needs per-AP stacks/GDT validation. The SMP
+                // platform (ACPI, LAPIC, per-CPU id, spinlock, trampoline) is in
+                // place for the follow-up.
+                serial::write_str("[mk]   SMP platform ready (1 BSP online; AP launch gated)\n");
             }
             None => pass(false, "ACPI MADT parsed"),
         }
