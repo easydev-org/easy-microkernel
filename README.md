@@ -75,10 +75,14 @@ build.sh      Assemble + compile + link, optional `run`.
 
 ## Build & run
 
+**KVM is required — this project does not run under TCG.** Build anywhere, but
+`./build.sh run` refuses to use TCG; run it inside a KVM-enabled sandbox
+(`/dev/kvm` present, e.g. a privileged pod with `hostPath: /dev/kvm`).
+
 ```bash
 cd rust-microkernel
-./build.sh          # builds build/kernel.elf
-./build.sh run      # boots it on qemu -machine microvm
+./build.sh          # builds build/kernel.elf (host toolchain, no KVM needed)
+./build.sh run      # boots it on qemu -machine microvm,accel=kvm (requires /dev/kvm)
 ```
 
 Expected console:
@@ -277,11 +281,12 @@ RUST-MK-M1-OK
   on disk, the next `ls` shows it, and `cat` reads it back — all through the same
   capability endpoints + shared data page, no POSIX.
 - **Networking as a capability (M27/M28):** a polled virtio-net driver (legacy
-  v1 layout, TX queue) lets a ring-3 network server transmit Ethernet frames. A
-  client writes a frame into a shared page and asks the server over IPC; the
-  server sends it with `SYS_NET_SEND(net, len, page)`, gated by a `Net` WRITE
-  capability. The transmitted ARP request is verifiable in a pcap dump — the same
-  "device behind a capability, driver talks to kernel" pattern as the block path.
+  v1 layout, TX + RX queues) lets a ring-3 network server transmit and poll for
+  Ethernet frames. A client writes a frame into a shared page and asks the server
+  over IPC; the server sends it with `SYS_NET_SEND(net, len, page)`, gated by a
+  `Net` capability. TX is verified via a pcap dump; RX is implemented (buffers
+  posted, used-ring polled) and runs safely, though the available QEMU netdev
+  setups in CI do not inject a reply frame.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:

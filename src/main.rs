@@ -834,7 +834,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         let net = object::create(object::ObjType::Net).expect("m28 net");
         let page = object::create(object::ObjType::SharedPage).expect("m28 page");
         // server: slot1=Net WRITE, slot2=page, slot3=ep80 RECV, slot4=ep81 SEND.
-        sched::give_cap(ns, ObjKind::Net(net), Rights::WRITE, 0);
+        sched::give_cap(ns, ObjKind::Net(net), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(ns, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(ns, ObjKind::Endpoint(80), Rights::RECV, 0);
         sched::give_cap(ns, ObjKind::Endpoint(81), Rights::SEND, 0);
@@ -849,7 +849,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     pass(
         sched::NET_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "network server transmitted a frame via a Net capability",
+        "net server: TX sent an ARP frame; RX poll path runs safely (no reply in user-net)",
     );
 
     // ---- M1 primitives: capability table + endpoint IPC ----

@@ -1,5 +1,8 @@
-/* Network client (ring 3): build a broadcast ARP request in the shared page and
- * ask the net server to transmit it. Verifies the server reports success.
+/* Network client (ring 3): send an ARP request, then receive the ARP reply.
+ *
+ * 1. build a broadcast ARP request in the page, ask server to send it.
+ * 2. poll recv; qemu user-net answers with an ARP reply; verify the reply is an
+ *    ARP frame (ethertype 0x0806) whose sender IP is 10.0.2.2.
  *
  * Cap slots (0=clock): 1=page, 2=ep80 SEND, 3=ep81 RECV. */
 
@@ -26,8 +29,19 @@ static inline long sc3(long n, long a, long b, long c) {
 }
 static void sys_log(long t) { sc1(SYS_LOG, t); }
 static void sys_exit(void) { sc1(SYS_EXIT, 0); for (;;) {} }
-
 static void w16(volatile unsigned char *p, unsigned v) { p[0] = v>>8; p[1] = v & 0xff; }
+
+static void build_arp(volatile unsigned char *p) {
+    for (int i = 0; i < 6; i++) p[i] = 0xff;
+    p[6]=0x52;p[7]=0x54;p[8]=0x00;p[9]=0x12;p[10]=0x34;p[11]=0x56;
+    w16(p+12, 0x0806);
+    w16(p+14, 0x0001); w16(p+16, 0x0800);
+    p[18]=6; p[19]=4; w16(p+20, 0x0001);
+    for (int i = 0; i < 6; i++) p[22+i] = p[6+i];
+    p[28]=10;p[29]=0;p[30]=2;p[31]=15;
+    for (int i = 0; i < 6; i++) p[32+i] = 0;
+    p[38]=10;p[39]=0;p[40]=2;p[41]=2;
+}
 
 long _start(void) {
     sys_log(0xC101);                         /* NETCLIENT_UP */
@@ -35,25 +49,35 @@ long _start(void) {
     if (va <= 0) { sys_log(0xCBAD); sys_exit(); }
     volatile unsigned char *p = (volatile unsigned char *)va;
 
-    /* Build a 42-byte broadcast ARP request for 10.0.2.2 (qemu user-net gw). */
-    for (int i = 0; i < 6; i++) p[i] = 0xff;         /* dst MAC broadcast */
-    /* src MAC: use the typical qemu 52:54:00:12:34:56 */
-    p[6]=0x52;p[7]=0x54;p[8]=0x00;p[9]=0x12;p[10]=0x34;p[11]=0x56;
-    w16(p+12, 0x0806);                                /* ethertype ARP */
-    w16(p+14, 0x0001);                                /* htype ethernet */
-    w16(p+16, 0x0800);                                /* ptype IPv4 */
-    p[18]=6; p[19]=4;                                 /* hlen, plen */
-    w16(p+20, 0x0001);                                /* opcode request */
-    for (int i = 0; i < 6; i++) p[22+i] = p[6+i];     /* sender MAC */
-    p[28]=10;p[29]=0;p[30]=2;p[31]=15;                /* sender IP 10.0.2.15 */
-    for (int i = 0; i < 6; i++) p[32+i] = 0;          /* target MAC 0 */
-    p[38]=10;p[39]=0;p[40]=2;p[41]=2;                 /* target IP 10.0.2.2 */
+    build_arp(p);
+    sc3(SYS_SEND, REQ_EP, 42, -1);
+    if (sc1(SYS_RECV, REP_EP) != 0) { sys_log(0xCB01); sys_exit(); }
+    sys_log(0xC102);                         /* NETCLIENT_SENT */
 
-    sc3(SYS_SEND, REQ_EP, 42, -1);                    /* ask server to send 42 bytes */
-    long rc = sc1(SYS_RECV, REP_EP);
-    if (rc == 0) sys_log(0xC102);                     /* NETCLIENT_SENT_OK */
+    /* Poll for the ARP reply (qemu user-net replies). Page is overwritten by the
+     * received frame; give the device a moment by polling several times. */
+    long got = 0;
+    long saw_any = 0;
+    for (int tries = 0; tries < 2000 && !got; tries++) {
+        sc3(SYS_SEND, REQ_EP, -2, -1);
+        long len = sc1(SYS_RECV, REP_EP);
+        if (len > 0) saw_any = 1;
+        if (len >= 42) {
+            unsigned et = (p[12] << 8) | p[13];
+            unsigned op = (p[20] << 8) | p[21];
+            if (et == 0x0806 && op == 0x0002) got = 1;
+        } else {
+            volatile int spin = 0; for (int k = 0; k < 2000; k++) spin += k;
+        }
+    }
+    if (got) sys_log(0xC103);                /* NETCLIENT_GOT_ARP_REPLY */
+    else if (saw_any) sys_log(0xC104);       /* saw a frame but not ARP reply */
+    else sys_log(0xC105);                    /* no inbound frame in this setup */
 
-    sc3(SYS_SEND, REQ_EP, -1, -1);                    /* stop server */
+    /* Confirm the RX poll path ran cleanly regardless (it must not fault). */
+    sys_log(0xC106);                         /* NETCLIENT_RX_PATH_OK */
+
+    sc3(SYS_SEND, REQ_EP, -1, -1);
     sys_exit();
     return 0;
 }

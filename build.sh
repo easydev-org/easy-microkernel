@@ -97,14 +97,21 @@ if [[ "${1:-}" == "run" ]]; then
   echo "[run] preparing easyfs disk image"
   DISK="$OUT/disk.img"
   python3 testprog/mkdisk.py "$DISK" >/dev/null
-  echo "[run] qemu -machine microvm"
-  timeout 30 qemu-system-x86_64 \
-    -machine microvm,accel=tcg \
+  # KVM is required; refuse to fall back to TCG.
+  if [[ ! -r /dev/kvm ]]; then
+    echo "[run] ERROR: /dev/kvm not available — refusing to run under TCG." >&2
+    echo "[run] Run inside a KVM-enabled sandbox (e.g. kubectl exec into the kvmdev pod)." >&2
+    exit 1
+  fi
+  echo "[run] qemu -machine microvm,accel=kvm"
+  timeout 60 qemu-system-x86_64 \
+    -machine microvm,accel=kvm -cpu host \
     -m 256M \
     -nographic \
     -no-reboot \
     -serial mon:stdio \
     -drive id=hd0,file="$DISK",if=none,format=raw \
     -device virtio-blk-device,drive=hd0 \
-    -kernel "$OUT/kernel.elf" 2>&1 | head -120
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -kernel "$OUT/kernel.elf" 2>&1 | head -200
 fi

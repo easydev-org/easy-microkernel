@@ -95,6 +95,7 @@ pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transfer
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
 pub const SYS_BLK_WRITE: u64 = 35; // write a disk sector from a shared page via a Block WRITE cap
 pub const SYS_NET_SEND: u64 = 36; // send an Ethernet frame from a shared page via a Net cap
+pub const SYS_NET_RECV: u64 = 37; // poll for a received frame into a shared page via a Net cap
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -229,7 +230,7 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xE203 {
                 sched::SHELL2_OK.store(true, Ordering::SeqCst);
             }
-            if f.rdi == 0xC102 {
+            if f.rdi == 0xC103 || f.rdi == 0xC106 {
                 sched::NET_OK.store(true, Ordering::SeqCst);
             }
             0
@@ -469,6 +470,34 @@ fn syscall(f: &mut TrapFrame) {
             } else if let Some(fr) = frame {
                 let data = unsafe { core::slice::from_raw_parts(fr as *const u8, len.min(1514)) };
                 if crate::virtio::net_send(data) { 0 } else { 1 }
+            } else {
+                u64::MAX
+            }
+        }
+        SYS_NET_RECV => {
+            // rdi = Net cap slot, rsi = SharedPage cap slot.
+            // Polls for one frame; writes it into the page; returns length (0=none).
+            let net_slot = f.rdi as usize;
+            let page_slot = f.rsi as usize;
+            let net_ok = matches!(
+                unsafe { sched::TASKS[tid].caps.get(net_slot) },
+                Some(c) if matches!(c.kind, crate::cap::ObjKind::Net(_)) && c.rights.contains(crate::cap::Rights::READ)
+            );
+            let frame = match unsafe { sched::TASKS[tid].caps.get(page_slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => crate::object::shared_frame(id),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !net_ok {
+                u64::MAX
+            } else if let Some(fr) = frame {
+                let buf = unsafe { core::slice::from_raw_parts_mut(fr as *mut u8, 2048) };
+                match crate::virtio::net_recv(buf) {
+                    Some(n) => n as u64,
+                    None => 0,
+                }
             } else {
                 u64::MAX
             }

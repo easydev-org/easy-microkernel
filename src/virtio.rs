@@ -396,7 +396,17 @@ pub struct NetDev {
     tx_last: u16,
     tx_idx: u16,
     frame_buf: u64, // 2 KiB contiguous scratch for one frame + header(12B)
+    // RX side
+    rx_desc: u64,
+    rx_avail: u64,
+    rx_used: u64,
+    rx_last: u16,
+    rx_bufs: [u64; RX_BUFS], // physical addresses of per-descriptor 2 KiB buffers
+    rx_buf_base: u64,        // contiguous allocation for all RX buffers
 }
+
+pub const RX_BUFS: usize = 8;
+const RX_BUF_SZ: usize = 2048;
 
 /// Configure one legacy virtqueue: returns (desc, avail, used, qnum).
 unsafe fn setup_queue(base: u64, qsel: u32, want: u16) -> Option<(u64, u64, u64, u16)> {
@@ -433,13 +443,42 @@ impl NetDev {
             wr(base, DRIVER_FEATURES, 0);
             wr(base, GUEST_PAGE_SIZE, 4096);
 
-            // RX queue 0 (not serviced) and TX queue 1.
-            let _rx = setup_queue(base, 0, 8)?;
+            // RX queue 0 and TX queue 1.
+            let (rd, ra, ru, rqnum) = setup_queue(base, 0, RX_BUFS as u16)?;
             let (td, ta, tu, qnum) = setup_queue(base, 1, 8)?;
 
             wr(base, STATUS, S_ACK | S_DRIVER | S_DRIVER_OK);
 
             let frame_buf = pmm::alloc_contiguous(1)?;
+
+            // Allocate contiguous RX buffers (2 KiB each) and populate the RX
+            // descriptor ring so the device can DMA received frames in.
+            let total = RX_BUF_SZ * RX_BUFS;
+            let frames = (total + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
+            let rx_buf_base = pmm::alloc_contiguous(frames)?;
+            core::ptr::write_bytes(rx_buf_base as *mut u8, 0, frames * pmm::FRAME_SIZE);
+            let mut rx_bufs = [0u64; RX_BUFS];
+            let rd_ptr = rd as *mut Desc;
+            for i in 0..rqnum as usize {
+                let addr = rx_buf_base + (i * RX_BUF_SZ) as u64;
+                rx_bufs[i] = addr;
+                core::ptr::write_volatile(rd_ptr.add(i), Desc {
+                    addr,
+                    len: RX_BUF_SZ as u32,
+                    flags: DESC_F_WRITE, // device writes into this buffer
+                    next: 0,
+                });
+            }
+            // Publish all RX buffers in the avail ring and notify.
+            let ra_ptr = ra as *mut u16;
+            for i in 0..rqnum as usize {
+                core::ptr::write_volatile(ra_ptr.add(2 + i), i as u16);
+            }
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            core::ptr::write_volatile(ra_ptr.add(1), rqnum);
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            wr(base, QUEUE_NOTIFY, 0);
+
             Some(NetDev {
                 base,
                 qnum,
@@ -449,6 +488,12 @@ impl NetDev {
                 tx_last: 0,
                 tx_idx: 0,
                 frame_buf,
+                rx_desc: rd,
+                rx_avail: ra,
+                rx_used: ru,
+                rx_last: 0,
+                rx_bufs,
+                rx_buf_base,
             })
         }
     }
@@ -505,6 +550,44 @@ impl NetDev {
             true
         }
     }
+
+    /// Poll for one received Ethernet frame. Returns the frame length copied into
+    /// `out` (header stripped), or None if nothing is pending.
+    pub fn recv_frame(&mut self, out: &mut [u8]) -> Option<usize> {
+        unsafe {
+            let used = self.rx_used as *mut u16;
+            let uid = core::ptr::read_volatile(used.add(1));
+            if uid == self.rx_last {
+                return None; // nothing new
+            }
+            // Used ring entry format: { id: u32, len: u32 } at used+4 + (idx%qnum)*8.
+            let slot = (self.rx_last % (RX_BUFS as u16)) as usize;
+            let base = (used as *const u8).add(4 + slot * 8);
+            let id = core::ptr::read_volatile(base as *const u32) as usize;
+            let total_len = core::ptr::read_volatile(base.add(4) as *const u32) as usize;
+            self.rx_last = self.rx_last.wrapping_add(1);
+
+            // Frame data follows the 12-byte virtio-net header.
+            let hdr = 12usize;
+            let flen = total_len.saturating_sub(hdr).min(out.len());
+            let src = (self.rx_bufs[id.min(RX_BUFS - 1)] + hdr as u64) as *const u8;
+            core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), flen);
+
+            // Re-post the buffer so the device can receive into it again.
+            let ra = self.rx_avail as *mut u16;
+            let aidx = core::ptr::read_volatile(ra.add(1));
+            let aslot = (aidx % (RX_BUFS as u16)) as usize;
+            core::ptr::write_volatile(ra.add(2 + aslot), id as u16);
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            core::ptr::write_volatile(ra.add(1), aidx.wrapping_add(1));
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            wr(self.base, QUEUE_NOTIFY, 0);
+
+            let isr = rd(self.base, INTERRUPT_STATUS);
+            wr(self.base, INTERRUPT_ACK, isr);
+            Some(flen)
+        }
+    }
 }
 
 static mut NET_LIVE: bool = false;
@@ -527,6 +610,15 @@ pub fn net_send(data: &[u8]) -> bool {
         match NET.as_mut() {
             Some(n) => n.send_frame(data),
             None => false,
+        }
+    }
+}
+
+pub fn net_recv(out: &mut [u8]) -> Option<usize> {
+    unsafe {
+        match NET.as_mut() {
+            Some(n) => n.recv_frame(out),
+            None => None,
         }
     }
 }

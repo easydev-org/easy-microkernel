@@ -27,9 +27,12 @@ jobs:
 
       - name: Boot on qemu -machine microvm and collect serial output
         run: |
-          # GitHub runners have KVM; fall back to TCG if unavailable.
-          ACCEL=tcg
-          if [ -r /dev/kvm ]; then ACCEL=kvm; fi
+          # KVM is required. On GitHub-hosted runners /dev/kvm is present.
+          if [ ! -r /dev/kvm ]; then
+            echo "ERROR: /dev/kvm not available; this project requires KVM (no TCG)." >&2
+            exit 1
+          fi
+          ACCEL=kvm
           echo "using accel=$ACCEL"
           # Prepare an easyfs disk image for the virtio-blk / fs tests.
           python3 testprog/mkdisk.py disk.img
