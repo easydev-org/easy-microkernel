@@ -261,3 +261,47 @@ impl VirtioBlk {
         }
     }
 }
+
+// ---- Global device handle used by the block-capability syscall ----
+
+static mut DEV_LIVE: bool = false;
+static mut DEV: Option<VirtioBlk> = None;
+
+/// Initialise the block device once and remember it.
+pub fn init_global() -> bool {
+    unsafe {
+        if DEV_LIVE {
+            return true;
+        }
+        match VirtioBlk::init() {
+            Some(b) => {
+                DEV = Some(b);
+                DEV_LIVE = true;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+pub fn capacity() -> u64 {
+    unsafe { DEV.as_ref().map(|d| d.capacity_sectors()).unwrap_or(0) }
+}
+
+/// Read `sector` into physical frame `frame` (identity mapped). Called by the
+/// kernel on behalf of a task holding a Block capability. Returns true on success.
+pub fn read_sector_into(frame: u64, sector: u64) -> bool {
+    unsafe {
+        match DEV.as_mut() {
+            Some(d) => {
+                let mut tmp = [0u8; 512];
+                if !d.read_sector(sector, &mut tmp) {
+                    return false;
+                }
+                core::ptr::copy_nonoverlapping(tmp.as_ptr(), frame as *mut u8, 512);
+                true
+            }
+            None => false,
+        }
+    }
+}

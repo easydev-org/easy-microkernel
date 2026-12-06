@@ -46,6 +46,7 @@ pub enum ObjKind {
     Frame(u64),
     ClockPage,
     SharedPage(u64),
+    Block(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +65,7 @@ impl ObjKind {
         match self {
             ObjKind::Endpoint(x) => x == id,
             ObjKind::SharedPage(x) => x == id,
+            ObjKind::Block(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

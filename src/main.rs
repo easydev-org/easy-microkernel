@@ -470,6 +470,50 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     run_virtio_demo();
 
+    // M18: a ring-3 block server exposes the disk as a capability-mediated
+    // service; a client reads disk sectors through it, zero-copy via a shared page.
+    serial::write_str("[mk] M18: block-device server (disk as a capability)\n");
+    {
+        if virtio::init_global() {
+            let bs_img = unsafe {
+                let s = &_binary_build_blockserver_elf_start as *const u8;
+                let e = &_binary_build_blockserver_elf_end as *const u8;
+                core::slice::from_raw_parts(s, e as usize - s as usize)
+            };
+            let bc_img = unsafe {
+                let s = &_binary_build_blkclient_elf_start as *const u8;
+                let e = &_binary_build_blkclient_elf_end as *const u8;
+                core::slice::from_raw_parts(s, e as usize - s as usize)
+            };
+            let bs_tid = sched::spawn(bs_img).expect("spawn block server");
+            let bc_tid = sched::spawn(bc_img).expect("spawn block client");
+            let blk_obj = object::create(object::ObjType::Block).expect("create block object");
+            let page = object::create(object::ObjType::SharedPage).expect("create blk data page");
+            // Server slots: 1=Block, 2=shared page, 3=ep60 RECV, 4=ep61 SEND.
+            sched::give_cap(bs_tid, ObjKind::Block(blk_obj), Rights::READ, 0);
+            sched::give_cap(bs_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(bs_tid, ObjKind::Endpoint(60), Rights::RECV, 0);
+            sched::give_cap(bs_tid, ObjKind::Endpoint(61), Rights::SEND, 0);
+            // Client slots: 0=clock, 1=shared page, 2=ep60 SEND, 3=ep61 RECV.
+            // (The program uses PAGE_SLOT=1.)
+            sched::give_cap(bc_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(bc_tid, ObjKind::Endpoint(60), Rights::SEND, 0);
+            sched::give_cap(bc_tid, ObjKind::Endpoint(61), Rights::RECV, 0);
+            pass(
+                sched::holds_obj_cap(bs_tid, blk_obj) && sched::holds_obj_cap(bs_tid, page),
+                "block server holds a Block capability + data page",
+            );
+            serial::write_str("[mk]   block session:\n");
+            sched::run();
+        } else {
+            pass(false, "virtio-blk global device initialised for block server");
+        }
+    }
+    pass(
+        sched::BLK_CLIENT_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "block server read disk sectors for a client via a Block capability",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -591,6 +635,10 @@ extern "C" {
     static _binary_build_fsclient_elf_end: u8;
     static _binary_build_shell_elf_start: u8;
     static _binary_build_shell_elf_end: u8;
+    static _binary_build_blockserver_elf_start: u8;
+    static _binary_build_blockserver_elf_end: u8;
+    static _binary_build_blkclient_elf_start: u8;
+    static _binary_build_blkclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {

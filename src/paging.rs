@@ -244,7 +244,12 @@ pub fn free_user_space(pml4: u64) {
                         // The shared clock frame and any shared-page object frames
                         // are owned elsewhere; freeing them here would be a
                         // double-free / use-after-free for other tasks.
-                        if frame != skip_frame && !crate::object::is_live_object_frame(frame) {
+                        // MMIO-mapped leaves (virtio window) are device memory, not
+                        // PMM frames -> never free.
+                        let is_mmio = frame >= crate::virtio::MMIO_BASE
+                            && frame < crate::virtio::MMIO_BASE
+                                + crate::virtio::MMIO_SLOTS * crate::virtio::MMIO_STRIDE;
+                        if frame != skip_frame && !is_mmio && !crate::object::is_live_object_frame(frame) {
                             pmm::free_frame(frame);
                         }
                     }

@@ -18,6 +18,7 @@ pub const MAX_OBJ: usize = 32;
 pub enum ObjType {
     Endpoint,
     SharedPage,
+    Block,
 }
 
 #[derive(Clone, Copy)]

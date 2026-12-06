@@ -89,6 +89,7 @@ pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` int
 pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the console (shell)
 pub const SYS_TOPO_SWITCH: u64 = 28; // apply a plan and record it as a new generation
 pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
+pub const SYS_BLK_READ: u64 = 31; // read a disk sector into a shared page via a Block cap
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -199,6 +200,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xE002 {
                 sched::SHELL_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xF102 {
+                sched::BLK_CLIENT_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
@@ -229,13 +233,13 @@ fn syscall(f: &mut TrapFrame) {
             0
         }
         SYS_OBJ_CREATE => {
-            // rdi = type (0 = endpoint, 1 = shared page), rsi = rights bits.
+            // rdi = type (0 = endpoint, 1 = shared page, 2 = block), rsi = rights.
             // Creates the object AND installs a capability to it in the caller's
             // table, returning the cap slot (or u64::MAX on failure).
-            let ty = if f.rdi == 0 {
-                crate::object::ObjType::Endpoint
-            } else {
-                crate::object::ObjType::SharedPage
+            let ty = match f.rdi {
+                0 => crate::object::ObjType::Endpoint,
+                2 => crate::object::ObjType::Block,
+                _ => crate::object::ObjType::SharedPage,
             };
             let rights = crate::cap::Rights(f.rsi as u8);
             match crate::object::create(ty) {
@@ -243,6 +247,7 @@ fn syscall(f: &mut TrapFrame) {
                     let kind = match ty {
                         crate::object::ObjType::Endpoint => crate::cap::ObjKind::Endpoint(id),
                         crate::object::ObjType::SharedPage => crate::cap::ObjKind::SharedPage(id),
+                        crate::object::ObjType::Block => crate::cap::ObjKind::Block(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -338,6 +343,36 @@ fn syscall(f: &mut TrapFrame) {
                     }
                     Err(_) => 1,
                 },
+            }
+        }
+        SYS_BLK_READ => {
+            // rdi = Block cap slot, rsi = sector, rdx = SharedPage cap slot.
+            // Reads the sector into the shared page's frame; returns 0 on success.
+            let blk_slot = f.rdi as usize;
+            let sector = f.rsi;
+            let page_slot = f.rdx as usize;
+            let blk_ok = matches!(
+                unsafe { sched::TASKS[tid].caps.get(blk_slot) },
+                Some(c) if matches!(c.kind, crate::cap::ObjKind::Block(_)) && c.rights.contains(crate::cap::Rights::READ)
+            );
+            let frame = match unsafe { sched::TASKS[tid].caps.get(page_slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => crate::object::shared_frame(id),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !blk_ok {
+                serial::write_str("[mk]   BLK denied: no READ Block cap\n");
+                u64::MAX
+            } else if let Some(fr) = frame {
+                if crate::virtio::read_sector_into(fr, sector) {
+                    0
+                } else {
+                    1
+                }
+            } else {
+                u64::MAX
             }
         }
         SYS_TOPO_ROLLBACK => {

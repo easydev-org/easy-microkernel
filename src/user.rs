@@ -56,6 +56,18 @@ pub fn build(image: &[u8]) -> Option<(u64, u64)> {
     // Every task's address space gets the shared read-only clock page.
     crate::clock::map_into(pml4);
 
+    // Map the virtio-mmio window (supervisor-only) so the kernel can service
+    // block requests from *any* address space (the block server runs in ring 3
+    // under its own CR3 but the driver touch happens in the kernel on its behalf).
+    {
+        let mut a = crate::virtio::MMIO_BASE;
+        let end = crate::virtio::MMIO_BASE + crate::virtio::MMIO_SLOTS * crate::virtio::MMIO_STRIDE;
+        while a < end {
+            paging::map_mmio(pml4, a);
+            a += 0x1000;
+        }
+    }
+
     let stack_frames = USER_STACK_PAGES as usize;
     let stack_phys = pmm::alloc_contiguous(stack_frames)?;
     paging::map_range(
