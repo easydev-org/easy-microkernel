@@ -469,21 +469,6 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
-    // M17: virtio-blk block device driver (real disk behind the kernel).
-    serial::write_str("[mk] M17: virtio-blk block device\n");
-    // Map the whole virtio-mmio transport window (0xfeb00000 .. 32 slots*0x200)
-    // into the kernel's address space so we can touch device registers.
-    {
-        let cr3 = crate::paging::read_cr3();
-        let mut a = virtio::MMIO_BASE;
-        let end = virtio::MMIO_BASE + virtio::MMIO_SLOTS * virtio::MMIO_STRIDE;
-        while a < end {
-            crate::paging::map_mmio(cr3, a);
-            a += 0x1000;
-        }
-    }
-    run_virtio_demo();
-
     // M29: PURE ring-3 virtio-blk driver. The kernel contains NO virtio code in
     // this path — it mints a Device capability and maps the MMIO window; the
     // driver (ring 3) programs the device and does DMA via a shared page.
@@ -531,47 +516,6 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 
     // M18: a ring-3 block server exposes the disk as a capability-mediated
     // service; a client reads disk sectors through it, zero-copy via a shared page.
-    serial::write_str("[mk] M18: block-device server (disk as a capability)\n");
-    {
-        if virtio::init_global() {
-            let bs_img = unsafe {
-                let s = &_binary_build_blockserver_elf_start as *const u8;
-                let e = &_binary_build_blockserver_elf_end as *const u8;
-                core::slice::from_raw_parts(s, e as usize - s as usize)
-            };
-            let bc_img = unsafe {
-                let s = &_binary_build_blkclient_elf_start as *const u8;
-                let e = &_binary_build_blkclient_elf_end as *const u8;
-                core::slice::from_raw_parts(s, e as usize - s as usize)
-            };
-            let bs_tid = sched::spawn(bs_img).expect("spawn block server");
-            let bc_tid = sched::spawn(bc_img).expect("spawn block client");
-            let blk_obj = object::create(object::ObjType::Block).expect("create block object");
-            let page = object::create(object::ObjType::SharedPage).expect("create blk data page");
-            // Server slots: 1=Block, 2=shared page, 3=ep60 RECV, 4=ep61 SEND.
-            sched::give_cap(bs_tid, ObjKind::Block(blk_obj), Rights::READ, 0);
-            sched::give_cap(bs_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
-            sched::give_cap(bs_tid, ObjKind::Endpoint(60), Rights::RECV, 0);
-            sched::give_cap(bs_tid, ObjKind::Endpoint(61), Rights::SEND, 0);
-            // Client slots: 0=clock, 1=shared page, 2=ep60 SEND, 3=ep61 RECV.
-            // (The program uses PAGE_SLOT=1.)
-            sched::give_cap(bc_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
-            sched::give_cap(bc_tid, ObjKind::Endpoint(60), Rights::SEND, 0);
-            sched::give_cap(bc_tid, ObjKind::Endpoint(61), Rights::RECV, 0);
-            pass(
-                sched::holds_obj_cap(bs_tid, blk_obj) && sched::holds_obj_cap(bs_tid, page),
-                "block server holds a Block capability + data page",
-            );
-            serial::write_str("[mk]   block session:\n");
-            sched::run();
-        } else {
-            pass(false, "virtio-blk global device initialised for block server");
-        }
-    }
-    pass(
-        sched::BLK_CLIENT_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "block server read disk sectors for a client via a Block capability",
-    );
 
     // M19: a REAL filesystem server backed by the disk. It reads the easyfs
     // superblock + file data from the virtio-blk disk (via a Block cap) and
@@ -591,20 +535,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         };
         let fs_tid = sched::spawn(fs_img).expect("spawn fsdisk server");
         let fc_tid = sched::spawn(fc_img).expect("spawn fsdisk client");
-        let blk_obj = object::create(object::ObjType::Block).expect("fsdisk block object");
-        let page = object::create(object::ObjType::SharedPage).expect("fsdisk data page");
-        // Server slots: 1=Block, 2=shared page, 3=ep50 RECV, 4=ep51 SEND.
-        sched::give_cap(fs_tid, ObjKind::Block(blk_obj), Rights::READ, 0);
-        sched::give_cap(fs_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        let dpage = spawn_blkdriver().expect("spawn blk driver for fs");
+        // fs server: 0=clock, 1=page, 2=ep50 RECV, 3=ep51 SEND, 4=ep60 SEND(drv), 5=ep61 RECV(drv)
+        sched::give_cap(fs_tid, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fs_tid, ObjKind::Endpoint(50), Rights::RECV, 0);
         sched::give_cap(fs_tid, ObjKind::Endpoint(51), Rights::SEND, 0);
-        // Client slots: 0=clock, 1=shared page, 2=ep50 SEND, 3=ep51 RECV.
-        sched::give_cap(fc_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs_tid, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(fs_tid, ObjKind::Endpoint(61), Rights::RECV, 0);
+        // client: 0=clock, 1=page, 2=ep50 SEND, 3=ep51 RECV
+        sched::give_cap(fc_tid, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fc_tid, ObjKind::Endpoint(50), Rights::SEND, 0);
         sched::give_cap(fc_tid, ObjKind::Endpoint(51), Rights::RECV, 0);
         pass(
-            sched::holds_obj_cap(fs_tid, blk_obj) && sched::holds_obj_cap(fc_tid, page),
-            "disk fs server holds Block+page caps; client shares the data page",
+            sched::holds_obj_cap(fs_tid, dpage) && sched::holds_obj_cap(fc_tid, dpage),
+            "disk fs server drives the ring-3 blk driver; client shares the page",
         );
         serial::write_str("[mk]   disk fs session:\n");
         sched::run();
@@ -634,33 +578,37 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let e = &_binary_build_mountdemo_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
+        // Start the ring-3 blk driver FIRST so ep60 has a RECV receiver ready
+        // before the fs server sends its first read.
+        let dpage = spawn_blkdriver().expect("blk driver for multi-fs");
         let dsk = sched::spawn(dsk_img).expect("spawn easyfs server");
         let mem = sched::spawn(mem_img).expect("spawn memfs server");
         let mt = sched::spawn(mt_img).expect("spawn mount client");
 
-        let blk = object::create(object::ObjType::Block).expect("mount blk");
         let page_a = object::create(object::ObjType::SharedPage).expect("mount pageA");
         let page_b = object::create(object::ObjType::SharedPage).expect("mount pageB");
-
-        // Disk easyfs server: slot1=Block, slot2=pageA, slot3=ep50 RECV, slot4=ep51 SEND.
-        sched::give_cap(dsk, ObjKind::Block(blk), Rights::READ, 0);
-        sched::give_cap(dsk, ObjKind::SharedPage(page_a), Rights::READ | Rights::WRITE, 0);
+        let _ = page_a; // use the driver's dpage as the fs data page
+        // Disk easyfs server: slot1=page, slot2=ep50 RECV, slot3=ep51 SEND,
+        //                     slot4=ep60 SEND(drv), slot5=ep61 RECV(drv).
+        sched::give_cap(dsk, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(dsk, ObjKind::Endpoint(50), Rights::RECV, 0);
         sched::give_cap(dsk, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(dsk, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(dsk, ObjKind::Endpoint(61), Rights::RECV, 0);
         // memfs server: slot2=pageB, slot3=ep52 RECV, slot4=ep53 SEND.
         sched::give_cap(mem, ObjKind::SharedPage(page_b), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(mem, ObjKind::Endpoint(52), Rights::RECV, 0);
         sched::give_cap(mem, ObjKind::Endpoint(53), Rights::SEND, 0);
-        // mount client: slot1=pageA, slot2=pageB, slot3=ep50 SEND, slot4=ep51 RECV,
-        //               slot5=ep52 SEND, slot6=ep53 RECV.
-        sched::give_cap(mt, ObjKind::SharedPage(page_a), Rights::READ | Rights::WRITE, 0);
+        // mount client: slot1=disk fs page(dpage), slot2=pageB, slot3=ep50 SEND,
+        //               slot4=ep51 RECV, slot5=ep52 SEND, slot6=ep53 RECV.
+        sched::give_cap(mt, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(mt, ObjKind::SharedPage(page_b), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(mt, ObjKind::Endpoint(50), Rights::SEND, 0);
         sched::give_cap(mt, ObjKind::Endpoint(51), Rights::RECV, 0);
         sched::give_cap(mt, ObjKind::Endpoint(52), Rights::SEND, 0);
         sched::give_cap(mt, ObjKind::Endpoint(53), Rights::RECV, 0);
         pass(
-            sched::holds_obj_cap(mt, page_a) && sched::holds_obj_cap(mt, page_b),
+            sched::holds_obj_cap(mt, dpage) && sched::holds_obj_cap(mt, page_b),
             "mount client holds both filesystems' data pages",
         );
         serial::write_str("[mk]   mount session:\n");
@@ -695,14 +643,16 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         let ms = sched::spawn(ms_img).expect("spawn mount server");
         let mc = sched::spawn(mc_img).expect("spawn mount client");
 
-        let blk = object::create(object::ObjType::Block).expect("m23 blk");
-        let page = object::create(object::ObjType::SharedPage).expect("m23 page");
+        let dpage = spawn_blkdriver().expect("blk driver for m23");
+        let page = dpage;
 
-        // easyfs server: slot1=Block, slot2=page, slot3=ep50 RECV, slot4=ep51 SEND.
-        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ, 0);
+        // easyfs server: slot1=page, slot2=ep50 RECV, slot3=ep51 SEND,
+        //                slot4=ep60 SEND(drv), slot5=ep61 RECV(drv).
         sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
         sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(61), Rights::RECV, 0);
         // mount server: slot1=page, slot2=ep50 SEND, slot3=ep51 RECV,
         //               slot4=ep70 RECV, slot5=ep71 SEND.
         sched::give_cap(ms, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
@@ -736,32 +686,19 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let bw = sched::spawn(bw_img).expect("spawn blkwrite");
-        let blk = object::create(object::ObjType::Block).expect("m24 blk");
-        let page = object::create(object::ObjType::SharedPage).expect("m24 page");
-        sched::give_cap(bw, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
-        sched::give_cap(bw, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        let dpage = spawn_blkdriver().expect("blk driver for write");
+        give_disk_caps(bw, dpage);
         pass(
-            sched::find_endpoint_cap(bw, 0, Rights::NONE).is_none()
-                && sched::holds_obj_cap(bw, blk),
-            "writer holds a Block WRITE capability",
+            sched::holds_obj_cap(bw, dpage) && sched::find_endpoint_cap(bw, 60, Rights::SEND).is_some(),
+            "writer drives the ring-3 blk driver (page + ep60 SEND caps)",
         );
         serial::write_str("[mk]   block write session:\n");
         sched::run();
     }
     pass(
         sched::BLKWRITE_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "writer round-tripped a sector through the disk (write then read)",
+        "writer round-tripped a sector through the ring-3 driver (write then read)",
     );
-    // Kernel independently re-reads sector 5 to confirm it persisted to the image.
-    {
-        let mut buf = [0u8; 512];
-        let ok = virtio::kernel_read_sector(5, &mut buf);
-        let expect = b"WRITTEN-BY-CLIENT";
-        pass(
-            ok && &buf[..expect.len()] == expect,
-            "kernel re-read confirms the sector was written to disk",
-        );
-    }
 
     // M25: writable filesystem — a ring-3 task creates a file on the disk, and
     // the kernel independently re-reads the superblock to confirm it persisted.
@@ -779,13 +716,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         };
         let fs = sched::spawn(fs_img).expect("spawn fswrite server");
         let fc = sched::spawn(fc_img).expect("spawn fswrite client");
-        let blk = object::create(object::ObjType::Block).expect("m25 blk");
-        let page = object::create(object::ObjType::SharedPage).expect("m25 page");
-        // server: slot1=Block RW, slot2=page, slot3=ep50 RECV, slot4=ep51 SEND.
-        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
+        let page = spawn_blkdriver().expect("blk driver for writable fs");
+        // server: slot1=page, slot2=ep50 RECV, slot3=ep51 SEND, slot4=ep60 SEND, slot5=ep61 RECV.
         sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
         sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(61), Rights::RECV, 0);
         // client: slot1=page, slot2=ep50 SEND, slot3=ep51 RECV.
         sched::give_cap(fc, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fc, ObjKind::Endpoint(50), Rights::SEND, 0);
@@ -795,45 +732,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     pass(
         sched::FSWRITE_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "writable fs: create a file, read it back, and read a multi-sector file (>1KiB)",
+        "writable fs (via ring-3 driver): create a file, read it back, read multi-sector",
     );
-    // Kernel re-reads the superblock: file count must now be 4, and the new
-    // file's bytes must be on disk.
-    {
-        let mut sb = [0u8; 512];
-        let ok = virtio::kernel_read_sector(0, &mut sb);
-        let cnt = if ok {
-            let mut v = 0u64;
-            for i in (8..16).rev() { v = (v << 8) | sb[i] as u64; }
-            v
-        } else { 0 };
-        serial::write_str("[mk]   superblock file count after create=");
-        serial::write_u32(cnt as u32);
-        serial::write_str("\n");
-        pass(ok && cnt >= 4, "superblock on disk shows the newly created file");
-        // Read the new (last) file's data_sector from the superblock table, then
-        // read that sector and verify its content.
-        let last = (cnt.saturating_sub(1)) as usize;
-        let base = 16 + last * 64;
-        let mut ds = 0u64;
-        let mut dl = 0u64;
-        for i in (0..8).rev() {
-            ds = (ds << 8) | sb[base + 32 + i] as u64;
-            dl = (dl << 8) | sb[base + 40 + i] as u64;
-        }
-        serial::write_str("[mk]   new file data_sector=");
-        serial::write_u32(ds as u32);
-        serial::write_str(" len=");
-        serial::write_u32(dl as u32);
-        serial::write_str("\n");
-        let mut db = [0u8; 512];
-        let dok = virtio::kernel_read_sector(ds, &mut db);
-        let expect = b"created on easyos!";
-        pass(
-            dok && dl as usize >= expect.len() && &db[..expect.len()] == expect,
-            "new file's content persisted to disk",
-        );
-    }
+
 
     // M26: a writable capability-native shell — `ls` / `touch` / `cat` over a
     // writable easyfs server, all through capability endpoints + a data page.
@@ -851,12 +752,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         };
         let fs = sched::spawn(fs_img).expect("spawn writable fs backend");
         let sh = sched::spawn(sh_img).expect("spawn shell2");
-        let blk = object::create(object::ObjType::Block).expect("m26 blk");
-        let page = object::create(object::ObjType::SharedPage).expect("m26 page");
-        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ | Rights::WRITE, 0);
+        let page = spawn_blkdriver().expect("blk driver for shell2");
         sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
         sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(61), Rights::RECV, 0);
         sched::give_cap(sh, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(sh, ObjKind::Endpoint(50), Rights::SEND, 0);
         sched::give_cap(sh, ObjKind::Endpoint(51), Rights::RECV, 0);
@@ -1080,26 +981,30 @@ extern "C" {
     static _binary_build_blkdrvclient_elf_end: u8;
 }
 
-fn run_virtio_demo() {
-    match virtio::VirtioBlk::init() {
-        Some(mut blk) => {
-            serial::write_str("[mk]   virtio-blk capacity=");
-            serial::write_u64(blk.capacity_sectors());
-            serial::write_str(" sectors\n");
-            pass(blk.capacity_sectors() > 0, "virtio-blk reports non-zero capacity");
-            let mut buf = [0u8; 512];
-            let ok = blk.read_sector(0, &mut buf);
-            pass(ok, "read sector 0 from the virtio-blk device");
-            if ok {
-                let expect = b"EASYFS01";
-                pass(
-                    &buf[..expect.len()] == expect,
-                    "sector 0 contents match what we wrote to the disk image",
-                );
-            }
-        }
-        None => pass(false, "virtio-blk device found/initialised"),
-    }
+/// Spawn the ring-3 blk driver; returns its shared disk data page object id.
+fn spawn_blkdriver() -> Option<u64> {
+    let drv_img = unsafe {
+        let s = &_binary_build_blkdriver_elf_start as *const u8;
+        let e = &_binary_build_blkdriver_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let drv = sched::spawn(drv_img)?;
+    let qpage = object::create(object::ObjType::SharedPage)?;
+    let dpage = object::create(object::ObjType::SharedPage)?;
+    let blk_slot = crate::platform::find_slot(2)?;
+    sched::give_device_cap(drv, blk_slot)?;
+    sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(drv, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(drv, ObjKind::Endpoint(60), Rights::RECV, 0);
+    sched::give_cap(drv, ObjKind::Endpoint(61), Rights::SEND, 0);
+    Some(dpage)
+}
+
+/// Give a task the driver-access caps: disk page (PAGE_SLOT=1) + ep60 SEND + ep61 RECV.
+fn give_disk_caps(tid: usize, dpage: u64) {
+    sched::give_cap(tid, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(tid, ObjKind::Endpoint(60), Rights::SEND, 0);
+    sched::give_cap(tid, ObjKind::Endpoint(61), Rights::RECV, 0);
 }
 
 fn run_unmap_demo() {

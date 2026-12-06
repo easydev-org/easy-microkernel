@@ -11,12 +11,13 @@
 
 #define SYS_LOG 1
 #define SYS_EXIT 2
+#define SYS_SEND 10
+#define SYS_RECV 11
 #define SYS_SHARED_MAP 24
-#define SYS_BLK_READ 31
-#define SYS_BLK_WRITE 35
 
-#define BLK_SLOT 1
-#define PAGE_SLOT 2
+#define PAGE_SLOT 1
+#define DRV_REQ 60
+#define DRV_REP 61
 #define SECTOR 5
 
 static inline long sc1(long n, long a) {
@@ -50,20 +51,24 @@ long _start(void) {
     for (int i = 0; m[i]; i++) page[i] = (unsigned char)m[i];
     for (int i = 18; i < 512; i++) page[i] = (unsigned char)(i & 0xff);
 
-    /* 2. write page -> disk sector 5 */
-    long rc = sc3(SYS_BLK_WRITE, BLK_SLOT, SECTOR, PAGE_SLOT);
+    /* 2. write page -> disk sector 5 (via ring-3 driver IPC) */
+    long wcode = (long)(SECTOR * 8 + 0);
+    sc3(SYS_SEND, DRV_REQ, -wcode - 2, -1);
+    long rc = sc1(SYS_RECV, DRV_REP);
     if (rc != 0) { sys_log(0x9B01); sys_exit(); }
     sys_log(0x9002);                         /* BLKWR_WROTE */
 
     /* 3. zero the page, then read disk sector 5 back into it */
     for (int i = 0; i < 512; i++) page[i] = 0;
-    rc = sc3(SYS_BLK_READ, BLK_SLOT, SECTOR, PAGE_SLOT);
+    sc3(SYS_SEND, DRV_REQ, (long)(SECTOR * 8 + 0), -1);
+    rc = sc1(SYS_RECV, DRV_REP);
     if (rc != 0) { sys_log(0x9B02); sys_exit(); }
 
     /* 4. verify round-trip */
     if (tag_ok(page)) sys_log(0x9003);       /* BLKWR_ROUNDTRIP_OK */
     else sys_log(0x9B03);
 
+    sc3(SYS_SEND, DRV_REQ, -1, -1);          /* stop the blk driver */
     sys_exit();
     return 0;
 }

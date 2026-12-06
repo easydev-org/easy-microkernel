@@ -24,6 +24,11 @@
 #define SYS_DEVICE_MAP 40
 #define SYS_SHARED_PHYS 41
 
+/* Shared page = 8 sectors (4096B). Protocol: word = sector*8 + slot (read);
+ * negative word = -(sector*8+slot)-2 (write). The driver reads/writes 512 bytes
+ * at slot*512 in the data page, so a caller can assemble/disassemble up to 8
+ * sectors in one page. */
+
 #define DEV_SLOT 1
 #define QPAGE_SLOT 2
 #define DATA_SLOT 3
@@ -200,12 +205,14 @@ long _start(void) {
         long w = sc1(SYS_RECV, REQ_EP);
         if (w == -1) break;
         int rc;
-        if (w >= 0) {
-            rc = read_sector((unsigned long)w, dva);
-        } else {
-            /* write: word = -(sector)-2  => sector = -w-2 */
-            rc = write_sector((unsigned long)(-w - 2), dva);
-        }
+        int write = 0;
+        long code = w;
+        if (w < 0) { write = 1; code = -w - 2; }
+        unsigned long sector = (unsigned long)(code / 8);
+        unsigned long slot = (unsigned long)(code % 8);
+        unsigned long off = slot * 512;
+        if (!write) rc = read_sector(sector, dva + off);
+        else rc = write_sector(sector, dva + off);
         sc3(SYS_SEND, REP_EP, rc, -1);
     }
     sys_log(0xD003);                          /* BLKDRV_DONE */

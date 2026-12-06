@@ -185,10 +185,11 @@ RUST-MK-M1-OK
     is U/S=1), learns a shared page's physical address with `SYS_SHARED_PHYS` for
     DMA rings, then programs the device and polls it itself (see `M29` /
     `testprog/blkdriver.c`).
-  - **Known temporary impurity:** `src/virtio.rs` still contains an in-kernel
-    legacy driver used by the earlier block/net demos (M17/M18/M24/M25). Migrating
-    those demos to talk to the ring-3 driver over IPC is the remaining work to
-    make the kernel fully free of driver code.
+  - **Known temporary impurity:** `src/virtio.rs` still contains the in-kernel
+    legacy **net** driver used by the M27/M28 network demos. The **block** path is
+    now fully pure: all disk access goes through the ring-3 `blkdriver` over IPC
+    (`SYS_BLK_*` removed from the kernel). Migrating the net demos to a ring-3
+    `netdriver` the same way is the remaining work.
 
 - **Boot:** QEMU's PVH loader hands us `hvm_start_info` in `%ebx`; the stub stashes
   it, builds a 1 GiB identity map with 2 MiB pages, enters long mode, and passes

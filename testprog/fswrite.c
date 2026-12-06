@@ -20,12 +20,10 @@
 #define SYS_SEND 10
 #define SYS_RECV 11
 #define SYS_SHARED_MAP 24
-#define SYS_BLK_READ 31
-#define SYS_BLK_READ_AT 38
-#define SYS_BLK_WRITE 35
 
-#define BLK_SLOT 1
-#define PAGE_SLOT 2
+#define PAGE_SLOT 1
+#define DRV_REQ 60
+#define DRV_REP 61
 #define REQ_EP 50
 #define REP_EP 51
 #define MAX_FILES 8
@@ -54,6 +52,17 @@ static inline long sc4(long n, long a, long b, long c, long d) {
 static void sys_log(long t) { sc1(SYS_LOG, t); }
 static void sys_exit(void) { sc1(SYS_EXIT, 0); for (;;) {} }
 
+/* Ring-3 blk driver IPC helpers (page = 8 slots of 512B). */
+static long drv_read(unsigned long sector, unsigned long slot) {
+    sc3(SYS_SEND, DRV_REQ, (long)(sector * 8 + slot), -1);
+    return sc1(SYS_RECV, DRV_REP);
+}
+static long drv_write(unsigned long sector, unsigned long slot) {
+    long code = (long)(sector * 8 + slot);
+    sc3(SYS_SEND, DRV_REQ, -code - 2, -1);
+    return sc1(SYS_RECV, DRV_REP);
+}
+
 static unsigned long rd64(const unsigned char *p) {
     unsigned long v = 0;
     for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
@@ -79,7 +88,7 @@ static long flush_super(volatile unsigned char *page) {
         wr64(e + 32, ents[i].data_sector);
         wr64(e + 40, ents[i].length);
     }
-    return sc3(SYS_BLK_WRITE, BLK_SLOT, 0, PAGE_SLOT);
+    return drv_write(0, 0);   /* flush superblock (page slot 0) to sector 0 */
 }
 
 long _start(void) {
@@ -88,7 +97,7 @@ long _start(void) {
     if (va <= 0) { sys_log(0xABAD); sys_exit(); }
     volatile unsigned char *page = (volatile unsigned char *)va;
 
-    long rc = sc3(SYS_BLK_READ, BLK_SLOT, 0, PAGE_SLOT);
+    long rc = drv_read(0, 0);
     if (rc != 0) { sys_log(0xABAD); sys_exit(); }
     if (!(page[0]=='E'&&page[1]=='A'&&page[2]=='S'&&page[3]=='Y')) { sys_log(0xABAD); sys_exit(); }
     count = rd64((const unsigned char*)(page + 8));
@@ -146,14 +155,14 @@ long _start(void) {
             sc3(SYS_SEND, REP_EP, id + 1, -1); /* id+1 so 0 means error */
             continue;
         }
-        if (req == -5) {                     /* write data: whole page -> data sector */
+        if (req == -5) {                     /* write data: page slot 0 -> data sector */
             if (last_new < 0) { sc3(SYS_SEND, REP_EP, 1, -1); continue; }
-            long r = sc3(SYS_BLK_WRITE, BLK_SLOT, ents[last_new].data_sector, PAGE_SLOT);
+            long r = drv_write(ents[last_new].data_sector, 0);
             sc3(SYS_SEND, REP_EP, r, -1);
             continue;
         }
         if (req < 0 || (unsigned long)req >= count) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
-        /* cat: read the file's sectors into the page (multi-sector). */
+        /* cat: read the file's sectors into the page (multi-sector, driver IPC). */
         {
             unsigned long len = ents[req].length;
             unsigned long sec = ents[req].data_sector;
@@ -161,14 +170,14 @@ long _start(void) {
             if (nsec > 8) nsec = 8;             /* page holds 8 sectors (4096B) */
             long bad = 0;
             for (unsigned long s = 0; s < nsec; s++) {
-                /* read sector (sec+s) into page at byte offset s*512 */
-                long r = sc4(SYS_BLK_READ_AT, BLK_SLOT, sec + s, PAGE_SLOT, s * SECSIZE);
+                long r = drv_read(sec + s, s);   /* sector -> page slot s */
                 if (r != 0) { bad = 1; break; }
             }
             if (bad) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
             sc3(SYS_SEND, REP_EP, (long)len, -1);
         }
     }
+    sc3(SYS_SEND, DRV_REQ, -1, -1);          /* stop the blk driver */
     sys_log(0xA003);                         /* FS_WR_DONE */
     sys_exit();
     return 0;

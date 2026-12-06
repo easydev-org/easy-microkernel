@@ -243,7 +243,7 @@ fn wake(tid: usize) {
 }
 
 // ---- Rendezvous endpoints (kernel-managed mailboxes, one outstanding msg). ----
-const MAX_EP: usize = 8;
+const MAX_EP: usize = 96;
 pub const MAX_XFER_CAPS: usize = 4;
 #[derive(Clone, Copy)]
 pub struct CapXfer {
@@ -275,7 +275,9 @@ const EMPTY_REND: Rend = Rend { sender: -1, receiver: -1, msg: 0, xfer: EMPTY_XF
 static mut EPS: [Rend; MAX_EP] = [EMPTY_REND; MAX_EP];
 
 fn ep(idx: u64) -> &'static mut Rend {
-    unsafe { &mut EPS[(idx as usize) % MAX_EP] }
+    // Endpoints are keyed by their id directly (must be < MAX_EP). Using modulo
+    // would alias distinct endpoints (e.g. 52 vs 60) and corrupt IPC.
+    unsafe { &mut EPS[idx as usize] }
 }
 
 /// Check that `tid` holds a capability for endpoint `idx` with `need` rights.
@@ -550,6 +552,13 @@ pub fn run() {
     // Capture the boot context as idle task 0.
     let boot_cr3 = paging::read_cr3();
     unsafe { BOOT_CR3 = boot_cr3 };
+    // Reset all endpoint rendezvous state: a previous round may have left a
+    // stale queued message/sender/receiver, which would corrupt this round.
+    unsafe {
+        for e in EPS.iter_mut() {
+            *e = EMPTY_REND;
+        }
+    }
     let boot_rsp: u64;
     unsafe { asm!("mov {}, rsp", out(reg) boot_rsp, options(nostack, preserves_flags)) };
     unsafe {

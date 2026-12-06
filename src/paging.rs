@@ -258,9 +258,9 @@ pub fn free_user_space(pml4: u64) {
                         // double-free / use-after-free for other tasks.
                         // MMIO-mapped leaves (virtio window) are device memory, not
                         // PMM frames -> never free.
-                        let is_mmio = frame >= crate::virtio::MMIO_BASE
-                            && frame < crate::virtio::MMIO_BASE
-                                + crate::virtio::MMIO_SLOTS * crate::virtio::MMIO_STRIDE;
+                        let is_mmio = frame >= crate::platform::MMIO_BASE
+                            && frame < crate::platform::MMIO_BASE
+                                + crate::platform::MMIO_SLOTS * crate::platform::MMIO_STRIDE;
                         if frame != skip_frame && !is_mmio && !crate::object::is_live_object_frame(frame) {
                             pmm::free_frame(frame);
                         }

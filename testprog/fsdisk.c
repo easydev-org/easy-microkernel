@@ -20,10 +20,10 @@
 #define SYS_SEND 10
 #define SYS_RECV 11
 #define SYS_SHARED_MAP 24
-#define SYS_BLK_READ 31
 
-#define BLK_SLOT 1
-#define PAGE_SLOT 2
+#define PAGE_SLOT 1
+#define DRV_REQ 60
+#define DRV_REP 61
 #define REQ_EP 50
 #define REP_EP 51
 #define MAX_FILES 8
@@ -45,6 +45,12 @@ static inline long sc3(long n, long a, long b, long c) {
 static void sys_log(long t) { sc1(SYS_LOG, t); }
 static void sys_exit(void) { sc1(SYS_EXIT, 0); for (;;) {} }
 
+/* Ask the ring-3 blk driver to read `sector` into page slot `slot` (0..7). */
+static long drv_read(unsigned long sector, unsigned long slot) {
+    sc3(SYS_SEND, DRV_REQ, (long)(sector * 8 + slot), -1);
+    return sc1(SYS_RECV, DRV_REP);
+}
+
 static unsigned long rd64(const unsigned char *p) {
     unsigned long v = 0;
     for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
@@ -62,9 +68,9 @@ long _start(void) {
     if (va <= 0) { sys_log(0x7BAD); sys_exit(); }
     volatile unsigned char *page = (volatile unsigned char *)va;
 
-    /* Read the superblock (sector 0) from disk into the shared page. */
-    long rc = sc3(SYS_BLK_READ, BLK_SLOT, 0, PAGE_SLOT);
-    if (rc != 0) { sys_log(0x7BAD); sys_exit(); }
+    /* Read the superblock (sector 0) from disk (via the ring-3 driver). */
+    long rc = drv_read(0, 0);
+    if (rc != 0) { sys_log(0x7B00 + (rc & 0xf)); sys_exit(); }
 
     if (!(page[0]=='E'&&page[1]=='A'&&page[2]=='S'&&page[3]=='Y'&&
           page[4]=='F'&&page[5]=='S'&&page[6]=='0'&&page[7]=='1')) {
@@ -113,12 +119,13 @@ long _start(void) {
             continue;
         }
         if (req < 0 || (unsigned long)req >= count) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
-        /* cat file req: read its data sector into the page, put name at NAME_OFF. */
-        long r = sc3(SYS_BLK_READ, BLK_SLOT, ents[req].data_sector, PAGE_SLOT);
+        /* cat file req: read its data sector into page slot 0, name at NAME_OFF. */
+        long r = drv_read(ents[req].data_sector, 0);
         if (r != 0) { sc3(SYS_SEND, REP_EP, 0, -1); continue; }
         for (int k = 0; k < 32; k++) page[NAME_OFF + k] = (unsigned char)ents[req].name[k];
         sc3(SYS_SEND, REP_EP, ents[req].length, -1);
     }
+    sc3(SYS_SEND, DRV_REQ, -1, -1);          /* stop the blk driver */
     sys_log(0x7003);                         /* FSDSK_DONE */
     sys_exit();
     return 0;
