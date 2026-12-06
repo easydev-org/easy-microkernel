@@ -514,6 +514,47 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "block server read disk sectors for a client via a Block capability",
     );
 
+    // M19: a REAL filesystem server backed by the disk. It reads the easyfs
+    // superblock + file data from the virtio-blk disk (via a Block cap) and
+    // serves files over the SAME IPC protocol the in-memory fs server used —
+    // the client is unchanged, proving a filesystem server is swappable.
+    serial::write_str("[mk] M19: disk-backed filesystem server (swappable)\n");
+    {
+        let fs_img = unsafe {
+            let s = &_binary_build_fsdisk_elf_start as *const u8;
+            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let fc_img = unsafe {
+            let s = &_binary_build_fsdiskclient_elf_start as *const u8;
+            let e = &_binary_build_fsdiskclient_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let fs_tid = sched::spawn(fs_img).expect("spawn fsdisk server");
+        let fc_tid = sched::spawn(fc_img).expect("spawn fsdisk client");
+        let blk_obj = object::create(object::ObjType::Block).expect("fsdisk block object");
+        let page = object::create(object::ObjType::SharedPage).expect("fsdisk data page");
+        // Server slots: 1=Block, 2=shared page, 3=ep50 RECV, 4=ep51 SEND.
+        sched::give_cap(fs_tid, ObjKind::Block(blk_obj), Rights::READ, 0);
+        sched::give_cap(fs_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs_tid, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(fs_tid, ObjKind::Endpoint(51), Rights::SEND, 0);
+        // Client slots: 0=clock, 1=shared page, 2=ep50 SEND, 3=ep51 RECV.
+        sched::give_cap(fc_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fc_tid, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(fc_tid, ObjKind::Endpoint(51), Rights::RECV, 0);
+        pass(
+            sched::holds_obj_cap(fs_tid, blk_obj) && sched::holds_obj_cap(fc_tid, page),
+            "disk fs server holds Block+page caps; client shares the data page",
+        );
+        serial::write_str("[mk]   disk fs session:\n");
+        sched::run();
+    }
+    pass(
+        sched::FSDISK_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "disk-backed fs server served real files from disk (client unchanged)",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -639,6 +680,10 @@ extern "C" {
     static _binary_build_blockserver_elf_end: u8;
     static _binary_build_blkclient_elf_start: u8;
     static _binary_build_blkclient_elf_end: u8;
+    static _binary_build_fsdisk_elf_start: u8;
+    static _binary_build_fsdisk_elf_end: u8;
+    static _binary_build_fsdiskclient_elf_start: u8;
+    static _binary_build_fsdiskclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {
@@ -653,7 +698,7 @@ fn run_virtio_demo() {
             let ok = blk.read_sector(0, &mut buf);
             pass(ok, "read sector 0 from the virtio-blk device");
             if ok {
-                let expect = b"EASYOS-DISK-SECTOR0";
+                let expect = b"EASYFS01";
                 pass(
                     &buf[..expect.len()] == expect,
                     "sector 0 contents match what we wrote to the disk image",

@@ -86,6 +86,7 @@ pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::A
 pub static FS_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SHELL_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static BLK_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static FSDISK_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);

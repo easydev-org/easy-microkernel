@@ -28,6 +28,8 @@ cp testprog/build/fsclient_elf.o "$OUT/fsclient_elf.o"
 cp testprog/build/shell_elf.o "$OUT/shell_elf.o"
 cp testprog/build/blockserver_elf.o "$OUT/blockserver_elf.o"
 cp testprog/build/blkclient_elf.o "$OUT/blkclient_elf.o"
+cp testprog/build/fsdisk_elf.o "$OUT/fsdisk_elf.o"
+cp testprog/build/fsdiskclient_elf.o "$OUT/fsdiskclient_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -62,6 +64,8 @@ rustc \
   -C link-arg="$OUT/shell_elf.o" \
   -C link-arg="$OUT/blockserver_elf.o" \
   -C link-arg="$OUT/blkclient_elf.o" \
+  -C link-arg="$OUT/fsdisk_elf.o" \
+  -C link-arg="$OUT/fsdiskclient_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 
@@ -70,10 +74,9 @@ ls -l "$OUT/kernel.elf"
 file "$OUT/kernel.elf" 2>/dev/null || true
 
 if [[ "${1:-}" == "run" ]]; then
-  echo "[run] preparing disk image with a known sector 0"
+  echo "[run] preparing easyfs disk image"
   DISK="$OUT/disk.img"
-  dd if=/dev/zero of="$DISK" bs=1M count=1 2>/dev/null
-  printf 'EASYOS-DISK-SECTOR0' | dd of="$DISK" bs=1 conv=notrunc 2>/dev/null
+  python3 testprog/mkdisk.py "$DISK" >/dev/null
   echo "[run] qemu -machine microvm"
   timeout 30 qemu-system-x86_64 \
     -machine microvm,accel=tcg \

@@ -31,9 +31,8 @@ jobs:
           ACCEL=tcg
           if [ -r /dev/kvm ]; then ACCEL=kvm; fi
           echo "using accel=$ACCEL"
-          # Prepare a disk image with a known sector 0 for the virtio-blk test.
-          dd if=/dev/zero of=disk.img bs=1M count=1
-          printf 'EASYOS-DISK-SECTOR0' | dd of=disk.img bs=1 conv=notrunc
+          # Prepare an easyfs disk image for the virtio-blk / fs tests.
+          python3 testprog/mkdisk.py disk.img
           timeout 60 qemu-system-x86_64 \
             -machine microvm,accel=$ACCEL -m 256M -nographic -no-reboot \
             -serial mon:stdio -kernel build/kernel.elf \

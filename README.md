@@ -31,6 +31,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M16** | Topology generations + one-step rollback (`switch` records a generation, `rollback` re-applies the previous) | ✅ |
 | **M17** | virtio-mmio block device driver (legacy v1 layout): find device, set up virtqueue, read a real disk sector | ✅ |
 | **M18** | Ring-3 block server: disk exposed as a `Block` capability; client reads sectors through it, zero-copy via shared page | ✅ |
+| **M19** | Disk-backed filesystem server: parses an easyfs on-disk format from real disk sectors and serves files over the *same* IPC — a swappable fs server | ✅ |
 
 ## Layout
 
@@ -233,6 +234,14 @@ RUST-MK-M1-OK
   performs the virtio transaction on the server's behalf and drops the 512 bytes
   straight into the shared page. The client then reads that page — disk data is
   **never copied through IPC**, only the sector number and a status word are.
+- **Swappable filesystem (M19):** the fs server now reads an **easyfs** on-disk
+  format (superblock + file table at sector 0, file data at later sectors) from
+  the real virtio-blk disk via a `Block` cap, yet serves files over the exact same
+  IPC protocol the earlier in-memory server used — the client is byte-for-byte
+  unchanged. This shows a filesystem server is just a capability component: swap
+  it (ext4, FAT, network fs) and, as long as it holds the same endpoint + page
+  caps and speaks the same protocol, clients are unaffected. In this OS multiple
+  filesystem servers can even coexist, each behind its own caps.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -284,6 +293,8 @@ RUST-MK-M1-OK
   virtqueue, and read a real disk sector (verified against a known disk image).
 - ~~**M18**~~: ✅ ring-3 block server — the disk is a `Block` capability; a client
   reads sectors through the server, zero-copy via a shared page (`SYS_BLK_READ`).
-- **Next**: an on-disk format in the fs server on top of the block service; a
-  `net` (virtio-net) server; move the driver fully into user space (user-mapped
-  virtqueue).
+- ~~**M19**~~: ✅ disk-backed filesystem server — parses an easyfs on-disk format
+  from real disk sectors and serves files over the *same* IPC protocol, proving
+  a filesystem server is a swappable capability component (client unchanged).
+- **Next**: a write path + allocation; a capability-aware `mount` protocol so
+  multiple fs servers (ext4, FAT, ...) coexist, each behind its own caps; virtio-net.

@@ -203,6 +203,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xF102 {
                 sched::BLK_CLIENT_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x7203 {
+                sched::FSDISK_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
