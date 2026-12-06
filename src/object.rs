@@ -20,6 +20,9 @@ pub enum ObjType {
     SharedPage,
     Block,
     Net,
+    /// A device-MMIO window (physical base+len) that can be mapped into the
+    /// holder's address space so a ring-3 driver can program the device itself.
+    Device,
 }
 
 #[derive(Clone, Copy)]
@@ -28,9 +31,12 @@ struct Entry {
     ty: ObjType,
     /// Physical frame backing a SharedPage (0 for endpoints).
     frame: u64,
+    /// Device MMIO base + length (for Device objects).
+    mmio_base: u64,
+    mmio_len: u64,
 }
 
-const DEAD: Entry = Entry { live: false, ty: ObjType::Endpoint, frame: 0 };
+const DEAD: Entry = Entry { live: false, ty: ObjType::Endpoint, frame: 0, mmio_base: 0, mmio_len: 0 };
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
 
@@ -41,9 +47,13 @@ const OBJ_ID_BASE: u64 = 0x1000_0000;
 /// Create a new object of `ty`; returns its object id (used in `ObjKind`).
 /// A SharedPage allocates and owns one physical frame here.
 pub fn create(ty: ObjType) -> Option<u64> {
+    create_full(ty, 0, 0)
+}
+
+/// Create an object; for Device, pass the MMIO phys base+len.
+pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
     let frame = if ty == ObjType::SharedPage {
         let f = pmm::alloc_frame()?;
-        // Zero it so a fresh shared page never leaks another task's data.
         unsafe { core::ptr::write_bytes(f as *mut u8, 0, pmm::FRAME_SIZE) };
         f
     } else {
@@ -52,12 +62,26 @@ pub fn create(ty: ObjType) -> Option<u64> {
     unsafe {
         for i in 0..MAX_OBJ {
             if !OBJS[i].live {
-                OBJS[i] = Entry { live: true, ty, frame };
+                OBJS[i] = Entry { live: true, ty, frame, mmio_base, mmio_len };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
         }
     }
     None
+}
+
+/// Device MMIO base+len for a Device object.
+pub fn device_mmio(id: u64) -> Option<(u64, u64)> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Device {
+                Some((OBJS[i].mmio_base, OBJS[i].mmio_len))
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
 }
 
 fn idx(id: u64) -> Option<usize> {

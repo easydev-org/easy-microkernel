@@ -97,6 +97,9 @@ pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr,
 pub const SYS_BLK_WRITE: u64 = 35; // write a disk sector from a shared page via a Block WRITE cap
 pub const SYS_NET_SEND: u64 = 36; // send an Ethernet frame from a shared page via a Net cap
 pub const SYS_NET_RECV: u64 = 37; // poll for a received frame into a shared page via a Net cap
+pub const SYS_DEVICE_MAP: u64 = 40; // map a Device cap's MMIO window into caller (ring-3 driver)
+pub const SYS_SHARED_PHYS: u64 = 41; // get the physical address of a SharedPage cap (for DMA)
+pub const SYS_PLATFORM_DEVICE: u64 = 42; // mint a Device cap for virtio-mmio slot <rdi> into caller
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -234,6 +237,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xC103 {
                 sched::NET_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xD102 {
+                sched::BLKDRV_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
@@ -281,6 +287,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::SharedPage => crate::cap::ObjKind::SharedPage(id),
                         crate::object::ObjType::Block => crate::cap::ObjKind::Block(id),
                         crate::object::ObjType::Net => crate::cap::ObjKind::Net(id),
+                        crate::object::ObjType::Device => crate::cap::ObjKind::Device(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -527,6 +534,83 @@ fn syscall(f: &mut TrapFrame) {
                 }
             } else {
                 u64::MAX
+            }
+        }
+        SYS_PLATFORM_DEVICE => {
+            // rdi = virtio-mmio slot index. Mints a Device capability covering
+            // that slot's MMIO window into the caller's table. Returns the cap
+            // slot, or u64::MAX.
+            let slot_idx = f.rdi;
+            match crate::platform::slot_window(slot_idx) {
+                Some((base, len)) => {
+                    match crate::object::create_full(crate::object::ObjType::Device, base, len) {
+                        Some(id) => {
+                            let kind = crate::cap::ObjKind::Device(id);
+                            match unsafe { sched::TASKS[tid].caps.mint(kind, crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
+                                Some(slot) => {
+                                    unsafe { sched::TASKS[tid].last_obj = id };
+                                    slot as u64
+                                }
+                                None => u64::MAX,
+                            }
+                        }
+                        None => u64::MAX,
+                    }
+                }
+                None => u64::MAX,
+            }
+        }
+        SYS_DEVICE_MAP => {
+            // rdi = Device cap slot. Maps the device's MMIO window into the
+            // caller's address space (user-accessible, cache disabled). Returns
+            // the virtual address of the window (= physical, identity-mapped).
+            let slot = f.rdi as usize;
+            let dev_id = match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Device(id) => id,
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            };
+            let r = if dev_id == u64::MAX {
+                u64::MAX
+            } else {
+                match crate::object::device_mmio(dev_id) {
+                    Some((base, len)) => {
+                        let cr3 = unsafe { sched::TASKS[tid].cr3 };
+                        if cr3 == 0 {
+                            u64::MAX
+                        } else {
+                            // Map the device MMIO window at a high user VA
+                            // (PML4[1]) so every page-table level can be U/S=1
+                            // without exposing the kernel's low identity map.
+                            let va_base = crate::user::DEVICE_VA_BASE + (base & 0xffff);
+                            let mut off = 0u64;
+                            let end = (len + 0xfff) & !0xfff;
+                            while off < end {
+                                crate::paging::map_mmio_user(cr3, va_base + off, base + off);
+                                off += 0x1000;
+                            }
+                            va_base
+                        }
+                    }
+                    None => u64::MAX,
+                }
+            };
+            r
+        }
+        SYS_SHARED_PHYS => {
+            // rdi = SharedPage cap slot. Returns the physical address of the
+            // page (identity-mapped, so a ring-3 driver can put it in DMA rings).
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => {
+                        crate::object::shared_frame(id).unwrap_or(u64::MAX)
+                    }
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
             }
         }
         SYS_CAP_LAST => {

@@ -48,6 +48,7 @@ pub enum ObjKind {
     SharedPage(u64),
     Block(u64),
     Net(u64),
+    Device(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +69,7 @@ impl ObjKind {
             ObjKind::SharedPage(x) => x == id,
             ObjKind::Block(x) => x == id,
             ObjKind::Net(x) => x == id,
+            ObjKind::Device(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

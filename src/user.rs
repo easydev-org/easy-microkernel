@@ -13,7 +13,9 @@ pub const USER_STACK_TOP: u64 = 0x80_0000_0000 + 0x2000_0000;
 /// User virtual address where shared pages are mapped (below the clock page at
 /// CLOCK_VA = 0x80_2000_0000). Each shared-page object maps at a slot here.
 pub const SHARED_VA_BASE: u64 = 0x81_0000_0000;
-/// Spacing between shared-page slots (one 4 KiB page each, page apart).
+/// User VA base for device MMIO windows (PML4[1], high addresses so every page
+/// table level can be U/S=1 without exposing the kernel's low identity map).
+pub const DEVICE_VA_BASE: u64 = 0x84_0000_0000;/// Spacing between shared-page slots (one 4 KiB page each, page apart).
 pub const SHARED_VA_STRIDE: u64 = 0x1000;
 const USER_STACK_PAGES: u64 = 4;
 
@@ -56,12 +58,17 @@ pub fn build(image: &[u8]) -> Option<(u64, u64)> {
     // Every task's address space gets the shared read-only clock page.
     crate::clock::map_into(pml4);
 
-    // Map the virtio-mmio window (supervisor-only) so the kernel can service
-    // block requests from *any* address space (the block server runs in ring 3
-    // under its own CR3 but the driver touch happens in the kernel on its behalf).
+    // NOTE: the kernel no longer maps device MMIO into task address spaces.
+    // A ring-3 driver obtains a Device capability and maps its own window via
+    // SYS_DEVICE_MAP (see src/platform.rs + SYS_PLATFORM_DEVICE).
+    //
+    // Below is the LEGACY bootstrap window: the kernel's own virtio driver (used
+    // by the historical block demos) still needs MMIO reachable under any CR3,
+    // so we keep a supervisor-only identity map of it. Pure device access for
+    // drivers goes through SYS_DEVICE_MAP at high user VAs (M29).
     {
-        let mut a = crate::virtio::MMIO_BASE;
-        let end = crate::virtio::MMIO_BASE + crate::virtio::MMIO_SLOTS * crate::virtio::MMIO_STRIDE;
+        let mut a = crate::platform::MMIO_BASE;
+        let end = crate::platform::MMIO_BASE + crate::platform::MMIO_SLOTS * crate::platform::MMIO_STRIDE;
         while a < end {
             paging::map_mmio(pml4, a);
             a += 0x1000;

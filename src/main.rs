@@ -16,6 +16,7 @@ mod ipc;
 mod object;
 mod paging;
 mod pmm;
+mod platform;
 mod sched;
 mod serial;
 mod timer;
@@ -455,6 +456,19 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "capability-native shell ran ls+cat over caps (POSIX shape, no POSIX)",
     );
 
+    // Platform enumeration: identity-map the virtio-mmio window into the kernel
+    // so it can read MAGIC/DEVICE_ID to identify devices (like a device tree).
+    // This is enumeration only; drivers are ring-3 and get MMIO via SYS_DEVICE_MAP.
+    {
+        let cr3 = crate::paging::read_cr3();
+        let mut a = crate::platform::MMIO_BASE;
+        let end = crate::platform::MMIO_BASE + crate::platform::MMIO_SLOTS * crate::platform::MMIO_STRIDE;
+        while a < end {
+            crate::paging::map_mmio(cr3, a);
+            a += 0x1000;
+        }
+    }
+
     // M17: virtio-blk block device driver (real disk behind the kernel).
     serial::write_str("[mk] M17: virtio-blk block device\n");
     // Map the whole virtio-mmio transport window (0xfeb00000 .. 32 slots*0x200)
@@ -469,6 +483,51 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
     run_virtio_demo();
+
+    // M29: PURE ring-3 virtio-blk driver. The kernel contains NO virtio code in
+    // this path — it mints a Device capability and maps the MMIO window; the
+    // driver (ring 3) programs the device and does DMA via a shared page.
+    serial::write_str("[mk] M29: ring-3 virtio-blk driver (device as a capability)\n");
+    {
+        let drv_img = unsafe {
+            let s = &_binary_build_blkdriver_elf_start as *const u8;
+            let e = &_binary_build_blkdriver_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cli_img = unsafe {
+            let s = &_binary_build_blkdrvclient_elf_start as *const u8;
+            let e = &_binary_build_blkdrvclient_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let drv = sched::spawn(drv_img).expect("spawn blkdriver");
+        let cli = sched::spawn(cli_img).expect("spawn blkdrv client");
+        // The driver needs a queue page (DMA ring) + a data page (shared w/ client).
+        let qpage = object::create(object::ObjType::SharedPage).expect("blk qpage");
+        let dpage = object::create(object::ObjType::SharedPage).expect("blk dpage");
+        // Driver slots: 1=Device(blk), 2=queue page, 3=data page, 4=ep60 RECV, 5=ep61 SEND.
+        // Find which virtio-mmio slot holds the block device: the driver can't
+        // probe slots without a Device cap, so the kernel grants slot windows one
+        // by one; simplest: grant all 32 as Device caps is heavy. Instead, the
+        // kernel probes DEVICE_ID (a platform fact, not a driver) to find blk.
+        let blk_slot = crate::platform::find_slot(2).expect("find blk slot");
+        // mint a Device cap for that slot
+        let devcap = sched::give_device_cap(drv, blk_slot).expect("device cap");
+        let _ = devcap;
+        sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(drv, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(drv, ObjKind::Endpoint(60), Rights::RECV, 0);
+        sched::give_cap(drv, ObjKind::Endpoint(61), Rights::SEND, 0);
+        // Client slots: 1=data page, 2=ep60 SEND, 3=ep61 RECV.
+        sched::give_cap(cli, ObjKind::SharedPage(dpage), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(cli, ObjKind::Endpoint(60), Rights::SEND, 0);
+        sched::give_cap(cli, ObjKind::Endpoint(61), Rights::RECV, 0);
+        serial::write_str("[mk]   ring-3 driver session:\n");
+        sched::run();
+    }
+    pass(
+        sched::BLKDRV_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "ring-3 virtio-blk driver read a sector via its own MMIO/DMA (no kernel virtio)",
+    );
 
     // M18: a ring-3 block server exposes the disk as a capability-mediated
     // service; a client reads disk sectors through it, zero-copy via a shared page.
@@ -1015,10 +1074,13 @@ extern "C" {
     static _binary_build_netserver_elf_end: u8;
     static _binary_build_netclient_elf_start: u8;
     static _binary_build_netclient_elf_end: u8;
+    static _binary_build_blkdriver_elf_start: u8;
+    static _binary_build_blkdriver_elf_end: u8;
+    static _binary_build_blkdrvclient_elf_start: u8;
+    static _binary_build_blkdrvclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {
-    virtio::probe_all();
     match virtio::VirtioBlk::init() {
         Some(mut blk) => {
             serial::write_str("[mk]   virtio-blk capacity=");

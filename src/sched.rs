@@ -98,6 +98,7 @@ pub static BLKWRITE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 pub static FSWRITE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SHELL2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static NET_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static BLKDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -426,6 +427,15 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
 /// Grant a capability to a task's table (used at spawn for initial caps).
 pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
     task_mut(tid).caps.mint(kind, rights, badge)
+}
+
+/// Mint a Device capability for virtio-mmio `slot` into `tid`.
+pub fn give_device_cap(tid: usize, slot: u64) -> Option<usize> {
+    let (base, len) = crate::platform::slot_window(slot)?;
+    let id = crate::object::create_full(crate::object::ObjType::Device, base, len)?;
+    task_mut(tid)
+        .caps
+        .mint(ObjKind::Device(id), Rights::READ | Rights::WRITE, 0)
 }
 
 /// Map the shared-page object `id` into task `tid`'s address space (read-write,

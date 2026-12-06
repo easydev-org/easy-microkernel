@@ -118,6 +118,18 @@ pub fn map_mmio(pml4: u64, paddr: u64) {
     map_page(pml4, paddr & !0xfff, paddr & !0xfff, PTE_PRESENT | PTE_WRITE | PTE_PCD);
 }
 
+/// Map an MMIO page (physical `paddr`) at virtual `vaddr` in `pml4`, user-
+/// accessible + cache-disabled. Used to hand a device's register window to a
+/// ring-3 driver at a high (PML4[1]) address so all levels can be U/S=1.
+pub fn map_mmio_user(pml4: u64, vaddr: u64, paddr: u64) {
+    map_page(
+        pml4,
+        vaddr & !0xfff,
+        paddr & !0xfff,
+        PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_PCD,
+    );
+}
+
 pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
     let i4 = PageTable::idx(vaddr, 3);
     let i3 = PageTable::idx(vaddr, 2);

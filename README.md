@@ -39,6 +39,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M25** | Writable easyfs: a ring-3 task creates a file on disk (superblock + data sector updated); kernel re-reads the image to confirm persistence | ✅ |
 | **M26** | Writable cap-native shell: `ls`/`touch`/`cat` over a writable fs server, creating and reading a file from the shell | ✅ |
 | **M27/M28** | virtio-net device + ring-3 network server: send an ARP request and receive the ARP reply (RX verified with a socket-netdev peer) | ✅ |
+| **M29** | Pure ring-3 virtio-blk driver: kernel has NO virtio in this path — it mints a `Device` capability + maps MMIO; the driver (ring 3) programs the device and does DMA via a shared page | ✅ |
 
 ## Layout
 
@@ -63,7 +64,11 @@ src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
 src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
 src/object.rs First-class kernel objects + lifecycle (create/destroy/revoke).
 src/topology.rs Declarative capability topology + atomic switch (plan reconcile).
-src/virtio.rs  virtio-mmio block device driver (legacy v1, polled).
+src/virtio.rs  LEGACY in-kernel virtio-mmio driver (block/net), used by the
+              historical demos. The PURE path is src/platform.rs + a ring-3
+              driver (testprog/blkdriver.c); see M29.
+src/platform.rs Platform description only: the virtio-mmio window fact + slot
+              enumeration (reads MAGIC/DEVICE_ID to build a device tree).
 src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
 src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
 testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
@@ -168,6 +173,22 @@ RUST-MK-M1-OK
 ```
 
 ## Design notes embedded here
+
+- **Kernel purity boundary.** The kernel holds only *mechanisms*: paging, the
+  physical-frame allocator, the heap, GDT/IDT/ring-3 entry, the scheduler,
+  blocking IPC + capability transfer, the capability table + object lifecycle,
+  the PIT/clock, and `platform` (device *enumeration* only — it reads the
+  read-only MAGIC/DEVICE_ID to build a device tree, like ACPI/DT). It does **not**
+  drive devices on the pure path.
+  - A ring-3 driver obtains a `Device` capability (`SYS_PLATFORM_DEVICE`), maps the
+    MMIO window with `SYS_DEVICE_MAP` (at a high user VA so every page-table level
+    is U/S=1), learns a shared page's physical address with `SYS_SHARED_PHYS` for
+    DMA rings, then programs the device and polls it itself (see `M29` /
+    `testprog/blkdriver.c`).
+  - **Known temporary impurity:** `src/virtio.rs` still contains an in-kernel
+    legacy driver used by the earlier block/net demos (M17/M18/M24/M25). Migrating
+    those demos to talk to the ring-3 driver over IPC is the remaining work to
+    make the kernel fully free of driver code.
 
 - **Boot:** QEMU's PVH loader hands us `hvm_start_info` in `%ebx`; the stub stashes
   it, builds a 1 GiB identity map with 2 MiB pages, enters long mode, and passes
