@@ -72,12 +72,38 @@ rights; `revoke` is recursive over the derivation subtree.
 
 paging, physical-frame allocator, heap, GDT/IDT/ring-3 entry, preemptive
 scheduler (ring-3 time slices), blocking IPC + capability transfer, capability
-table + object lifecycle (mint/derive/copy/revoke/destroy), clock/PIT, ACPI
-enumeration, and the `SYS_SPAWN` static-ELF loader. **No device drivers.**
+table + object lifecycle (mint/derive/copy/revoke/destroy), clock/PIT,
+ACPI enumeration, LAPIC/SMP bring-up, and the `SYS_SPAWN` bootstrap ELF loader.
+
+### Purity boundary (what is mechanism vs. what moved to user space)
+
+**Device drivers are all user space.** The block and net devices are ring-3
+drivers that obtain a `Device` capability, map the MMIO window themselves
+(`SYS_DEVICE_MAP`), build DMA rings from shared pages (`SYS_SHARED_PHYS`), and
+speak a frame/sector IPC protocol. The kernel has **no virtio code**.
+
+**Declarative policy is user space.** Capability topology reconcile / diff /
+atomic switch / generations are a user-space library over the cap primitives
+(`SYS_CAP_DERIVE/REVOKE/COPY`). The kernel only offers those primitives.
+
+**ELF loading is user space.** `SYS_TASK_CREATE` only copies memory segments; a
+ring-3 loader parses ELF and calls it. `SYS_SPAWN` remains solely to bootstrap the
+very first user process.
+
+**Deliberately in-kernel (mechanism, not policy):**
+- serial (COM1) — the kernel's own debug/panic console (as in seL4). No user
+  process relies on it for service I/O.
+- PIT + PIC + local APIC — the **scheduler's clock and CPU start-up**. A
+  preemptive scheduler fundamentally needs a privileged timer; this is a
+  mechanism, not a device service. (A user-space timer *service* could offer
+  wall-clock/Sleep on top, but preemption must stay in the kernel.)
+- ACPI table parsing / SMP INIT-SIPI — boot-time CPU bring-up (platform, like
+  firmware).
 
 ## Known follow-ups (additive, non-breaking)
 
-- Application-processor execution (the LAPIC/ACPI/trampoline are in place; APs
-  reach long mode, but per-CPU GDT/IDT and preemption across cores are pending;
-  the kernel runs the BSP today).
+- Application-processor scheduling: APs reach long mode and are parked; the
+  kernel runs user work on the BSP (per-CPU GDT/IDT + cross-core preemption next).
+- A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
+  are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
