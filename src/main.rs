@@ -574,6 +574,37 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "user task derived a cap and recursively revoked it (cap management in user space)",
     );
 
+    // P3: user-space ELF loader. The kernel places a child ELF in a region; a
+    // ring-3 loader parses the ELF program headers itself and calls the
+    // ELF-agnostic SYS_TASK_CREATE (kernel copies segments only).
+    serial::write_str("[mk] P3: user-space ELF loader (SYS_TASK_CREATE)\n");
+    {
+        let loader_img = unsafe {
+            let s = &_binary_build_p3loader_elf_start as *const u8;
+            let e = &_binary_build_p3loader_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let child_s = unsafe { &_binary_build_p3child_elf_start as *const u8 };
+        let child_e = unsafe { &_binary_build_p3child_elf_end as *const u8 };
+        let child_len = child_e as usize - child_s as usize;
+        let pages = (child_len + 8 + 4095) / 4096;
+        let region = object::create_region(pages).expect("p3 region");
+        let (frame, _) = object::region_info(region).expect("p3 region info");
+        unsafe {
+            let p = frame as *mut u8;
+            core::ptr::write_unaligned(p as *mut u64, child_len as u64);
+            core::ptr::copy_nonoverlapping(child_s, p.add(8), child_len);
+        }
+        let loader = sched::spawn(loader_img).expect("spawn p3 loader");
+        sched::give_cap(loader, ObjKind::SharedRegion(region), Rights::READ | Rights::WRITE, 0);
+        serial::write_str("[mk]   p3 session:\n");
+        sched::run();
+    }
+    pass(
+        sched::P3_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "user-space ELF loader parsed an ELF and created a task via SYS_TASK_CREATE",
+    );
+
     // M29: PURE ring-3 virtio-blk driver. The kernel contains NO virtio code in
     // this path — it mints a Device capability and maps the MMIO window; the
     // driver (ring 3) programs the device and does DMA via a shared page.
@@ -1079,6 +1110,10 @@ extern "C" {
     static _binary_build_p2notif_elf_end: u8;
     static _binary_build_p4cap_elf_start: u8;
     static _binary_build_p4cap_elf_end: u8;
+    static _binary_build_p3loader_elf_start: u8;
+    static _binary_build_p3loader_elf_end: u8;
+    static _binary_build_p3child_elf_start: u8;
+    static _binary_build_p3child_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

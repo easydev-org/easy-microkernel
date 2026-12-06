@@ -44,6 +44,50 @@ enter_user_iretq:
 
 /// Build a user address space containing `image` mapped at its link addresses,
 /// plus a user stack. Returns (PML4 physical address, entry point).
+/// Build an address space by copying caller-provided segments. Mechanism only:
+/// the kernel copies each segment's file bytes to its vaddr (in a fresh physical
+/// image) and zero-fills up to memsz; the caller (a user-space loader) supplies
+/// vaddrs/sizes/entry. `stack_top` is the initial user stack pointer.
+pub fn build_from_segments(segs: &[crate::sched::Seg], stack_top: u64) -> Option<u64> {
+    // Find the vaddr span.
+    let mut base = u64::MAX;
+    let mut end = 0u64;
+    for s in segs {
+        if s.memsz < s.filesz {
+            return None;
+        }
+        base = base.min(s.vaddr);
+        end = end.max(s.vaddr + s.memsz);
+    }
+    if base == u64::MAX || end <= base || base < USER_BASE {
+        return None;
+    }
+    let pml4 = paging::new_kernel_space();
+    let span = end - base;
+    let frames = ((span + PAGE - 1) / PAGE) as usize;
+    let phys = pmm::alloc_contiguous(frames)?;
+    unsafe { core::ptr::write_bytes(phys as *mut u8, 0, frames * PAGE as usize) };
+    for s in segs {
+        let dst = (phys + (s.vaddr - base)) as *mut u8;
+        if s.filesz > 0 {
+            unsafe { core::ptr::copy_nonoverlapping(s.src as *const u8, dst, s.filesz as usize) };
+        }
+    }
+    paging::map_range(pml4, base, phys, span as u64, PTE_PRESENT | PTE_WRITE | PTE_USER);
+
+    // Stack.
+    let stack_pages = USER_STACK_PAGES;
+    let stack_phys = pmm::alloc_contiguous(stack_pages as usize)?;
+    paging::map_range(
+        pml4,
+        stack_top - stack_pages * PAGE,
+        stack_phys,
+        stack_pages * PAGE,
+        PTE_PRESENT | PTE_WRITE | PTE_USER,
+    );
+    Some(pml4)
+}
+
 pub fn build(image: &[u8]) -> Option<(u64, u64)> {
     let (base, end, entry, _segs) = crate::elf::layout(image).ok()?;
     if base < USER_BASE {

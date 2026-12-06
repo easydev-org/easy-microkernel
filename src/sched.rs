@@ -108,6 +108,7 @@ pub static NETDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 pub static P1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P4_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static P3_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_V2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -509,6 +510,52 @@ pub fn wake_sleepers() {
             t.state = ST_RUNNABLE;
         }
     }
+}
+
+/// One loadable segment for SYS_TASK_CREATE: destination vaddr, file bytes to
+/// copy, total span (file + zero-filled bss), and the source pointer (in the
+/// calling task's address space).
+#[derive(Clone, Copy)]
+pub struct Seg {
+    pub vaddr: u64,
+    pub filesz: u64,
+    pub memsz: u64,
+    pub src: u64,
+}
+
+/// Create a task from an explicit list of memory segments (mechanism only — the
+/// kernel does NOT know about ELF; a user-space loader builds `segs`).
+pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Seg]) -> Option<usize> {
+    let (pml4) = crate::user::build_from_segments(segs, stack_top)?;
+    let tid = unsafe {
+        let mut found = None;
+        for i in 1..MAX_TASKS {
+            if TASKS[i].state == ST_UNUSED {
+                found = Some(i);
+                break;
+            }
+        }
+        found?
+    };
+    let t = task_mut(tid);
+    t.cr3 = pml4;
+    t.entry = entry;
+    t.user_rsp = stack_top;
+    t.state = ST_RUNNABLE;
+    t.blk_kind = 0;
+    t.parent = parent as i16;
+    let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
+    t.kstack_top = top;
+    let ret_slot = (top - 8) as *mut u64;
+    unsafe {
+        *ret_slot = task_bootstrap as usize as u64;
+        for k in 0..6 {
+            *((top - 16 - k * 8) as *mut u64) = 0;
+        }
+    }
+    t.kctx = top - 56;
+    t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
+    Some(tid)
 }
 
 /// Spawn a ring-3 task from a static ELF image. Returns its tid.

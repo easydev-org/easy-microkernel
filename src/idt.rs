@@ -105,6 +105,7 @@ pub const SYS_IRQ_BIND: u64 = 72; // bind IRQ rsi to notification cap slot rdi
 pub const SYS_CAP_DERIVE: u64 = 73; // derive weaker cap from slot rdi with rights rsi
 pub const SYS_CAP_REVOKE: u64 = 74; // recursively revoke slot rdi
 pub const SYS_CAP_COPY: u64 = 75; // grant own cap rdi to target tid rsi with rights rdx
+pub const SYS_TASK_CREATE: u64 = 80; // create task from segments (ELF-agnostic): entry,stack,segptr,nseg
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -239,12 +240,14 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xD101 {
                 sched::TOPO_V1_OK.store(true, Ordering::SeqCst);
-            }
-            if f.rdi == 0xD102 {
+            }            if f.rdi == 0xD102 {
                 sched::TOPO_IDEM_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD103 {
                 sched::TOPO_V2_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xC107 {
+                sched::P3_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -318,6 +321,42 @@ fn syscall(f: &mut TrapFrame) {
                     _ => u64::MAX,
                 },
                 None => u64::MAX,
+            }
+        }
+        SYS_TASK_CREATE => {
+            // rdi=entry, rsi=user stack top, rdx=ptr to seg array, rcx=count.
+            // Each seg = 4*u64: [vaddr, filesz, memsz, src]. The kernel copies
+            // file bytes to vaddr and zero-fills to memsz. No ELF knowledge here.
+            let entry = f.rdi;
+            let stack = f.rsi;
+            let ptr = f.rdx as *const u64;
+            // 4th arg arrives in r10 (see sc4 in user programs).
+            let n = f.r10 as usize;
+            if n == 0 || n > 16 {
+                u64::MAX
+            } else {
+                let mut segs: [crate::sched::Seg; 16] = [crate::sched::Seg { vaddr: 0, filesz: 0, memsz: 0, src: 0 }; 16];
+                let mut ok = true;
+                for i in 0..n {
+                    let b = unsafe { ptr.add(i * 4) };
+                    let vaddr = unsafe { *b };
+                    let filesz = unsafe { *b.add(1) };
+                    let memsz = unsafe { *b.add(2) };
+                    let src = unsafe { *b.add(3) };
+                    if memsz < filesz {
+                        ok = false;
+                        break;
+                    }
+                    segs[i] = crate::sched::Seg { vaddr, filesz, memsz, src };
+                }
+                if !ok {
+                    u64::MAX
+                } else {
+                    match sched::spawn_from_segments(tid, entry, stack, &segs[..n]) {
+                        Some(c) => c as u64,
+                        None => u64::MAX,
+                    }
+                }
             }
         }
         SYS_SPAWN => {
