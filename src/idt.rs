@@ -1,0 +1,222 @@
+//! IDT + trap handling, built on the uniform stack layout from interrupts.S.
+
+use core::arch::asm;
+use core::mem;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::sched;
+use crate::serial;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IdtEntry {
+    off_lo: u16,
+    sel: u16,
+    ist: u8,
+    flags: u8,
+    off_mid: u16,
+    off_hi: u32,
+    zero: u32,
+}
+impl IdtEntry {
+    const fn zero() -> Self {
+        IdtEntry { off_lo: 0, sel: 0, ist: 0, flags: 0, off_mid: 0, off_hi: 0, zero: 0 }
+    }
+    fn set(&mut self, handler: u64, sel: u16, flags: u8, ist: u8) {
+        self.off_lo = handler as u16;
+        self.sel = sel;
+        self.ist = ist;
+        self.flags = flags;
+        self.off_mid = (handler >> 16) as u16;
+        self.off_hi = (handler >> 32) as u32;
+        self.zero = 0;
+    }
+}
+
+#[repr(C, align(16))]
+struct Idt([IdtEntry; 256]);
+static mut IDT: Idt = Idt([IdtEntry::zero(); 256]);
+
+#[repr(C, packed)]
+struct IdtPtr {
+    limit: u16,
+    base: u64,
+}
+
+/// Register state on entry to `isr_dispatch` (see interrupts.S).
+#[repr(C)]
+pub struct TrapFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub vector: u64,
+    pub error: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+pub static PAGE_FAULTS: AtomicU64 = AtomicU64::new(0);
+pub static GPAULTS: AtomicU64 = AtomicU64::new(0);
+pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
+pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
+
+// Syscall numbers.
+pub const SYS_LOG: u64 = 1;
+pub const SYS_EXIT: u64 = 2;
+pub const SYS_SEND: u64 = 10;
+pub const SYS_RECV: u64 = 11;
+pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
+
+#[repr(C, align(16))]
+struct IstStack([u8; 16384]);
+static mut IST1: IstStack = IstStack([0; 16384]);
+
+extern "C" {
+    fn isr_page_fault();
+    fn isr_gp();
+    fn isr_df();
+    fn isr_syscall();
+    fn isr_timer();
+}
+
+pub fn init() {
+    unsafe {
+        IDT.0[14].set(isr_page_fault as u64, crate::gdt::KCODE, 0x8E, 1);
+        IDT.0[13].set(isr_gp as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[8].set(isr_df as u64, crate::gdt::KCODE, 0x8E, 1);
+        IDT.0[0x80].set(isr_syscall as u64, crate::gdt::KCODE, 0xEE, 0);
+        IDT.0[0x20].set(isr_timer as u64, crate::gdt::KCODE, 0x8E, 0);
+
+        let ist_top = (&raw const IST1 as u64) + 16384;
+        core::ptr::write_unaligned((crate::gdt::tss_base() + 36) as *mut u64, ist_top);
+
+        let ptr = IdtPtr {
+            limit: (mem::size_of::<Idt>() - 1) as u16,
+            base: &raw const IDT as u64,
+        };
+        asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
+    }
+}
+
+/// Rust dispatcher called from isr_common with `frame` = current RSP.
+#[no_mangle]
+pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
+    let f = unsafe { &mut *frame };
+    match f.vector {
+        0x80 => syscall(f),
+        0x20 => {
+            crate::clock::tick();
+            crate::timer::eoi();
+            sched::preempt(f.cs & 3 == 3);
+        }
+        14 => page_fault(f),
+        13 => {
+            GPAULTS.fetch_add(1, Ordering::SeqCst);
+            serial::write_str("[mk]   #GP rip=");
+            serial::write_hex(f.rip);
+            serial::write_str(" err=");
+            serial::write_hex(f.error);
+            serial::write_str("\n");
+            halt();
+        }
+        8 => {
+            serial::write_str("[mk]   #DF double fault -> halt\n");
+            halt();
+        }
+        v => {
+            serial::write_str("[mk]   unexpected vector ");
+            serial::write_u32(v as u32);
+            serial::write_str("\n");
+            halt();
+        }
+    }
+}
+
+fn syscall(f: &mut TrapFrame) {
+    SYSCALLS.fetch_add(1, Ordering::SeqCst);
+    let tid = unsafe { sched::CURRENT };
+    let num = f.rax;
+    let ret: u64 = match num {
+        SYS_LOG => {
+            serial::write_str("[mk]   syscall#1 log from task ");
+            serial::write_u32(tid as u32);
+            serial::write_str(" (rdi=");
+            serial::write_u32(f.rdi as u32);
+            serial::write_str(")\n");
+            0
+        }
+        SYS_EXIT => {
+            serial::write_str("[mk]   task ");
+            serial::write_u32(tid as u32);
+            serial::write_str(" exit\n");
+            sched::exit_current();
+        }
+        SYS_SEND => {
+            // rdi = ep, rsi = word, rdx = cap slot to transfer (or u64::MAX)
+            let ep = f.rdi;
+            let word = f.rsi;
+            let cap = if f.rdx == u64::MAX {
+                None
+            } else {
+                unsafe { sched::TASKS[tid].caps.get(f.rdx as usize) }
+            };
+            sched::send(tid, ep, word, cap);
+            0
+        }
+        SYS_RECV => {
+            let ep = f.rdi;
+            let w = sched::recv(tid, ep);
+            w
+        }
+        SYS_GRANT => {
+            // rdi = target tid, rsi = endpoint idx, rdx = rights bits
+            0
+        }
+        n => {
+            serial::write_str("[mk]   unknown syscall ");
+            serial::write_u32(n as u32);
+            serial::write_str("\n");
+            u64::MAX
+        }
+    };
+    f.rax = ret;
+}
+
+fn page_fault(f: &mut TrapFrame) {
+    PAGE_FAULTS.fetch_add(1, Ordering::SeqCst);
+    let cr2: u64;
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags)) };
+    LAST_FAULT_ADDR.store(cr2, Ordering::SeqCst);
+    let from_user = f.cs & 3 == 3;
+    serial::write_str("[mk]   #PF addr=");
+    serial::write_hex(cr2);
+    if from_user {
+        serial::write_str(" (user) -> kill task\n");
+        // Environment mismatch (#PF, not a clean SYS_EXIT) => kill task.
+        sched::kill_current();
+    } else {
+        serial::write_str(" (kernel) -> halt\n");
+        halt();
+    }
+}
+
+fn halt() -> ! {
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) }
+    }
+}

@@ -1,0 +1,8 @@
+# Build outputs
+/build/
+/testprog/build/
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store

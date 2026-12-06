@@ -1,0 +1,361 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use core::panic::PanicInfo;
+
+mod boot;
+mod cap;
+mod clock;
+mod elf;
+mod gdt;
+mod heap;
+mod idt;
+mod ipc;
+mod paging;
+mod pmm;
+mod sched;
+mod serial;
+mod timer;
+mod user;
+
+use cap::{CapTable, ObjKind, Rights};
+use ipc::{Endpoint, Message};
+
+fn pass(cond: bool, name: &str) {
+    if cond {
+        serial::write_str("[mk]   PASS ");
+        serial::write_str(name);
+        serial::write_str("\n");
+    } else {
+        serial::write_str("[mk]   FAIL ");
+        serial::write_str(name);
+        serial::write_str("\n");
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn kmain(start_info: u64) -> ! {
+    serial::init();
+    serial::write_str("\n");
+    serial::write_str("[mk] Rust microkernel M0 booting on qemu -machine microvm\n");
+    serial::write_str("[mk] long mode + identity map (1 GiB, 2 MiB pages) OK\n");
+    serial::write_str("RUST-MK-OK\n\n");
+
+    // ---- M2a: parse PVH boot info / memory map ----
+    serial::write_str("[mk] M2a: PVH boot info / memory map\n");
+    let si = unsafe { &*(start_info as *const boot::HvmStartInfo) };
+    serial::write_str("[mk]   hvm_start_info @ ");
+    serial::write_hex(start_info);
+    serial::write_str(" magic=");
+    serial::write_hex(si.magic as u64);
+    serial::write_str(" memmap_entries=");
+    serial::write_u32(si.memmap_entries);
+    serial::write_str("\n");
+
+    let mut ram_total = 0u64;
+    let mut ram_regions = 0;
+    boot::for_each_ram(start_info, |addr, size| {
+        serial::write_str("[mk]   RAM ");
+        serial::write_hex(addr);
+        serial::write_str(" + ");
+        serial::write_hex(size);
+        serial::write_str("\n");
+        ram_total += size;
+        ram_regions += 1;
+    });
+    serial::write_str("[mk]   RAM regions=");
+    serial::write_u32(ram_regions as u32);
+    serial::write_str(" total=");
+    serial::write_u64(ram_total);
+    serial::write_str(" bytes\n");
+    pass(ram_regions >= 1 && ram_total >= (64 << 20), "PVH memory map reports RAM");
+
+    // ---- M2b: physical frame allocator + kernel heap ----
+    serial::write_str("[mk] M2b: physical page allocator + heap\n");
+    pmm::init(start_info);
+    pmm::report();
+    let (free0, _) = pmm::stats();
+    pass(free0 > 1000, "PMM has free frames");
+
+    let a = pmm::alloc_frame();
+    let b = pmm::alloc_frame();
+    pass(a.is_some() && b.is_some() && a != b, "alloc_frame returns distinct frames");
+    if let (Some(x), Some(y)) = (a, b) {
+        pmm::free_frame(x);
+        pmm::free_frame(y);
+    }
+
+    let contig = pmm::alloc_contiguous(16);
+    pass(contig.is_some(), "alloc_contiguous(16) succeeds");
+    if let Some(c) = contig {
+        pmm::free_frame(c); // free first frame only; fine for the demo
+    }
+
+    pass(heap::selftest(), "heap alloc: Box + Vec(1000) round-trip");
+    pmm::report();
+
+    // ---- M2c: static ELF loader (load + run a self-contained server image) ----
+    serial::write_str("[mk] M2c: static ELF loader\n");
+    unsafe {
+        let start = &_binary_build_hello_elf_start as *const u8;
+        let end = &_binary_build_hello_elf_end as *const u8;
+        let len = end as usize - start as usize;
+        serial::write_str("[mk]   embedded server ELF: ");
+        serial::write_u32(len as u32);
+        serial::write_str(" bytes\n");
+
+        let bytes = core::slice::from_raw_parts(start, len);
+        let probe = elf::load_in_place(bytes);
+        match probe {
+            Ok((entry, base, end_v, segs)) => {
+                serial::write_str("[mk]   loaded @ ");
+                serial::write_hex(base);
+                serial::write_str("..");
+                serial::write_hex(end_v);
+                serial::write_str(" segments=");
+                serial::write_u32(segs as u32);
+                serial::write_str(" entry=");
+                serial::write_hex(entry);
+                serial::write_str("\n");
+                pass(segs >= 1, "ELF has loadable segments");
+
+                // Execute the loaded image: call the ELF entry point (_start),
+                // which reads .data and returns a known value.
+                let entry_fn: extern "C" fn() -> i64 =
+                    core::mem::transmute(entry as usize);
+                let ret = entry_fn();
+                serial::write_str("[mk]   entry() = ");
+                serial::write_hex(ret as u64);
+                serial::write_str("\n");
+                pass(
+                    ret == 0x4d4b454c46 + 45,
+                    "executed loaded static ELF (.text + .data correct)",
+                );
+            }
+            Err(e) => {
+                serial::write_str("[mk]   parse/load failed: ");
+                serial::write_str(elf_err(e));
+                serial::write_str("\n");
+                pass(false, "ELF load");
+            }
+        }
+
+        // Negative test: a dynamically linked ELF must be rejected outright.
+        let dstart = &_binary_build_dynprog_elf_start as *const u8;
+        let dend = &_binary_build_dynprog_elf_end as *const u8;
+        let dbytes = core::slice::from_raw_parts(dstart, dend as usize - dstart as usize);
+        match elf::load_in_place(dbytes) {
+            Err(elf::ElfError::NeedsInterp) | Err(elf::ElfError::HasDynamic) => {
+                pass(true, "loader rejects dynamically linked ELF (no ld.so by design)")
+            }
+            _ => pass(false, "loader must reject dynamic ELF"),
+        }
+    }
+
+    // ---- M4: scheduler + blocking IPC + capability transfer ----
+    // ---- M5: preemptive timer scheduling on top ----
+    serial::write_str("[mk] M4/M5: scheduler + blocking IPC + cap transfer + preemption\n");
+    gdt::init();
+    idt::init();
+    serial::write_str("[mk]   GDT/TSS + IDT loaded, syscall gate DPL=3\n");
+
+    // Spawn the receiver first (it will block on RECV), then the sender.
+    let rimg = unsafe {
+        let s = &_binary_build_receiver_elf_start as *const u8;
+        let e = &_binary_build_receiver_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let simg = unsafe {
+        let s = &_binary_build_sender_elf_start as *const u8;
+        let e = &_binary_build_sender_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+
+    let recv_tid = sched::spawn(rimg).expect("spawn recv task");
+    let send_tid = sched::spawn(simg).expect("spawn send task");
+    sched::give_cap(recv_tid, ObjKind::Endpoint(1), Rights::RECV, 0);
+    sched::give_cap(send_tid, ObjKind::Endpoint(1), Rights::SEND | Rights::GRANT, 0);
+    // Sender also holds an ep3 SEND cap in slot 1 which it will transfer to recv.
+    let _ep3_slot = sched::give_cap(send_tid, ObjKind::Endpoint(3), Rights::SEND | Rights::GRANT, 0);
+
+    // A CPU-bound task that never yields: only a preemptive timer can stop it.
+    let spimg = unsafe {
+        let s = &_binary_build_spinner_elf_start as *const u8;
+        let e = &_binary_build_spinner_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let spin_tid = sched::spawn(spimg).expect("spawn spinner task");
+
+    serial::write_str("[mk]   spawned recv_task=");
+    serial::write_u32(recv_tid as u32);
+    serial::write_str(" send_task=");
+    serial::write_u32(send_tid as u32);
+    serial::write_str(" spin_task=");
+    serial::write_u32(spin_tid as u32);
+    serial::write_str("\n");
+    pass(sched::cap_count(recv_tid) >= 1 && sched::cap_count(send_tid) >= 2, "tasks hold endpoint caps");
+
+    // Program the PIT at 100 Hz and enable interrupts for preemption.
+    timer::init(100);
+    clock::init(100);
+    serial::write_str("[mk]   PIT @100Hz, IRQ0 -> vector 0x20, interrupts enabled\n");
+
+    // The clock page is now mapped read-only in every task address space.
+    let ccimg = unsafe {
+        let s = &_binary_build_clockclient_elf_start as *const u8;
+        let e = &_binary_build_clockclient_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let cc_tid = sched::spawn(ccimg).expect("spawn clockclient task");
+    pass(
+        sched::find_clock_cap(cc_tid).is_some(),
+        "task holds a READ-only capability to the shared clock page",
+    );
+
+    let before_recv_caps = sched::cap_count(recv_tid);
+    serial::write_str("[mk]   recv_task holds ");
+    serial::write_u32(before_recv_caps as u32);
+    serial::write_str(" caps before IPC (incl. clock page)\n");
+    serial::write_str("[mk]   entering scheduler (preemptive round-robin) ...\n");
+    timer::enable_interrupts();
+    sched::run();
+
+    // Back in the boot context after all user tasks finished.
+    pass(idt::SYSCALLS.load(core::sync::atomic::Ordering::SeqCst) >= 4, "multiple syscalls serviced");
+    pass(
+        sched::CAPS_TRANSFERRED.load(core::sync::atomic::Ordering::SeqCst) >= 1,
+        "receiver gained a transferred capability via IPC",
+    );
+    pass(
+        sched::LAST_RECV_TRANSFER_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "transferred cap (ep3 SEND) arrived and was installed in receiver table",
+    );
+    // All four user tasks (recv, send, spinner, clockclient) ran to completion.
+    pass(
+        sched::TASKS_EXITED.load(core::sync::atomic::Ordering::SeqCst) >= 4,
+        "all user tasks exited cleanly",
+    );
+    // The spinner never voluntarily yields, so it only makes progress if the
+    // timer preempts it.
+    let pre = sched::PREEMPTIONS.load(core::sync::atomic::Ordering::SeqCst);
+    serial::write_str("[mk]   preemptions=");
+    serial::write_u32(pre as u32);
+    serial::write_str("\n");
+    pass(pre > 0, "timer preempted user tasks (preemptive scheduling works)");
+
+    // M6: the clock page must have advanced during execution (vDSO-style).
+    let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
+    serial::write_str("[mk]   clock ticks=");
+    serial::write_u64(clk_ticks);
+    serial::write_str("\n");
+    pass(clk_ticks > 0, "shared clock page advanced (read from user memory, no syscall)");
+
+    // M6: address spaces of dead tasks were reclaimed.
+    pass(
+        sched::all_tasks_reclaimed(),
+        "dead tasks' address spaces and caps reclaimed (no leak)",
+    );
+    pmm::report();
+
+    // ---- M1 primitives: capability table + endpoint IPC ----
+    serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
+
+    let mut caps = CapTable::new();
+    let mut ep = Endpoint::new();
+
+    // 1. Kernel mints a full-rights endpoint capability in a fresh slot.
+    let ep_full = caps.mint(ObjKind::Endpoint(1), Rights::ALL, 0x00c0ffee).unwrap();
+    pass(caps.get(ep_full).is_some(), "mint endpoint cap");
+
+    // 2. Derive a weaker (RO) cap for an untrusted peer; must NOT gain SEND.
+    let ep_ro = caps.derive(ep_full, Rights::RO).unwrap();
+    pass(
+        !caps.get(ep_ro).unwrap().rights.contains(Rights::SEND),
+        "derive cannot amplify rights (no SEND on RO cap)",
+    );
+
+    // 3. Sender holding the full cap sends a message into the endpoint.
+    let sent = caps
+        .get(ep_full)
+        .filter(|c| c.rights.contains(Rights::SEND))
+        .and_then(|_| Message::from_slice(&[0xdead_beef, 42]))
+        .map(|m| ep.send(m));
+    pass(matches!(sent, Some(Ok(()))), "SEND-right cap delivers message");
+
+    // 4. Receiver gets the same words back out of the endpoint.
+    let got = ep.recv();
+    pass(
+        matches!(got, Some(m) if m.len == 2 && m.words[0] == 0xdead_beef && m.words[1] == 42),
+        "endpoint delivers message intact",
+    );
+
+    // 5. Revoke the sender's cap: the slot becomes empty, authority is gone.
+    let revoked = caps.revoke(ep_full);
+    pass(revoked && caps.get(ep_full).is_none(), "revoke invalidates capability");
+
+    // 6. After revoke, no SEND-right cap exists, so a send must be refused.
+    let after = caps
+        .get(ep_full)
+        .filter(|c| c.rights.contains(Rights::SEND))
+        .is_some();
+    pass(!after, "revoked cap can no longer send");
+
+    serial::write_str("\nRUST-MK-M1-OK\n");
+
+    loop {
+        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
+    }
+}
+
+extern "C" {
+    static _binary_build_hello_elf_start: u8;
+    static _binary_build_hello_elf_end: u8;
+    static _binary_build_dynprog_elf_start: u8;
+    static _binary_build_dynprog_elf_end: u8;
+    static _binary_build_user_elf_start: u8;
+    static _binary_build_user_elf_end: u8;
+    static _binary_build_sender_elf_start: u8;
+    static _binary_build_sender_elf_end: u8;
+    static _binary_build_receiver_elf_start: u8;
+    static _binary_build_receiver_elf_end: u8;
+    static _binary_build_spinner_elf_start: u8;
+    static _binary_build_spinner_elf_end: u8;
+    static _binary_build_clockclient_elf_start: u8;
+    static _binary_build_clockclient_elf_end: u8;
+}
+
+fn elf_err(e: elf::ElfError) -> &'static str {
+    use elf::ElfError::*;
+    match e {
+        BadMagic => "BadMagic",
+        Not64 => "Not64",
+        NotExec => "NotExec(non-PIE required)",
+        NotX86_64 => "NotX86_64",
+        NeedsInterp => "NeedsInterp(dynamic linking rejected)",
+        HasDynamic => "HasDynamic(dynamic linking rejected)",
+        BadPhdr => "BadPhdr",
+        BadSegment => "BadSegment",
+        EntryOutOfRange => "EntryOutOfRange",
+        Empty => "Empty",
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    serial::write_str("[mk] PANIC: ");
+    if let Some(loc) = info.location() {
+        serial::write_str(loc.file());
+        serial::write_str(":");
+        serial::write_u32(loc.line());
+        serial::write_str(" ");
+    }
+    if let Some(msg) = info.message().as_str() {
+        serial::write_str(msg);
+    }
+    serial::write_str("\n");
+    loop {
+        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
+    }
+}

@@ -1,0 +1,176 @@
+# rust-microkernel
+
+A capability-based microkernel written in `no_std` Rust, booting on
+`qemu-system-x86_64 -machine microvm`.
+
+Not POSIX. No libc. No dynamic linking. Statically linked, self-contained.
+The kernel's authority model is capabilities, not uid/root/paths.
+
+## Status
+
+| Milestone | What | State |
+|---|---|---|
+| **M0** | PVH boot stub → long mode → identity map (1 GiB, 2 MiB pages) → COM1 serial | ✅ prints `RUST-MK-OK` |
+| **M1** | Capability table (mint / derive / revoke) + endpoint message IPC | ✅ 6/6 PASS |
+| **M2a** | PVH `hvm_start_info` memory-map parsing | ✅ reports RAM regions |
+| **M2b** | Physical frame allocator (bitmap) + kernel heap (`GlobalAlloc`) | ✅ alloc/contig/heap PASS |
+| **M2c** | Static ELF loader: load + execute a self-contained non-PIE server; reject dynamic ELF | ✅ exec + reject PASS |
+| **M3** | Ring-3 user mode: GDT/TSS, IDT, per-process page tables, `int 0x80` syscall, page-fault isolation | ✅ |
+| **M4** | Cooperative scheduler (real context switch), blocking rendezvous IPC, capability transfer over IPC | ✅ |
+| **M5** | Preemptive scheduling: 8259 PIC remap + 8254 PIT @100Hz, IRQ0 time-slice preemption | ✅ |
+| **M6** | Shared read-only clock page (vDSO-style, no syscall), clock-page capability, task address-space + cap reclamation | ✅ 5/5 PASS |
+
+## Layout
+
+```
+boot.S        PVH (Xen PHYS32_ENTRY) boot stub: 32-bit entry, sets up page
+              tables, enters long mode, forwards hvm_start_info to kmain.
+interrupts.S  Uniform ISR stubs (push GPRs, call isr_dispatch, iretq).
+link.ld       Loads at 0x100000; .note.Xen first; exposes __kernel_end.
+src/main.rs   kmain + M0/M1/M2/M3 demos (panic handler, self-tests).
+src/serial.rs COM1 (0x3f8) serial driver (polled) + hex/dec helpers.
+src/boot.rs   PVH hvm_start_info + memory-map parsing.
+src/pmm.rs    Physical frame allocator (bitmap, 4 KiB frames), reserve_range.
+src/heap.rs   Bump allocator over contiguous PMM frames (GlobalAlloc).
+src/elf.rs    Minimal static ELF64 loader (non-PIE, rejects PT_INTERP/DYNAMIC).
+src/gdt.rs    GDT (kernel/user code+data, TSS) for ring-3 transitions.
+src/idt.rs    IDT + trap dispatch (#PF, #GP, #DF) + syscall gate (DPL=3).
+src/paging.rs Per-process page tables; identity-map low 1 GiB, map user image.
+src/user.rs   Build user address space + `enter_user_iretq` primitive.
+src/sched.rs  Preemptive/cooperative scheduler, per-task kernel stacks +
+              context switch, blocking rendezvous IPC with capability transfer.
+src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
+src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
+src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
+src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
+testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
+              (ring-3 demo), sender.elf / receiver.elf (IPC + cap transfer),
+              spinner.elf (CPU-bound, proves preemption), clockclient.elf
+              (reads the shared clock page with no syscall).
+build.sh      Assemble + compile + link, optional `run`.
+```
+
+## Build & run
+
+```bash
+cd rust-microkernel
+./build.sh          # builds build/kernel.elf
+./build.sh run      # boots it on qemu -machine microvm
+```
+
+Expected console:
+
+```
+[mk] Rust microkernel M0 booting on qemu -machine microvm
+[mk] long mode + identity map (1 GiB, 2 MiB pages) OK
+RUST-MK-OK
+
+[mk] M2a: PVH boot info / memory map
+[mk]   PASS PVH memory map reports RAM
+[mk] M2b: physical page allocator + heap
+[mk]   PASS PMM has free frames
+[mk]   PASS alloc_frame returns distinct frames
+[mk]   PASS alloc_contiguous(16) succeeds
+[mk]   PASS heap alloc: Box + Vec(1000) round-trip
+[mk] M2c: static ELF loader
+[mk]   loaded @ 0x400000..0x403008 segments=4 entry=0x401000
+[mk]   PASS ELF has loadable segments
+[mk]   entry() = 0x4d4b454c73
+[mk]   PASS executed loaded static ELF (.text + .data correct)
+[mk]   PASS loader rejects dynamically linked ELF (no ld.so by design)
+
+[mk] M4/M5: scheduler + blocking IPC + cap transfer + preemption
+[mk]   GDT/TSS + IDT loaded, syscall gate DPL=3
+[mk]   spawned recv_task=1 send_task=2 spin_task=3
+[mk]   PASS tasks hold endpoint caps
+[mk]   PIT @100Hz, IRQ0 -> vector 0x20, interrupts enabled
+[mk]   entering scheduler (preemptive round-robin) ...
+[mk]   syscall#1 log from task 1 (rdi=8193)
+[mk]   syscall#1 log from task 2 (rdi=4097)
+[mk]   syscall#1 log from task 2 (rdi=4098)
+[mk]   task 2 exit
+[mk]   syscall#1 log from task 1 (rdi=8194)
+[mk]   task 1 exit
+[mk]   syscall#1 log from task 3 (rdi=12289)
+[mk]   syscall#1 log from task 3 (rdi=12290)
+[mk]   task 3 exit
+[mk]   syscall#1 log from task 4 (rdi=16385)
+[mk]   syscall#1 log from task 4 (rdi=16386)
+[mk]   syscall#1 log from task 4 (rdi=0)
+[mk]   task 4 exit
+[mk]   PASS multiple syscalls serviced
+[mk]   PASS receiver gained a transferred capability via IPC
+[mk]   PASS transferred cap (ep3 SEND) arrived and was installed in receiver table
+[mk]   PASS all user tasks exited cleanly
+[mk]   preemptions=68
+[mk]   PASS timer preempted user tasks (preemptive scheduling works)
+[mk]   clock ticks=68
+[mk]   PASS shared clock page advanced (read from user memory, no syscall)
+[mk]   PASS dead tasks' address spaces and caps reclaimed (no leak)
+
+[mk] M1: capability table + endpoint IPC demo
+[mk]   PASS mint endpoint cap
+[mk]   PASS derive cannot amplify rights (no SEND on RO cap)
+[mk]   PASS SEND-right cap delivers message
+[mk]   PASS endpoint delivers message intact
+[mk]   PASS revoke invalidates capability
+[mk]   PASS revoked cap can no longer send
+
+RUST-MK-M1-OK
+```
+
+## Design notes embedded here
+
+- **Boot:** QEMU's PVH loader hands us `hvm_start_info` in `%ebx`; the stub stashes
+  it, builds a 1 GiB identity map with 2 MiB pages, enters long mode, and passes
+  the pointer to `kmain`. No GRUB, no multiboot parser needed.
+- **Memory:** a bitmap PMM (4 KiB frames, up to 4 GiB) over the RAM regions from
+  the PVH memmap; a bump heap grows from contiguous PMM runs.
+- **Static ELF, no ld.so by design:** the loader rejects `PT_INTERP`/`PT_DYNAMIC`
+  outright. Non-PIE images load at their link-time addresses.
+- **Ring-3 isolation:** a GDT with user code/data (DPL=3) + a TSS (rsp0 for
+  kernel-stack-on-interrupt) and an IST1 for #PF/#DF; per-process page tables put
+  the kernel identity map (supervisor) in PML4[0] and the user image (U/S=1) in
+  PML4[1] (512 GiB). `int 0x80` is a DPL=3 gate.
+- **Scheduler + IPC (M4):** each task has its own kernel stack + CR3.
+  `schedule()` saves/restores the kernel context with `switch_context` (callee-
+  saved regs). A task blocks by calling `schedule()` inside its syscall; its trap
+  frame stays on its own kernel stack, so resuming returns straight through
+  `isr_dispatch` and `iretq`s back to user space. Endpoints are rendezvous
+  (sender blocks until a receiver arrives and vice-versa); sending requires a
+  `SEND` cap and transfers an optional capability into the receiver's table
+  (no amplification).
+- **Preemption (M5):** the 8259 PIC is remapped so IRQ0 = vector 0x20; the 8254
+  PIT fires at 100 Hz. On each tick `sched::preempt()` round-robins user tasks.
+  Preemption only happens when the interrupted context was ring 3 (`cs&3==3`),
+  so a syscall holding kernel locks is never preempted mid-operation.
+- **Shared pages, not IPC, for high-frequency data (M6):** the kernel owns one
+  clock frame and updates it on each tick. Every task's address space maps it
+  **read-only** at `CLOCK_VA` (512 GiB + 32 MiB) and holds a `READ`-only
+  `ClockPage` capability. Reading time is a plain memory load — no syscall, no
+  IPC — matching "laptop"/"vDSO" design. This is the vDSO pattern expressed as a
+  capability.
+- **Reclamation:** when a task exits, its address space (page-table frames +
+  user image/stack frames, skipping the shared clock frame and kernel identity
+  map) and its capability table are freed from the idle context, proving no leak.
+- **Capability = authority.** Slots are per-object handles; `derive` only weakens
+  rights (`GRANT` required, no amplification). `revoke` empties the slot.
+- **IPC is capability-gated.** Sending requires `SEND`; a read-only derived cap
+  cannot send. No global namespace reaches an endpoint.
+- **`no_std` + `alloc`.** Only `core` + `alloc` (with our `GlobalAlloc`); no libc.
+
+## Roadmap
+
+- ~~**M2**~~: ✅ physical page allocator, heap, static non-PIE ELF loader.
+- ~~**M3**~~: ✅ ring-3 user mode (GDT/TSS/IDT), per-process page tables,
+  `int 0x80` syscall, page-fault isolation.
+- ~~**M4**~~: ✅ cooperative scheduler (real context switch), blocking rendezvous
+  IPC, capability transfer over IPC.
+- ~~**M5**~~: ✅ preemptive timer scheduling (PIC remap + PIT IRQ0, ring-3-only
+  preemption to avoid kernel re-entrancy).
+- ~~**M6**~~: ✅ shared read-only clock page (vDSO-style), clock-page capability,
+  address-space + capability reclamation.
+- **M7**: `random` resource server over IPC; `fs`/`net` servers; endpoint
+  objects that can be minted/destroyed.
+- **M8**: declarative capability topology config → atomic switch
+  (diff → mint/revoke, handoff for L1/L2 servers).

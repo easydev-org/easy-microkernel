@@ -1,0 +1,88 @@
+//! PVH boot information: parse the `hvm_start_info` structure QEMU's microvm
+//! loader passes in %ebx (forwarded to us as the first kmain argument).
+//!
+//! Spec: https://xenbits.xen.org/docs/unstable/hypercall/x86_64/include,public,arch-x86,hvm,start_info.h.html
+
+pub const PVH_MAGIC: u32 = 0x336e_c578;
+
+#[repr(C)]
+pub struct HvmStartInfo {
+    pub magic: u32,
+    pub version: u32,
+    pub flags: u32,
+    pub nr_modules: u32,
+    pub modlist_paddr: u64,
+    pub cmdline_paddr: u64,
+    pub rsdp_paddr: u64,
+    // version 1+
+    pub memmap_paddr: u64,
+    pub memmap_entries: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MemMapEntry {
+    pub addr: u64,
+    pub size: u64,
+    pub ty: u32, // 1 = RAM
+    pub reserved: u32,
+}
+
+pub const MEM_RAM: u32 = 1;
+
+/// Parse the boot info pointer. Returns the (base, len) of the RAM region with
+/// the highest address — on microvm that is the bulk of guest memory, since the
+/// low 1 MiB..~16 MiB holds the kernel image and reserved areas.
+pub fn find_main_ram(start_info: u64) -> Option<(u64, u64, u32)> {
+    if start_info == 0 {
+        return None;
+    }
+    let si = unsafe { &*(start_info as *const HvmStartInfo) };
+    if si.magic != PVH_MAGIC {
+        return None;
+    }
+    let mut best: Option<(u64, u64)> = None;
+    if si.memmap_paddr != 0 {
+        let entries = unsafe {
+            core::slice::from_raw_parts(
+                si.memmap_paddr as *const MemMapEntry,
+                si.memmap_entries as usize,
+            )
+        };
+        for e in entries {
+            if e.ty == MEM_RAM {
+                if best.map_or(true, |(_, bsize)| e.size > bsize) {
+                    best = Some((e.addr, e.size));
+                }
+            }
+        }
+    }
+    best.map(|(a, s)| (a, s, si.memmap_entries))
+}
+
+/// Iterate RAM regions, calling `f(addr, size)` for each. Returns the number of
+/// RAM entries seen.
+pub fn for_each_ram<F: FnMut(u64, u64)>(start_info: u64, mut f: F) -> usize {
+    if start_info == 0 {
+        return 0;
+    }
+    let si = unsafe { &*(start_info as *const HvmStartInfo) };
+    if si.magic != PVH_MAGIC || si.memmap_paddr == 0 {
+        return 0;
+    }
+    let entries = unsafe {
+        core::slice::from_raw_parts(
+            si.memmap_paddr as *const MemMapEntry,
+            si.memmap_entries as usize,
+        )
+    };
+    let mut n = 0;
+    for e in entries {
+        if e.ty == MEM_RAM {
+            f(e.addr, e.size);
+            n += 1;
+        }
+    }
+    n
+}

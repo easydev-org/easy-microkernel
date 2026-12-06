@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Build the freestanding static test ELF (the "server" image for the ELF loader)
+# and embed the whole ELF file into a linkable object for the kernel.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+OUT=build
+mkdir -p "$OUT"
+
+echo "[testprog] compiling hello.c -> static non-PIE ELF @ 0x400000"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 \
+    -Wl,-Ttext-segment=0x400000 \
+    -o "$OUT/hello.elf" hello.c
+
+echo "[testprog] embedding hello.elf as an object blob"
+ld -r -b binary -o "$OUT/hello_elf.o" "$OUT/hello.elf"
+
+echo "[testprog] building a dynamic-linked ELF that the loader MUST reject"
+echo 'int main(void){return 0;}' > "$OUT/dyn.c"
+gcc -no-pie -o "$OUT/dynprog.elf" "$OUT/dyn.c" 2>/dev/null || gcc -o "$OUT/dynprog.elf" "$OUT/dyn.c"
+ld -r -b binary -o "$OUT/dynprog_elf.o" "$OUT/dynprog.elf"
+
+echo "[testprog] building ring-3 user program @ 0x8000000000 (512 GiB, PML4[1])"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 \
+    -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/user.elf" user.c
+ld -r -b binary -o "$OUT/user_elf.o" "$OUT/user.elf"
+
+echo "[testprog] building M4 sender + receiver (both @ 0x8000000000)"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/sender.elf" sender.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/receiver.elf" receiver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/spinner.elf" spinner.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/clockclient.elf" clockclient.c
+ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
+ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
+ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
+ld -r -b binary -o "$OUT/clockclient_elf.o" "$OUT/clockclient.elf"
+
+ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
+readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"
+readelf -l "$OUT/hello.elf" | grep -E "LOAD|INTERP|DYNAMIC" || true

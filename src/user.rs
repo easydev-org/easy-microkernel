@@ -1,0 +1,64 @@
+//! Ring-3 user task support: build an address space, map the ELF image, and the
+//! low-level primitive to drop to CPL=3 on the *current* kernel stack.
+
+use crate::paging::{self, PAGE, PTE_PRESENT, PTE_USER, PTE_WRITE};
+use crate::pmm;
+
+/// User images are linked at 512 GiB so they live under PML4[1], completely
+/// outside the low-1-GiB kernel identity map (PML4[0], supervisor-only).
+pub const USER_BASE: u64 = 0x80_0000_0000;
+
+pub const USER_STACK_TOP: u64 = 0x80_0000_0000 + 0x2000_0000;
+const USER_STACK_PAGES: u64 = 4;
+
+extern "C" {
+    /// Enter ring 3 at `entry` with user stack `stack_top`, using the current
+    /// kernel stack (already set as TSS.rsp0 by the scheduler).
+    pub fn enter_user_iretq(pml4: u64, entry: u64, stack_top: u64) -> !;
+}
+
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global enter_user_iretq
+enter_user_iretq:
+    mov cr3, rdi
+    push 0x1b          // user SS (UDATA|3)
+    push rdx           // user RSP
+    push 0x202         // RFLAGS (IF)
+    push 0x23          // user CS (UCODE|3)
+    push rsi           // user RIP
+    iretq
+"#
+);
+
+/// Build a user address space containing `image` mapped at its link addresses,
+/// plus a user stack. Returns (PML4 physical address, entry point).
+pub fn build(image: &[u8]) -> Option<(u64, u64)> {
+    let (base, end, entry, _segs) = crate::elf::layout(image).ok()?;
+    if base < USER_BASE {
+        return None;
+    }
+    let pml4 = paging::new_kernel_space();
+
+    let span = end - base;
+    let frames = ((span + PAGE - 1) / PAGE) as usize;
+    let phys = pmm::alloc_contiguous(frames)?;
+    let _ = crate::elf::load_into(image, phys).ok()?;
+    paging::map_range(pml4, base, phys, span, PTE_PRESENT | PTE_WRITE | PTE_USER);
+
+    // Every task's address space gets the shared read-only clock page.
+    crate::clock::map_into(pml4);
+
+    let stack_frames = USER_STACK_PAGES as usize;
+    let stack_phys = pmm::alloc_contiguous(stack_frames)?;
+    paging::map_range(
+        pml4,
+        USER_STACK_TOP - USER_STACK_PAGES * PAGE,
+        stack_phys,
+        USER_STACK_PAGES * PAGE,
+        PTE_PRESENT | PTE_WRITE | PTE_USER,
+    );
+
+    Some((pml4, entry))
+}

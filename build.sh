@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Build the M2 Rust microkernel and (optionally) boot it on qemu -machine microvm.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+export PATH=/root/.cargo/bin:$PATH
+
+OUT=build
+mkdir -p "$OUT"
+
+echo "[build] building embedded test server ELF"
+./testprog/build.sh >/dev/null
+cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
+cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
+cp testprog/build/user_elf.o "$OUT/user_elf.o"
+cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
+cp testprog/build/receiver_elf.o "$OUT/receiver_elf.o"
+cp testprog/build/spinner_elf.o "$OUT/spinner_elf.o"
+cp testprog/build/clockclient_elf.o "$OUT/clockclient_elf.o"
+
+echo "[build] assembling boot.S and interrupts.S"
+as --64 -o "$OUT/boot.o" boot.S
+as --64 -o "$OUT/interrupts.o" interrupts.S
+
+echo "[build] compiling + linking kernel (no_std, x86_64-unknown-none)"
+rustc \
+  --edition 2021 \
+  --target x86_64-unknown-none \
+  -C panic=abort \
+  -C relocation-model=static \
+  -C link-arg=-Tlink.ld \
+  -C link-arg=-nostdlib \
+  -C link-arg="-zmax-page-size=0x1000" \
+  -C link-arg="$OUT/boot.o" \
+  -C link-arg="$OUT/interrupts.o" \
+  -C link-arg="$OUT/hello_elf.o" \
+  -C link-arg="$OUT/dynprog_elf.o" \
+  -C link-arg="$OUT/user_elf.o" \
+  -C link-arg="$OUT/sender_elf.o" \
+  -C link-arg="$OUT/receiver_elf.o" \
+  -C link-arg="$OUT/spinner_elf.o" \
+  -C link-arg="$OUT/clockclient_elf.o" \
+  -o "$OUT/kernel.elf" \
+  src/main.rs
+
+echo "[build] done: $OUT/kernel.elf"
+ls -l "$OUT/kernel.elf"
+file "$OUT/kernel.elf" 2>/dev/null || true
+
+if [[ "${1:-}" == "run" ]]; then
+  echo "[run] qemu -machine microvm"
+  timeout 25 qemu-system-x86_64 \
+    -machine microvm,accel=tcg \
+    -m 256M \
+    -nographic \
+    -no-reboot \
+    -serial mon:stdio \
+    -kernel "$OUT/kernel.elf" 2>&1 | head -80
+fi

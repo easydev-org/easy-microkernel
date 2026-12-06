@@ -1,0 +1,451 @@
+//! Cooperative multitasking + blocking IPC rendezvous + capability transfer.
+//!
+//! Each task has its own kernel stack and its own address space (CR3). Tasks run
+//! in ring 3; they enter the kernel via `int 0x80`. Scheduling is cooperative:
+//! a task yields by blocking on IPC (or exiting), at which point `schedule()`
+//! saves its kernel context (`switch_context`) and resumes another task.
+//!
+//! When a task blocks inside a syscall, its trap frame stays on its own kernel
+//! stack; resuming it returns from `schedule()`, back through `isr_dispatch`, and
+//! the interrupt stub `iretq`s to user space as if nothing happened.
+
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::cap::{Cap, CapTable, ObjKind, Rights};
+use crate::gdt;
+use crate::paging;
+use crate::serial;
+use crate::user;
+
+pub const MAX_TASKS: usize = 8;
+const KSTACK: usize = 16384;
+
+pub const ST_UNUSED: u8 = 0;
+pub const ST_RUNNABLE: u8 = 1;
+pub const ST_BLOCKED: u8 = 2;
+pub const ST_DEAD: u8 = 3;
+
+#[repr(C, align(16))]
+pub struct Task {
+    pub state: u8,
+    pub cr3: u64,
+    pub kstack_top: u64,
+    pub kctx: u64, // saved kernel RSP while switched out
+    pub entry: u64,
+    pub user_rsp: u64,
+    pub caps: CapTable,
+    // blocking state
+    pub blk_ep: u64,
+    pub blk_kind: u8, // 0 none, 1 send, 2 recv
+    pub result: u64,
+    // pending delivered capability (sender -> receiver)
+    pub has_cap: bool,
+    pub pend_cap: Cap,
+    pub kstack: [u8; KSTACK],
+}
+
+impl Task {
+    const fn new() -> Self {
+        Task {
+            state: ST_UNUSED,
+            cr3: 0,
+            kstack_top: 0,
+            kctx: 0,
+            entry: 0,
+            user_rsp: 0,
+            caps: CapTable::new(),
+            blk_ep: 0,
+            blk_kind: 0,
+            result: 0,
+            has_cap: false,
+            pend_cap: crate::cap::EMPTY_CAP,
+            kstack: [0; KSTACK],
+        }
+    }
+}
+
+pub static mut TASKS: [Task; MAX_TASKS] = [const { Task::new() }; MAX_TASKS];
+pub static mut CURRENT: usize = 0;
+
+static SCHED_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Snapshot stats recorded at task death, before its table is reclaimed.
+pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+pub fn is_active() -> bool {
+    SCHED_ACTIVE.load(Ordering::Relaxed)
+}
+
+global_asm!(
+    r#"
+    .section .text
+    // fn switch_context(old_rsp: *mut u64, new_rsp: u64)
+    // Saves callee-saved registers + rsp into *old_rsp, loads new_rsp, restores.
+    .global switch_context
+switch_context:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rdi], rsp
+    mov rsp, rsi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+"#
+);
+
+extern "C" {
+    fn switch_context(old_rsp: *mut u64, new_rsp: u64);
+}
+
+// ---- Task bootstrap: first code a freshly scheduled task runs (in ring 0). ----
+#[no_mangle]
+pub extern "C" fn task_bootstrap() -> ! {
+    let t = unsafe { &TASKS[CURRENT] };
+    unsafe { user::enter_user_iretq(t.cr3, t.entry, t.user_rsp) }
+}
+
+fn cur() -> usize {
+    unsafe { CURRENT }
+}
+
+fn task_mut(i: usize) -> &'static mut Task {
+    unsafe { &mut TASKS[i] }
+}
+fn task(i: usize) -> &'static Task {
+    unsafe { &TASKS[i] }
+}
+
+fn pick_next(from: usize) -> usize {
+    // Prefer any runnable user task (1..MAX_TASKS).
+    for i in 1..MAX_TASKS {
+        if task(i).state == ST_RUNNABLE {
+            return i;
+        }
+    }
+    // No user task is runnable: fall back to the idle/boot context (task 0) if
+    // it has a saved context (i.e. we've switched away from it at least once).
+    let idle_kctx = unsafe { TASKS[0].kctx };
+    if idle_kctx != 0 {
+        return 0;
+    }
+    // First call from run() with nothing runnable: stay put.
+    from
+}
+
+/// Save the current task's context and switch to the next runnable one.
+pub fn schedule() {
+    let prev = cur();
+    let next = pick_next(prev);
+    if next == prev {
+        return;
+    }
+    unsafe {
+        CURRENT = next;
+        let n = task(next);
+        gdt::set_rsp0(n.kstack_top);
+        paging::load_cr3(n.cr3);
+        let new_rsp = n.kctx;
+        switch_context(&mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64, new_rsp);
+    }
+}
+
+/// Timer-tick preemption. Only preempt when the CPU was running user code
+/// (cs&3==3); preempting inside a kernel syscall risks re-entrancy since the
+/// interrupted context would resume mid-lock. `from_user` tells us which.
+pub fn preempt(from_user: bool) {
+    if !SCHED_ACTIVE.load(Ordering::Relaxed) || !from_user {
+        return;
+    }
+    PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
+    schedule();
+}
+
+/// Kill the current task and reschedule away (never returns to it).
+pub fn kill_current() -> ! {
+    let c = cur();
+    if c != 0 {
+        TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+    }
+    task_mut(c).state = ST_DEAD;
+    schedule();
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) }
+    }
+}
+
+/// Reclaim address spaces of dead tasks whose CR3 is not the currently active
+/// one. Called from a safe context (the idle loop) so we never free page tables
+/// the CPU is actively using.
+pub fn reclaim_dead() {
+    let active = paging::read_cr3();
+    for i in 1..MAX_TASKS {
+        let t = task_mut(i);
+        if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
+            paging::free_user_space(t.cr3);
+            t.cr3 = 0;
+            t.state = ST_UNUSED;
+            t.caps = CapTable::new();
+        }
+    }
+}
+
+fn block_current(ep: u64, kind: u8) {
+    let c = cur();
+    task_mut(c).state = ST_BLOCKED;
+    task_mut(c).blk_ep = ep;
+    task_mut(c).blk_kind = kind;
+}
+
+fn wake(tid: usize) {
+    let t = task_mut(tid);
+    if t.state == ST_BLOCKED {
+        t.state = ST_RUNNABLE;
+    }
+}
+
+// ---- Rendezvous endpoints (kernel-managed mailboxes, one outstanding msg). ----
+const MAX_EP: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Rend {
+    sender: isize,   // -1 none, else tid
+    receiver: isize, // -1 none, else tid
+    msg: u64,
+    has_cap: bool,
+    cap: Cap,
+}
+
+const EMPTY_REND: Rend = Rend { sender: -1, receiver: -1, msg: 0, has_cap: false, cap: crate::cap::EMPTY_CAP };
+static mut EPS: [Rend; MAX_EP] = [EMPTY_REND; MAX_EP];
+
+fn ep(idx: u64) -> &'static mut Rend {
+    unsafe { &mut EPS[(idx as usize) % MAX_EP] }
+}
+
+/// Check that `tid` holds a capability for endpoint `idx` with `need` rights.
+fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {
+    let t = task(tid);
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = t.caps.get(slot) {
+            if c.kind == ObjKind::Endpoint(idx) && c.rights.contains(need) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// send(ep, word, optional cap to transfer). Blocks until a receiver arrives.
+pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
+    // capability-checked: need SEND (and GRANT if transferring a cap).
+    if !check_ep_cap(tid, idx, Rights::SEND) {
+        serial::write_str("[mk]   IPC denied: no SEND cap for ep ");
+        serial::write_u32(idx as u32);
+        serial::write_str("\n");
+        kill_current();
+    }
+    let e = ep(idx);
+    if e.receiver >= 0 {
+        let rid = e.receiver as usize;
+        e.receiver = -1;
+        let rt = task_mut(rid);
+        rt.result = word;
+        if let Some(c) = cap {
+            // install derived cap in receiver (no amplification; keep rights).
+            rt.caps.mint(c.kind, c.rights, tid as u64);
+            rt.has_cap = true;
+            CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
+            if c.kind == ObjKind::Endpoint(3) {
+                LAST_RECV_TRANSFER_OK.store(true, Ordering::SeqCst);
+            }
+        }
+        wake(rid);
+        return;
+    }
+    e.sender = tid as isize;
+    e.msg = word;
+    e.has_cap = cap.is_some();
+    e.cap = cap.unwrap_or(crate::cap::EMPTY_CAP);
+    block_current(idx, 1);
+    schedule();
+}
+
+/// recv(ep) -> word. Blocks until a sender arrives; installs any transferred cap.
+pub fn recv(tid: usize, idx: u64) -> u64 {
+    if !check_ep_cap(tid, idx, Rights::RECV) {
+        serial::write_str("[mk]   IPC denied: no RECV cap for ep ");
+        serial::write_u32(idx as u32);
+        serial::write_str("\n");
+        kill_current();
+    }
+    let e = ep(idx);
+    if e.sender >= 0 {
+        let sid = e.sender as usize;
+        e.sender = -1;
+        let word = e.msg;
+        if e.has_cap {
+            let c = e.cap;
+            let rt = task_mut(tid);
+            rt.caps.mint(c.kind, c.rights, sid as u64);
+            e.has_cap = false;
+            CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
+            // Record whether the receiver now holds an ep3 SEND cap (the one
+            // the M6 sender transfers), for the demo assertion.
+            if c.kind == ObjKind::Endpoint(3) {
+                LAST_RECV_TRANSFER_OK.store(true, Ordering::SeqCst);
+            }
+        }
+        wake(sid);
+        return word;
+    }
+    e.receiver = tid as isize;
+    block_current(idx, 2);
+    schedule();
+    // woken by a sender that filled our result + cap
+    let t = task(tid);
+    t.result
+}
+
+pub fn exit_current() -> ! {
+    kill_current()
+}
+
+/// Spawn a ring-3 task from a static ELF image. Returns its tid.
+pub fn spawn(image: &[u8]) -> Option<usize> {
+    let (pml4, entry) = user::build(image)?;
+    let tid = unsafe {
+        let mut found = None;
+        for i in 1..MAX_TASKS {
+            if TASKS[i].state == ST_UNUSED {
+                found = Some(i);
+                break;
+            }
+        }
+        found?
+    };
+    let t = task_mut(tid);
+    t.cr3 = pml4;
+    t.entry = entry;
+    t.user_rsp = user::USER_STACK_TOP;
+    t.state = ST_RUNNABLE;
+    t.blk_kind = 0;
+    let top = (&mut t.kstack as *mut _ as u64) + KSTACK as u64;
+    t.kstack_top = top;
+    // Build the initial kernel context for switch_context: 6 callee-saved regs
+    // then the return address (task_bootstrap).
+    let ret_slot = (top - 8) as *mut u64;
+    unsafe {
+        *ret_slot = task_bootstrap as usize as u64;
+        for k in 0..6 {
+            *((top - 16 - k * 8) as *mut u64) = 0;
+        }
+    }
+    t.kctx = top - 56;
+    // Every task gets a READ-only capability to the shared clock page.
+    t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
+    Some(tid)
+}
+
+/// Grant a capability to a task's table (used at spawn for initial caps).
+pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
+    task_mut(tid).caps.mint(kind, rights, badge)
+}
+
+pub fn task_state(tid: usize) -> u8 {
+    task(tid).state
+}
+
+pub fn cap_count(tid: usize) -> usize {
+    let mut n = 0;
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if task(tid).caps.get(slot).is_some() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Find a cap slot in `tid` matching an endpoint kind + rights.
+pub fn find_endpoint_cap(tid: usize, idx: u64, need: Rights) -> Option<usize> {
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = task(tid).caps.get(slot) {
+            if c.kind == ObjKind::Endpoint(idx) && c.rights.contains(need) {
+                return Some(slot);
+            }
+        }
+    }
+    None
+}
+
+/// Find the READ-only clock-page capability in `tid`.
+pub fn find_clock_cap(tid: usize) -> Option<usize> {
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = task(tid).caps.get(slot) {
+            if c.kind == ObjKind::ClockPage && c.rights.contains(Rights::READ) {
+                return Some(slot);
+            }
+        }
+    }
+    None
+}
+
+// ---- Scheduler entry: boot context acts as the idle task (task 0). ----
+pub fn run() {
+    // Capture the boot context as idle task 0.
+    let boot_cr3 = paging::read_cr3();
+    let boot_rsp: u64;
+    unsafe { asm!("mov {}, rsp", out(reg) boot_rsp, options(nostack, preserves_flags)) };
+    unsafe {
+        TASKS[0].state = ST_RUNNABLE;
+        TASKS[0].cr3 = boot_cr3;
+        TASKS[0].kstack_top = boot_rsp;
+        CURRENT = 0;
+    }
+    SCHED_ACTIVE.store(true, Ordering::Relaxed);
+
+    loop {
+        if all_user_tasks_done() {
+            SCHED_ACTIVE.store(false, Ordering::Relaxed);
+            reclaim_dead();
+            return;
+        }
+        schedule();
+        // After switching away from a finished task, reclaim its address space
+        // from this (idle) context where its CR3 is not active.
+        reclaim_dead();
+    }
+}
+
+fn all_user_tasks_done() -> bool {
+    for i in 1..MAX_TASKS {
+        let s = task(i).state;
+        if s == ST_RUNNABLE || s == ST_BLOCKED {
+            return false;
+        }
+    }
+    true
+}
+
+/// True once no task is left in the transient DEAD state (all reclaimed).
+pub fn all_tasks_reclaimed() -> bool {
+    for i in 1..MAX_TASKS {
+        if task(i).state == ST_DEAD {
+            return false;
+        }
+    }
+    true
+}

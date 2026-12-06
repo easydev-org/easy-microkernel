@@ -1,0 +1,172 @@
+//! Per-process page tables (M3).
+//!
+//! We build a fresh PML4 whose first entry identity-maps the low 1 GiB (so the
+//! kernel keeps running after `mov cr3`), and whose user program is mapped at
+//! its own high virtual address range with U/S=1. When we enter ring 3 we also
+//! set CR3 to this table, giving the user task a view that contains only the
+//! kernel (supervisor) + its own image (user).
+
+use crate::pmm;
+
+pub const PAGE: u64 = 4096;
+pub const PTE_PRESENT: u64 = 1 << 0;
+pub const PTE_WRITE: u64 = 1 << 1;
+pub const PTE_USER: u64 = 1 << 2;
+pub const PTE_PWT: u64 = 1 << 3;
+pub const PTE_PCD: u64 = 1 << 4;
+pub const PTE_HUGE: u64 = 1 << 7;
+pub const PTE_NX: u64 = 1 << 63;
+
+const ENTRIES: usize = 512;
+
+#[repr(C, align(4096))]
+pub struct PageTable {
+    pub entries: [u64; ENTRIES],
+}
+
+impl PageTable {
+    pub const fn zeroed() -> Self {
+        PageTable { entries: [0; ENTRIES] }
+    }
+    #[inline]
+    fn idx(vaddr: u64, level: u32) -> usize {
+        ((vaddr >> (12 + level * 9)) & 0x1ff) as usize
+    }
+    #[inline]
+    fn addr(&self) -> u64 {
+        self as *const _ as u64
+    }
+}
+
+fn alloc_table() -> u64 {
+    pmm::alloc_frame().expect("out of frames for page table")
+}
+
+/// A new address space: identity-map low 1 GiB with 2 MiB huge pages (kernel
+/// region, supervisor only), which is enough for the kernel + heap + PMM.
+pub fn new_kernel_space() -> u64 {
+    let pml4 = alloc_table();
+    let pdpt = alloc_table();
+    let pd = alloc_table();
+
+    unsafe {
+        let pml4p = pml4 as *mut u64;
+        let pdptp = pdpt as *mut u64;
+        let pdp = pd as *mut u64;
+
+        *pml4p.add(0) = pdpt | PTE_PRESENT | PTE_WRITE;
+        *pdptp.add(0) = pd | PTE_PRESENT | PTE_WRITE;
+
+        // 1 GiB identity map: 512 x 2 MiB huge pages.
+        for i in 0..512u64 {
+            *pdp.add(i as usize) = (i * 0x20_0000) | PTE_PRESENT | PTE_WRITE | PTE_HUGE;
+        }
+    }
+    pml4
+}
+
+/// Map `[vaddr, vaddr+len)` to physical `paddr` with 4 KiB pages and `flags`
+/// (caller supplies PRESENT|WRITE|USER as needed). Allocates intermediate tables
+/// under the given `pml4`.
+pub fn map_range(pml4: u64, vaddr: u64, paddr: u64, len: u64, flags: u64) {
+    let pages = (len + PAGE - 1) / PAGE;
+    for i in 0..pages {
+        let va = vaddr + i * PAGE;
+        let pa = paddr + i * PAGE;
+        map_page(pml4, va, pa, flags);
+    }
+}
+
+fn get_or_alloc(table: u64, index: usize, flags: u64) -> u64 {
+    unsafe {
+        let e = &mut *(table as *mut u64).add(index);
+        if *e & PTE_PRESENT == 0 {
+            let next = alloc_table();
+            *e = next | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER);
+        }
+        *e & !0xfff
+    }
+}
+
+pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
+    let i4 = PageTable::idx(vaddr, 3);
+    let i3 = PageTable::idx(vaddr, 2);
+    let i2 = PageTable::idx(vaddr, 1);
+    let i1 = PageTable::idx(vaddr, 0);
+    let pdpt = get_or_alloc(pml4, i4, flags);
+    let pd = get_or_alloc(pdpt, i3, flags);
+    let pt = get_or_alloc(pd, i2, flags);
+    unsafe {
+        let e = (pt as *mut u64).add(i1);
+        *e = (paddr & !0xfff) | flags | PTE_PRESENT;
+        // If this overlaps a 2 MiB huge page, split is not handled; callers must
+        // keep user mappings above the 1 GiB identity region (they do).
+    }
+}
+
+#[inline]
+pub unsafe fn load_cr3(pml4: u64) {
+    core::arch::asm!("mov cr3, {}", in(reg) pml4, options(nostack, preserves_flags));
+}
+
+#[inline]
+pub fn read_cr3() -> u64 {
+    let v: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack, preserves_flags)) };
+    v
+}
+
+/// Free an entire user address space: walk non-zero PML4 entries, free the
+/// page-table frames and any 4 KiB leaf frames they map. Skips PML4[0]'s
+/// identity huge pages (not PMM-owned frames) and the shared clock page.
+pub fn free_user_space(pml4: u64) {
+    let skip_frame = crate::clock::phys();
+    unsafe {
+        let pml4p = pml4 as *mut u64;
+        for i4 in 0..512usize {
+            let e4 = *pml4p.add(i4);
+            if e4 & PTE_PRESENT == 0 {
+                continue;
+            }
+            if i4 == 0 {
+                // Kernel identity map lives here; never free it.
+                continue;
+            }
+            let pdpt = (e4 & !0xfff) as *mut u64;
+            for i3 in 0..512usize {
+                let e3 = *pdpt.add(i3);
+                if e3 & PTE_PRESENT == 0 {
+                    continue;
+                }
+                if e3 & PTE_HUGE != 0 {
+                    continue; // huge page: not a table frame, leave alone
+                }
+                let pd = (e3 & !0xfff) as *mut u64;
+                for i2 in 0..512usize {
+                    let e2 = *pd.add(i2);
+                    if e2 & PTE_PRESENT == 0 {
+                        continue;
+                    }
+                    if e2 & PTE_HUGE != 0 {
+                        continue;
+                    }
+                    let pt = (e2 & !0xfff) as *mut u64;
+                    for i1 in 0..512usize {
+                        let e1 = *pt.add(i1);
+                        if e1 & PTE_PRESENT == 0 {
+                            continue;
+                        }
+                        let frame = e1 & !0xfff;
+                        if frame != skip_frame {
+                            pmm::free_frame(frame);
+                        }
+                    }
+                    pmm::free_frame(pt as u64);
+                }
+                pmm::free_frame(pd as u64);
+            }
+            pmm::free_frame(pdpt as u64);
+        }
+        pmm::free_frame(pml4);
+    }
+}
