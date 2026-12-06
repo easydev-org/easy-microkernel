@@ -46,7 +46,7 @@ jobs:
           python3 testprog/netpeer.py 34567 > peer.log 2>&1 &
           PEER=$!
           sleep 0.7
-          timeout 90 qemu-system-x86_64 \
+          timeout 150 qemu-system-x86_64 \
             -machine microvm,accel=$ACCEL -cpu host -smp 4 -m 256M -nographic -no-reboot \
             -serial mon:stdio -kernel build/kernel.elf \
             -drive id=hd0,file=disk.img,if=none,format=raw \

@@ -233,9 +233,7 @@ pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
             delay();
             send_ipi(id, 0x000C_0500); // INIT deassert
             delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 1
-            delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 2
+            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // single SIPI
         }
         // Wait (bounded) for this AP to check in before reusing the trampoline.
         let mut spins = 0u64;
