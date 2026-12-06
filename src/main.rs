@@ -422,6 +422,38 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // spaces before freeing it (no dangling / use-after-free mapping).
     run_unmap_demo();
 
+    // M15: a POSIX-shaped, capability-native shell. It runs a scripted session
+    // (`ls`, `cat`) talking to an fs server over capped endpoints + a shared
+    // data page -- no POSIX, no libc, no paths underneath.
+    serial::write_str("[mk] M15: capability-native shell (ls / cat over caps)\n");
+    {
+        let srv_img = unsafe {
+            let s = &_binary_build_fsserver_elf_start as *const u8;
+            let e = &_binary_build_fsserver_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let sh_img = unsafe {
+            let s = &_binary_build_shell_elf_start as *const u8;
+            let e = &_binary_build_shell_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv_tid = sched::spawn(srv_img).expect("spawn shell fs backend");
+        let sh_tid = sched::spawn(sh_img).expect("spawn shell");
+        let page = object::create(object::ObjType::SharedPage).expect("shell data page");
+        sched::give_cap(srv_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(sh_tid, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(srv_tid, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(srv_tid, ObjKind::Endpoint(51), Rights::SEND, 0);
+        sched::give_cap(sh_tid, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(sh_tid, ObjKind::Endpoint(51), Rights::RECV, 0);
+        serial::write_str("[mk]   shell session:\n");
+        sched::run();
+    }
+    pass(
+        sched::SHELL_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "capability-native shell ran ls+cat over caps (POSIX shape, no POSIX)",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -541,6 +573,8 @@ extern "C" {
     static _binary_build_fsserver_elf_end: u8;
     static _binary_build_fsclient_elf_start: u8;
     static _binary_build_fsclient_elf_end: u8;
+    static _binary_build_shell_elf_start: u8;
+    static _binary_build_shell_elf_end: u8;
 }
 
 fn run_unmap_demo() {

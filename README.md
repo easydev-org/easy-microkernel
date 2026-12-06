@@ -27,6 +27,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M12** | Shared-page objects bound to physical frames; zero-copy mapping into multiple tasks (`SYS_SHARED_MAP`) | ✅ |
 | **M13** | `fs` resource server (ring-3 ramdisk) serving files through the shared-page data plane; IPC carries only request/length | ✅ |
 | **M14** | Destroy unmaps a shared page's frame from all address spaces before freeing (no dangling mapping); task exit no longer frees foreign frames | ✅ |
+| **M15** | POSIX-shaped, capability-native shell: `ls`/`cat` over capped fs endpoints + shared data page (no POSIX/libc/paths underneath) | ✅ |
 
 ## Layout
 
@@ -208,6 +209,11 @@ RUST-MK-M1-OK
   from every task's page tables (and invalidates the TLB), then revokes caps, then
   frees the frame — so no task keeps a dangling mapping to freed memory. Task exit
   likewise only frees frames it owns, never a live object's frame or the clock page.
+- **Capability-native shell (M15):** `testprog/shell.c` gives a POSIX-shaped UX
+  (`easyos>` prompt, `ls`, `cat <n>`) while doing everything through capabilities:
+  it talks to an fs server over IPC endpoints it holds caps for and reads file
+  bytes from a shared-page object. No POSIX, no libc, no path resolution — the
+  familiar shape sits on top of the capability model, not the other way around.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -251,5 +257,7 @@ RUST-MK-M1-OK
   shared-page data plane; IPC carries only the request id and length.
 - ~~**M14**~~: ✅ destroy unmaps a shared page's frame from all address spaces
   before freeing it; task exit no longer frees frames it doesn't own.
-- **Next**: `net` server on the same data plane; a POSIX-shaped cap-native shell;
-  topology generations + rollback.
+- ~~**M15**~~: ✅ POSIX-shaped, capability-native shell (`ls`/`cat`) over capped fs
+  endpoints + a shared data page — no POSIX, no libc, no paths underneath.
+- **Next**: `net` server on the same data plane; topology generations + rollback;
+  a real hardware driver (virtio) behind a capability server.

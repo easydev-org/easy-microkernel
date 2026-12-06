@@ -20,7 +20,6 @@
 #define REP_EP 51
 #define SHM_SLOT 1
 #define N_REQ 3
-
 static inline long sc1(long n, long a) {
     long r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a) : "memory", "rcx", "r11");

@@ -25,6 +25,7 @@ cp testprog/build/shmwriter_elf.o "$OUT/shmwriter_elf.o"
 cp testprog/build/shmreader_elf.o "$OUT/shmreader_elf.o"
 cp testprog/build/fsserver_elf.o "$OUT/fsserver_elf.o"
 cp testprog/build/fsclient_elf.o "$OUT/fsclient_elf.o"
+cp testprog/build/shell_elf.o "$OUT/shell_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -56,6 +57,7 @@ rustc \
   -C link-arg="$OUT/shmreader_elf.o" \
   -C link-arg="$OUT/fsserver_elf.o" \
   -C link-arg="$OUT/fsclient_elf.o" \
+  -C link-arg="$OUT/shell_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 

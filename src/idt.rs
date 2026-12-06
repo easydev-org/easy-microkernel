@@ -86,7 +86,7 @@ pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to i
 pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
 pub const SYS_TOPO_APPLY: u64 = 23; // declaratively reconcile capability topology
 pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` into self
-
+pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the console (shell)
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -168,6 +168,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xD103 {
                 sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xE002 {
+                sched::SHELL_OK.store(true, Ordering::SeqCst);
             }
             0
         }
@@ -251,8 +254,7 @@ fn syscall(f: &mut TrapFrame) {
         SYS_SHARED_MAP => {
             // rdi = cap slot. If that cap references a shared-page object, map its
             // physical frame into the caller's address space; return the user VA.
-            let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            let slot = f.rdi as usize;            match unsafe { sched::TASKS[tid].caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedPage(id) => {
                         match sched::map_shared_into(tid, id) {
@@ -264,6 +266,20 @@ fn syscall(f: &mut TrapFrame) {
                 },
                 None => u64::MAX,
             }
+        }
+        SYS_PUTS => {
+            // rdi = user pointer to a NUL-terminated string. Writes it to console.
+            let p = f.rdi as *const u8;
+            let mut i = 0usize;
+            loop {
+                let c = unsafe { *p.add(i) };
+                if c == 0 || i > 4096 {
+                    break;
+                }
+                crate::serial::write_byte(c);
+                i += 1;
+            }
+            0
         }
         SYS_TOPO_APPLY => {
             // rdi = user pointer to an array of grants, rsi = grant count.

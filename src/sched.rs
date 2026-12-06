@@ -83,6 +83,7 @@ pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic:
 pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static FS_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static SHELL_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -484,9 +485,12 @@ pub fn find_clock_cap(tid: usize) -> Option<usize> {
 }
 
 // ---- Scheduler entry: boot context acts as the idle task (task 0). ----
+static mut BOOT_CR3: u64 = 0;
+
 pub fn run() {
     // Capture the boot context as idle task 0.
     let boot_cr3 = paging::read_cr3();
+    unsafe { BOOT_CR3 = boot_cr3 };
     let boot_rsp: u64;
     unsafe { asm!("mov {}, rsp", out(reg) boot_rsp, options(nostack, preserves_flags)) };
     unsafe {
@@ -501,6 +505,13 @@ pub fn run() {
         if all_user_tasks_done() {
             SCHED_ACTIVE.store(false, Ordering::Relaxed);
             reclaim_dead();
+            // Restore the boot address space: while running user tasks the CPU's
+            // CR3 was one of theirs; put the kernel back on its own tables.
+            unsafe {
+                if BOOT_CR3 != 0 {
+                    paging::load_cr3(BOOT_CR3);
+                }
+            }
             return;
         }
         schedule();
