@@ -364,7 +364,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 
     // 5. Revoke the sender's cap: the slot becomes empty, authority is gone.
     let revoked = caps.revoke(ep_full);
-    pass(revoked && caps.get(ep_full).is_none(), "revoke invalidates capability");
+    pass(revoked >= 1 && caps.get(ep_full).is_none(), "revoke invalidates capability");
 
     // 6. After revoke, no SEND-right cap exists, so a send must be refused.
     let after = caps
@@ -372,6 +372,40 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         .filter(|c| c.rights.contains(Rights::SEND))
         .is_some();
     pass(!after, "revoked cap can no longer send");
+
+    // 7. Recursive revoke over a derivation tree: mint a root (with GRANT),
+    //    derive children and grandchildren, then revoke the root and confirm the
+    //    whole subtree disappears (seL4 cteRevoke semantics).
+    let mut t = CapTable::new();
+    let root = t.mint(ObjKind::Endpoint(7), Rights::ALL, 1).unwrap();
+    let c1 = t.derive(root, Rights::SEND | Rights::GRANT).unwrap(); // child
+    let c2 = t.derive(root, Rights::SEND | Rights::GRANT).unwrap(); // child
+    let g1 = t.derive(c1, Rights::SEND).unwrap();                   // grandchild
+    let g2 = t.derive(c2, Rights::SEND).unwrap();                   // grandchild
+    pass(
+        t.get(root).is_some() && t.get(g1).is_some() && t.get(g2).is_some(),
+        "derivation tree built (root + children + grandchildren)",
+    );
+    let total = t.revoke(root); // should remove root, c1, c2, g1, g2 = 5
+    pass(total == 5, "recursive revoke removed the whole subtree (5 caps)");
+    pass(
+        t.get(root).is_none() && t.get(c1).is_none() && t.get(c2).is_none()
+            && t.get(g1).is_none() && t.get(g2).is_none(),
+        "no cap in the derivation subtree survives revoke",
+    );
+
+    // 8. Revoking a mid-subtree cap removes only its subtree, leaving siblings.
+    let mut u = CapTable::new();
+    let r = u.mint(ObjKind::Endpoint(8), Rights::ALL, 1).unwrap();
+    let a = u.derive(r, Rights::SEND | Rights::GRANT).unwrap();
+    let b = u.derive(r, Rights::SEND | Rights::GRANT).unwrap();
+    let a1 = u.derive(a, Rights::SEND).unwrap();
+    let n2 = u.revoke(a); // removes a and a1 only
+    pass(
+        n2 == 2 && u.get(a).is_none() && u.get(a1).is_none()
+            && u.get(b).is_some() && u.get(r).is_some(),
+        "mid-subtree revoke leaves siblings and root intact",
+    );
 
     serial::write_str("\nRUST-MK-M1-OK\n");
 

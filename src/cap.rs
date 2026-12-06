@@ -52,10 +52,11 @@ pub enum ObjKind {
 pub struct Cap {
     pub kind: ObjKind,
     pub rights: Rights,
-    pub badge: u64, // provenance: whom this cap was minted from
+    pub badge: u64,     // provenance: whom this cap was minted from
+    pub parent: i16,    // slot of the cap this was derived from; -1 = rooted cap
 }
 
-pub const EMPTY_CAP: Cap = Cap { kind: ObjKind::Empty, rights: Rights::NONE, badge: 0 };
+pub const EMPTY_CAP: Cap = Cap { kind: ObjKind::Empty, rights: Rights::NONE, badge: 0, parent: -1 };
 
 impl ObjKind {
     /// Does this object reference the given object id?
@@ -79,9 +80,14 @@ impl CapTable {
 
     /// Insert a freshly minted capability; returns its slot index or None if full.
     pub fn mint(&mut self, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
+        self.mint_child(kind, rights, badge, -1)
+    }
+
+    /// Mint a capability that records `parent` as the slot it was derived from.
+    pub fn mint_child(&mut self, kind: ObjKind, rights: Rights, badge: u64, parent: i16) -> Option<usize> {
         for i in 0..MAX_SLOTS {
             if let ObjKind::Empty = self.slots[i].kind {
-                self.slots[i] = Cap { kind, rights, badge };
+                self.slots[i] = Cap { kind, rights, badge, parent };
                 return Some(i);
             }
         }
@@ -89,26 +95,62 @@ impl CapTable {
     }
 
     /// Derive a weaker capability from `src`. Fails if `src` lacks GRANT or
-    /// the requested rights exceed the source rights (no amplification).
+    /// the requested rights exceed the source rights (no amplification). The new
+    /// cap records `src` as its parent so it can be revoked recursively.
     pub fn derive(&mut self, src: usize, rights: Rights) -> Option<usize> {
         let c = self.slots.get(src).copied()?;
-        if c.rights.contains(Rights::GRANT) && c.rights.contains(rights) {
-            self.mint(c.kind, rights, c.badge)
+        if c.kind != ObjKind::Empty && c.rights.contains(Rights::GRANT) && c.rights.contains(rights) {
+            self.mint_child(c.kind, rights, c.badge, src as i16)
         } else {
             None
         }
     }
 
-    /// Revoke: invalidate the cap in `slot`. Later a real implementation walks the
-    /// mint/derive tree (seL4 cteRevoke) and recursively deletes descendants.
-    pub fn revoke(&mut self, slot: usize) -> bool {
-        match self.slots.get_mut(slot) {
-            Some(c) if c.kind != ObjKind::Empty => {
-                *c = EMPTY_CAP;
-                true
-            }
-            _ => false,
+    /// Revoke a capability and, recursively, every capability derived from it
+    /// (seL4 `cteRevoke` semantics). Returns the total number revoked.
+    pub fn revoke(&mut self, slot: usize) -> usize {
+        if slot >= MAX_SLOTS || self.slots[slot].kind == ObjKind::Empty {
+            return 0;
         }
+        self.revoke_subtree(slot as i16)
+    }
+
+    fn revoke_subtree(&mut self, root: i16) -> usize {
+        // First, collect every slot in the derivation subtree of `root` (root
+        // itself plus all transitive descendants), reading parent links while
+        // everything is still live. This avoids clearing a mid-node and losing
+        // the parent links needed to reach deeper descendants.
+        let mut in_tree = [false; MAX_SLOTS];
+        in_tree[root as usize] = true;
+        // Fixed-point expansion: mark any live cap whose parent is in the tree.
+        loop {
+            let mut changed = false;
+            for i in 0..MAX_SLOTS {
+                if in_tree[i] {
+                    continue;
+                }
+                if self.slots[i].kind == ObjKind::Empty {
+                    continue;
+                }
+                let p = self.slots[i].parent;
+                if p >= 0 && in_tree[p as usize] {
+                    in_tree[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Now clear all members.
+        let mut n = 0;
+        for i in 0..MAX_SLOTS {
+            if in_tree[i] {
+                self.slots[i] = EMPTY_CAP;
+                n += 1;
+            }
+        }
+        n
     }
 
     #[inline]

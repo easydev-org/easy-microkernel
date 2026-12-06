@@ -21,6 +21,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M6** | Shared read-only clock page (vDSO-style, no syscall), clock-page capability, task address-space + cap reclamation | ✅ |
 | **M7** | User-mode random resource server: client reaches it only via endpoint capabilities, over blocking IPC | ✅ |
 | **M8** | First-class kernel objects (endpoint/shared page): create/destroy, object-triggered revocation across all task tables | ✅ |
+| **M9** | Capability derivation tree + recursive revoke (seL4 `cteRevoke` semantics) | ✅ |
 
 ## Layout
 
@@ -118,6 +119,10 @@ RUST-MK-OK
 [mk]   PASS endpoint delivers message intact
 [mk]   PASS revoke invalidates capability
 [mk]   PASS revoked cap can no longer send
+[mk]   PASS derivation tree built (root + children + grandchildren)
+[mk]   PASS recursive revoke removed the whole subtree (5 caps)
+[mk]   PASS no cap in the derivation subtree survives revoke
+[mk]   PASS mid-subtree revoke leaves siblings and root intact
 
 RUST-MK-M1-OK
 ```
@@ -161,6 +166,11 @@ RUST-MK-M1-OK
   object revokes every capability that references it across *all* task tables —
   the "object lifetime + revoke" half of the capability design, exercised from
   user space via `SYS_OBJ_CREATE` / `SYS_OBJ_DESTROY`.
+- **Derivation tree + recursive revoke (M9):** every capability records the slot
+  it was derived from (`parent`). `CapTable::revoke` collects the whole derivation
+  subtree (root + descendants, via fixed-point parent-link expansion) and clears
+  it, matching seL4 `cteRevoke`. Revoking a mid-tree cap removes only its own
+  subtree, leaving siblings and the root intact.
 - **Capability = authority.** Slots are per-object handles; `derive` only weakens
   rights (`GRANT` required, no amplification). `revoke` empties the slot.
 - **IPC is capability-gated.** Sending requires `SEND`; a read-only derived cap
@@ -181,6 +191,8 @@ RUST-MK-M1-OK
 - ~~**M7**~~: ✅ user-mode random resource server over capability IPC.
 - ~~**M8**~~: ✅ first-class kernel objects with create/destroy + object-triggered
   revocation across task tables.
-- **M9**: declarative capability topology config → atomic switch
+- ~~**M9**~~: ✅ capability derivation tree + recursive revoke (seL4 `cteRevoke`).
+- **M10**: declarative capability topology config → atomic switch
   (diff → mint/revoke, handoff for L1/L2 servers).
-- **Next**: `fs`/`net` resource servers; a POSIX-shaped cap-native shell.
+- **Next**: `fs`/`net` resource servers; general shared-page objects bound to
+  physical frames (zero-copy data plane); a POSIX-shaped cap-native shell.
