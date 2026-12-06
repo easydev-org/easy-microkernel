@@ -8,8 +8,14 @@ OUT=build
 DISK="$OUT/disk.img"
 PORT="${EASYOS_NET_PORT:-34567}"
 
-if [[ ! -r /dev/kvm ]]; then
-  echo "ERROR: /dev/kvm not available; easyos requires KVM (no TCG)." >&2
+if [[ ! -r /dev/kvm ]] || [[ ! -w /dev/kvm ]]; then
+  # Try to fix permissions (GitHub runners expose /dev/kvm as root:kvm 0660).
+  sudo chmod 666 /dev/kvm 2>/dev/null || true
+fi
+if [[ ! -r /dev/kvm ]] || [[ ! -w /dev/kvm ]]; then
+  echo "ERROR: /dev/kvm not accessible; easyos requires KVM (no TCG)." >&2
+  echo "  On GitHub runners: add the kvm4all udev rule, or run 'sudo chmod 666 /dev/kvm'." >&2
+  echo "  In this sandbox: run inside the privileged 'kvmdev' pod (hostPath /dev/kvm)." >&2
   exit 1
 fi
 
