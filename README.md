@@ -23,6 +23,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M8** | First-class kernel objects (endpoint/shared page): create/destroy, object-triggered revocation across all task tables | ✅ |
 | **M9** | Capability derivation tree + recursive revoke (seL4 `cteRevoke` semantics) | ✅ |
 | **M10** | Declarative capability topology + atomic switch: plan reconcile (mint/revoke/unchanged), idempotent re-apply | ✅ |
+| **M11** | Two-phase atomic apply (plan-first, reject-on-infeasible, no partial effects) + `SYS_TOPO_APPLY` user-space interface | ✅ |
 
 ## Layout
 
@@ -140,6 +141,8 @@ RUST-MK-OK
 [mk]   PASS v2 left A's unchanged ep20 grant untouched (no restart)
 [mk]   PASS after v2: A holds ep20 SEND + ep21 SEND
 [mk]   PASS after v2: B no longer holds ep20 RECV (revoked)
+[mk]   PASS infeasible plan rejected (BadTask)
+[mk]   PASS rejected plan applied nothing (atomic: no partial effects)
 
 RUST-MK-M1-OK
 ```
@@ -195,6 +198,11 @@ RUST-MK-M1-OK
   missing ones are minted, stale ones revoked. Re-applying the same plan is a
   no-op (idempotent). Only the deltas move. This is "declarative config →
   capability diff → atomic switch" made executable.
+- **Two-phase atomic apply + user interface (M11):** `apply_atomic()` plans the
+  whole action set read-only first (validating task ids and mint capacity) and
+  only then commits; if the plan is infeasible it is rejected with **zero partial
+  effects**. User space drives it via `SYS_TOPO_APPLY` (a pointer to an array of
+  `[tid, kind, id, rights]` grants), so a config service can own the switch.
 - **Capability = authority.** Slots are per-object handles; `derive` only weakens
   rights (`GRANT` required, no amplification). `revoke` empties the slot.
 - **IPC is capability-gated.** Sending requires `SEND`; a read-only derived cap
@@ -218,6 +226,7 @@ RUST-MK-M1-OK
 - ~~**M9**~~: ✅ capability derivation tree + recursive revoke (seL4 `cteRevoke`).
 - ~~**M10**~~: ✅ declarative capability topology + atomic switch (plan reconcile:
   mint/revoke/unchanged, idempotent re-apply, only deltas move).
-- **Next**: expose topology apply as a syscall/services-driven config; `fs`/`net`
-  resource servers; general shared-page objects bound to physical frames
-  (zero-copy data plane); a POSIX-shaped cap-native shell.
+- ~~**M11**~~: ✅ two-phase atomic apply (plan all actions first, reject on
+  infeasible with zero partial effects) + `SYS_TOPO_APPLY` user-space interface.
+- **Next**: `fs`/`net` resource servers; general shared-page objects bound to
+  physical frames (zero-copy data plane); a POSIX-shaped cap-native shell.

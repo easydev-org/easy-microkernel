@@ -254,6 +254,15 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     };
     let od_tid = sched::spawn(odimg).expect("spawn objectdemo task");
 
+    // M11: declarative topology apply driven from user space (SYS_TOPO_APPLY),
+    // two-phase atomic.
+    let tcimg = unsafe {
+        let s = &_binary_build_topoclient_elf_start as *const u8;
+        let e = &_binary_build_topoclient_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let _tc_tid = sched::spawn(tcimg).expect("spawn topoclient task");
+
     // Kernel-side cross-task revoke: create an object, hand its cap to two tasks,
     // destroy it, and confirm both task tables lost the cap.
     let obj = object::create(object::ObjType::SharedPage).expect("create shared-page object");
@@ -330,6 +339,14 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         sched::USER_OBJ_OK.load(core::sync::atomic::Ordering::SeqCst),
         "user task created+destroyed an object and observed revocation",
     );
+
+    // M11: user space drove declarative topology apply (SYS_TOPO_APPLY) and the
+    // kernel recorded successful atomic reconciliations.
+    let tapplies = sched::TOPO_APPLIES.load(core::sync::atomic::Ordering::SeqCst);
+    serial::write_str("[mk]   topo applies from user space=");
+    serial::write_u32(tapplies as u32);
+    serial::write_str("\n");
+    pass(tapplies >= 3, "user space drove SYS_TOPO_APPLY (declarative switch)");
 
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
@@ -440,6 +457,8 @@ extern "C" {
     static _binary_build_randomcli_elf_end: u8;
     static _binary_build_objectdemo_elf_start: u8;
     static _binary_build_objectdemo_elf_end: u8;
+    static _binary_build_topoclient_elf_start: u8;
+    static _binary_build_topoclient_elf_end: u8;
 }
 
 fn run_topology_demo() {
@@ -454,13 +473,13 @@ fn run_topology_demo() {
     let mut v1 = Plan::empty();
     v1.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
     v1.push(Grant::new(b, ObjKind::Endpoint(20), Rights::RECV));
-    let d1 = topology::apply(&v1);
+    let d1 = topology::apply_atomic(&v1).expect("v1 feasible");
     serial::write_str("[mk]   apply v1 (initial topology):\n");
     d1.describe();
     pass(d1.minted == 2 && d1.revoked == 0, "v1: both grants minted from scratch");
 
     // Re-apply the SAME plan: nothing changes (idempotent, no restart).
-    let d_same = topology::apply(&v1);
+    let d_same = topology::apply_atomic(&v1).expect("v1 feasible (re-apply)");
     serial::write_str("[mk]   re-apply identical v1:\n");
     d_same.describe();
     pass(
@@ -472,7 +491,7 @@ fn run_topology_demo() {
     let mut v2 = Plan::empty();
     v2.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
     v2.push(Grant::new(a, ObjKind::Endpoint(21), Rights::SEND));
-    let d2 = topology::apply(&v2);
+    let d2 = topology::apply_atomic(&v2).expect("v2 feasible");
     serial::write_str("[mk]   apply v2 (drop B's RECV, add A ep21):\n");
     d2.describe();
     pass(d2.minted == 1, "v2 minted exactly the one new grant (A->ep21)");
@@ -485,6 +504,15 @@ fn run_topology_demo() {
     let b_recv20 = sched::find_endpoint_cap(b, 20, Rights::RECV).is_some();
     pass(a_send20 && a_send21, "after v2: A holds ep20 SEND + ep21 SEND");
     pass(!b_recv20, "after v2: B no longer holds ep20 RECV (revoked)");
+
+    // Two-phase atomicity: an infeasible plan is rejected and changes nothing.
+    let mut bad = Plan::empty();
+    bad.push(Grant::new(999, ObjKind::Endpoint(22), Rights::SEND)); // bogus tid
+    let before_a = sched::cap_count(a);
+    let res = topology::apply_atomic(&bad);
+    let after_a = sched::cap_count(a);
+    pass(matches!(res, Err(topology::TopoError::BadTask)), "infeasible plan rejected (BadTask)");
+    pass(before_a == after_a, "rejected plan applied nothing (atomic: no partial effects)");
 }
 
 fn elf_err(e: elf::ElfError) -> &'static str {

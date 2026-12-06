@@ -18,8 +18,8 @@ use crate::paging;
 use crate::serial;
 use crate::user;
 
-pub const MAX_TASKS: usize = 8;
-const KSTACK: usize = 16384;
+pub const MAX_TASKS: usize = 16;
+const KSTACK: usize = 32768;
 
 pub const ST_UNUSED: u8 = 0;
 pub const ST_RUNNABLE: u8 = 1;
@@ -78,6 +78,9 @@ pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::Atom
 pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);

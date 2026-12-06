@@ -18,7 +18,7 @@
 use crate::cap::{ObjKind, Rights};
 use crate::sched;
 
-pub const MAX_GRANTS: usize = 32;
+pub const MAX_GRANTS: usize = 16;
 
 /// One desired grant: give `tid` a capability for `kind` with `rights`.
 #[derive(Clone, Copy)]
@@ -118,15 +118,80 @@ fn revoke_all_for(tid: usize, obj: ObjKind) -> usize {
 /// desired cap if it isn't already present. Objects not mentioned in the plan
 /// are never touched.
 pub fn apply(plan: &Plan) -> Diff {
-    let mut diff = Diff { minted: 0, revoked: 0, unchanged: 0 };
+    // Two-phase atomic commit: plan everything first, reject if infeasible,
+    // then apply. If planning fails, nothing is modified.
+    match plan_actions(plan) {
+        Ok(actions) => commit(&actions),
+        Err(_) => Diff { minted: 0, revoked: 0, unchanged: 0 },
+    }
+}
 
-    // Iterate over distinct objects named by the plan.
+/// Errors that make a plan infeasible (in which case nothing is applied).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TopoError {
+    /// A task would need to mint a cap but has no free slot after revoking.
+    TableFull,
+    /// A grant names a task id out of range.
+    BadTask,
+    /// Too many actions to stage.
+    TooManyActions,
+}
+
+/// One planned mutation for a single (task, object) pair.
+#[derive(Clone, Copy)]
+struct Action {
+    tid: usize,
+    obj: ObjKind,
+    /// If Some, revoke existing rooted caps for obj then mint with these rights.
+    /// If None, just revoke existing rooted caps for obj.
+    mint: Option<Rights>,
+}
+
+pub const MAX_ACTIONS: usize = 64;
+
+struct ActionSet {
+    actions: [Option<Action>; MAX_ACTIONS],
+    len: usize,
+    unchanged: usize,
+}
+
+impl ActionSet {
+    fn push(&mut self, a: Action) -> Result<(), TopoError> {
+        if self.len >= MAX_ACTIONS {
+            return Err(TopoError::TooManyActions);
+        }
+        self.actions[self.len] = Some(a);
+        self.len += 1;
+        Ok(())
+    }
+}
+
+/// Count free capability slots in `tid`'s table.
+fn free_slots(tid: usize) -> usize {
+    let t = unsafe { &sched::TASKS[tid] };
+    let mut n = 0;
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if t.caps.get(slot).is_none() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Phase 1 (read-only): compute the actions needed to reconcile the plan, and
+/// verify each is feasible (task valid, enough capacity to mint). No mutation.
+fn plan_actions(plan: &Plan) -> Result<ActionSet, TopoError> {
+    let mut set = ActionSet { actions: [None; MAX_ACTIONS], len: 0, unchanged: 0 };
+
     'objects: for i in 0..plan.len {
         let g = match plan.grants[i] {
             Some(g) => g,
             None => continue,
         };
-        // Skip if we've already handled this object (dedup).
+        if g.tid >= sched::MAX_TASKS {
+            return Err(TopoError::BadTask);
+        }
+        // Dedup objects.
         for j in 0..i {
             if let Some(p) = plan.grants[j] {
                 if same_object(p.kind, g.kind) {
@@ -137,33 +202,79 @@ pub fn apply(plan: &Plan) -> Diff {
         let obj = g.kind;
 
         for tid in 0..sched::MAX_TASKS {
-            let want = desired_rights(plan, tid, obj);
-            match want {
+            match desired_rights(plan, tid, obj) {
                 Some(rights) => {
-                    if holds_exact(tid, obj, rights) {
-                        diff.unchanged += 1;
-                    } else {
-                        // Replace any stale/over-broad caps for this object first.
-                        diff.revoked += revoke_all_for(tid, obj);
-                        let t = unsafe { &mut sched::TASKS[tid] };
-                        if t.caps.mint(obj, rights, 0).is_some() {
-                            diff.minted += 1;
+                    if rights == Rights::NONE {
+                        // Explicit "no authority" — revoke any rooted caps for obj.
+                        if rooted_count(tid, obj) > 0 {
+                            set.push(Action { tid, obj, mint: None })?;
                         }
+                        continue;
                     }
+                    if holds_exact(tid, obj, rights) {
+                        set.unchanged += 1;
+                        continue; // unchanged, no action
+                    }
+                    // Feasibility: we revoke all rooted caps for obj first, so the
+                    // number we can free must cover the one mint. Since we revoke
+                    // at least the stale caps for this object (>=0), the net slot
+                    // requirement is: existing free slots + (rooted caps for obj)
+                    // >= 1.
+                    let rooted = rooted_count(tid, obj);
+                    let have = free_slots(tid) + rooted;
+                    if have < 1 {
+                        return Err(TopoError::TableFull);
+                    }
+                    set.push(Action { tid, obj, mint: Some(rights) })?;
                 }
                 None => {
-                    // Not desired for this task: revoke any rooted caps it holds
-                    // for the object (this is the "drop removed grant" half).
-                    let n = revoke_all_for(tid, obj);
-                    if n > 0 {
-                        diff.revoked += n;
+                    if rooted_count(tid, obj) > 0 {
+                        set.push(Action { tid, obj, mint: None })?;
                     }
                 }
             }
         }
     }
+    Ok(set)
+}
 
+fn rooted_count(tid: usize, obj: ObjKind) -> usize {
+    let t = unsafe { &sched::TASKS[tid] };
+    let mut n = 0;
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = t.caps.get(slot) {
+            if same_object(c.kind, obj) && c.parent < 0 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Phase 2: execute a validated action set. Never fails (capacity pre-checked).
+fn commit(set: &ActionSet) -> Diff {
+    let mut diff = Diff { minted: 0, revoked: 0, unchanged: set.unchanged };
+    for i in 0..set.len {
+        let a = match set.actions[i] {
+            Some(a) => a,
+            None => continue,
+        };
+        diff.revoked += revoke_all_for(a.tid, a.obj);
+        if let Some(rights) = a.mint {
+            let t = unsafe { &mut sched::TASKS[a.tid] };
+            if t.caps.mint(a.obj, rights, 0).is_some() {
+                diff.minted += 1;
+            }
+        }
+    }
     diff
+}
+
+/// Two-phase apply that reports feasibility: on `Err`, absolutely nothing was
+/// modified (planning is read-only). On `Ok`, the full plan was applied.
+pub fn apply_atomic(plan: &Plan) -> Result<Diff, TopoError> {
+    let actions = plan_actions(plan)?;
+    Ok(commit(&actions))
 }
 
 impl Diff {

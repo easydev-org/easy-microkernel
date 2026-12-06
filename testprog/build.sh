@@ -8,7 +8,7 @@ OUT=build
 mkdir -p "$OUT"
 
 echo "[testprog] compiling hello.c -> static non-PIE ELF @ 0x400000"
-gcc -ffreestanding -nostdlib -static -no-pie -O2 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x400000 \
     -o "$OUT/hello.elf" hello.c
 
@@ -21,26 +21,28 @@ gcc -no-pie -o "$OUT/dynprog.elf" "$OUT/dyn.c" 2>/dev/null || gcc -o "$OUT/dynpr
 ld -r -b binary -o "$OUT/dynprog_elf.o" "$OUT/dynprog.elf"
 
 echo "[testprog] building ring-3 user program @ 0x8000000000 (512 GiB, PML4[1])"
-gcc -ffreestanding -nostdlib -static -no-pie -O2 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/user.elf" user.c
 ld -r -b binary -o "$OUT/user_elf.o" "$OUT/user.elf"
 
 echo "[testprog] building M4 sender + receiver (both @ 0x8000000000)"
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/sender.elf" sender.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/receiver.elf" receiver.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/spinner.elf" spinner.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/clockclient.elf" clockclient.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/randomsrv.elf" randomsrv.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/randomcli.elf" randomcli.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/objectdemo.elf" objectdemo.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/topoclient.elf" topoclient.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
@@ -48,6 +50,7 @@ ld -r -b binary -o "$OUT/clockclient_elf.o" "$OUT/clockclient.elf"
 ld -r -b binary -o "$OUT/randomsrv_elf.o" "$OUT/randomsrv.elf"
 ld -r -b binary -o "$OUT/randomcli_elf.o" "$OUT/randomcli.elf"
 ld -r -b binary -o "$OUT/objectdemo_elf.o" "$OUT/objectdemo.elf"
+ld -r -b binary -o "$OUT/topoclient_elf.o" "$OUT/topoclient.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"
