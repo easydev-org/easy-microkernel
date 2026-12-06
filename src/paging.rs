@@ -112,6 +112,12 @@ pub fn probe_mapping(pml4: u64, vaddr: u64) -> Option<u64> {
     }
 }
 
+/// Identity-map a physical MMIO page into `pml4` at the same address, caching
+/// disabled (PCD) — required for device registers. Uses 4 KiB pages.
+pub fn map_mmio(pml4: u64, paddr: u64) {
+    map_page(pml4, paddr & !0xfff, paddr & !0xfff, PTE_PRESENT | PTE_WRITE | PTE_PCD);
+}
+
 pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
     let i4 = PageTable::idx(vaddr, 3);
     let i3 = PageTable::idx(vaddr, 2);

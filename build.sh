@@ -66,12 +66,18 @@ ls -l "$OUT/kernel.elf"
 file "$OUT/kernel.elf" 2>/dev/null || true
 
 if [[ "${1:-}" == "run" ]]; then
+  echo "[run] preparing disk image with a known sector 0"
+  DISK="$OUT/disk.img"
+  dd if=/dev/zero of="$DISK" bs=1M count=1 2>/dev/null
+  printf 'EASYOS-DISK-SECTOR0' | dd of="$DISK" bs=1 conv=notrunc 2>/dev/null
   echo "[run] qemu -machine microvm"
-  timeout 25 qemu-system-x86_64 \
+  timeout 30 qemu-system-x86_64 \
     -machine microvm,accel=tcg \
     -m 256M \
     -nographic \
     -no-reboot \
     -serial mon:stdio \
-    -kernel "$OUT/kernel.elf" 2>&1 | head -80
+    -drive id=hd0,file="$DISK",if=none,format=raw \
+    -device virtio-blk-device,drive=hd0 \
+    -kernel "$OUT/kernel.elf" 2>&1 | head -120
 fi

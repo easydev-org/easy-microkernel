@@ -29,6 +29,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M14** | Destroy unmaps a shared page's frame from all address spaces before freeing (no dangling mapping); task exit no longer frees foreign frames | ✅ |
 | **M15** | POSIX-shaped, capability-native shell: `ls`/`cat` over capped fs endpoints + shared data page (no POSIX/libc/paths underneath) | ✅ |
 | **M16** | Topology generations + one-step rollback (`switch` records a generation, `rollback` re-applies the previous) | ✅ |
+| **M17** | virtio-mmio block device driver (legacy v1 layout): find device, set up virtqueue, read a real disk sector | ✅ |
 
 ## Layout
 
@@ -53,6 +54,7 @@ src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
 src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
 src/object.rs First-class kernel objects + lifecycle (create/destroy/revoke).
 src/topology.rs Declarative capability topology + atomic switch (plan reconcile).
+src/virtio.rs  virtio-mmio block device driver (legacy v1, polled).
 src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
 src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
 testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
@@ -219,6 +221,11 @@ RUST-MK-M1-OK
   records it as a new generation (a ring of the last `MAX_GENERATIONS` plans).
   `rollback()` re-applies the previous generation's plan — a one-step, atomic undo
   of a topology switch, the NixOS-style "go back a generation" capability.
+- **Real block device (M17):** a polled virtio-mmio block driver finds the device
+  on the MMIO bus, negotiates features, sets up one virtqueue (legacy v1 layout:
+  a single page-aligned desc+avail+used region addressed by `QUEUE_PFN`), issues a
+  read request through the ring, and reads sector 0 of a real disk image. (QEMU's
+  microvm virtio-mmio reports VERSION=1 and uses the legacy register offsets.)
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -266,5 +273,7 @@ RUST-MK-M1-OK
   endpoints + a shared data page — no POSIX, no libc, no paths underneath.
 - ~~**M16**~~: ✅ topology generations + one-step rollback (`switch` records each
   applied plan; `rollback` re-applies the previous generation).
-- **Next**: `net` server on the same data plane; a real virtio block device behind
-  a capability server; a genuine on-disk format in the fs server.
+- ~~**M17**~~: ✅ virtio-mmio block device driver — find the device, set up the
+  virtqueue, and read a real disk sector (verified against a known disk image).
+- **Next**: a block-device server exposing the disk as a capability; a real
+  on-disk format in the fs server on top of it; a `net` (virtio-net) server.

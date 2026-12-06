@@ -21,6 +21,7 @@ mod serial;
 mod timer;
 mod topology;
 mod user;
+mod virtio;
 
 use cap::{CapTable, ObjKind, Rights};
 use ipc::{Endpoint, Message};
@@ -454,6 +455,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "capability-native shell ran ls+cat over caps (POSIX shape, no POSIX)",
     );
 
+    // M17: virtio-blk block device driver (real disk behind the kernel).
+    serial::write_str("[mk] M17: virtio-blk block device\n");
+    // Map the whole virtio-mmio transport window (0xfeb00000 .. 32 slots*0x200)
+    // into the kernel's address space so we can touch device registers.
+    {
+        let cr3 = crate::paging::read_cr3();
+        let mut a = virtio::MMIO_BASE;
+        let end = virtio::MMIO_BASE + virtio::MMIO_SLOTS * virtio::MMIO_STRIDE;
+        while a < end {
+            crate::paging::map_mmio(cr3, a);
+            a += 0x1000;
+        }
+    }
+    run_virtio_demo();
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -575,6 +591,29 @@ extern "C" {
     static _binary_build_fsclient_elf_end: u8;
     static _binary_build_shell_elf_start: u8;
     static _binary_build_shell_elf_end: u8;
+}
+
+fn run_virtio_demo() {
+    virtio::probe_all();
+    match virtio::VirtioBlk::init() {
+        Some(mut blk) => {
+            serial::write_str("[mk]   virtio-blk capacity=");
+            serial::write_u64(blk.capacity_sectors());
+            serial::write_str(" sectors\n");
+            pass(blk.capacity_sectors() > 0, "virtio-blk reports non-zero capacity");
+            let mut buf = [0u8; 512];
+            let ok = blk.read_sector(0, &mut buf);
+            pass(ok, "read sector 0 from the virtio-blk device");
+            if ok {
+                let expect = b"EASYOS-DISK-SECTOR0";
+                pass(
+                    &buf[..expect.len()] == expect,
+                    "sector 0 contents match what we wrote to the disk image",
+                );
+            }
+        }
+        None => pass(false, "virtio-blk device found/initialised"),
+    }
 }
 
 fn run_unmap_demo() {
