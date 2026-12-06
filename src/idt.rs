@@ -95,6 +95,13 @@ pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr,
 pub const SYS_DEVICE_MAP: u64 = 40; // map a Device cap's MMIO window into caller (ring-3 driver)
 pub const SYS_SHARED_PHYS: u64 = 41; // get the physical address of a SharedPage cap (for DMA)
 pub const SYS_PLATFORM_DEVICE: u64 = 42; // mint a Device cap for virtio-mmio slot <rdi> into caller
+pub const SYS_SPAWN: u64 = 50; // spawn a child from an ELF in caller memory: (ptr, len) -> tid
+pub const SYS_WAIT: u64 = 51; // wait for child tid=rdi; returns exit code
+pub const SYS_YIELD: u64 = 52; // yield CPU
+pub const SYS_SLEEP: u64 = 53; // sleep rdi ticks
+pub const SYS_REGION_CREATE: u64 = 60; // create a shared region of rdi pages -> id
+pub const SYS_REGION_MAP: u64 = 61; // map region cap slot rdi into caller -> va
+pub const SYS_REGION_PHYS: u64 = 62; // region cap slot rdi -> physical base
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -112,7 +119,11 @@ pub fn init() {
         IDT.0[14].set(isr_page_fault as u64, crate::gdt::KCODE, 0x8E, 1);
         IDT.0[13].set(isr_gp as u64, crate::gdt::KCODE, 0x8E, 0);
         IDT.0[8].set(isr_df as u64, crate::gdt::KCODE, 0x8E, 1);
-        IDT.0[0x80].set(isr_syscall as u64, crate::gdt::KCODE, 0xEE, 0);
+        // Trap gate (0xEF) so IF stays set on entry: the timer must keep firing
+        // even while a syscall runs (e.g. a task blocks in SYS_SLEEP and the CPU
+        // idles). Preemption only happens on ring3 (checked in the tick handler),
+        // so kernel syscall code is still never preempted.
+        IDT.0[0x80].set(isr_syscall as u64, crate::gdt::KCODE, 0xEF, 0);
         IDT.0[0x20].set(isr_timer as u64, crate::gdt::KCODE, 0x8E, 0);
 
         let ist_top = (&raw const IST1 as u64) + 16384;
@@ -134,6 +145,7 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
         0x80 => syscall(f),
         0x20 => {
             crate::clock::tick();
+            sched::wake_sleepers();
             crate::timer::eoi();
             sched::preempt(f.cs & 3 == 3);
         }
@@ -232,16 +244,72 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xF002 {
                 sched::NETDRV_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x912A {
+                sched::P1_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }
+            0
+        }
+        SYS_REGION_CREATE => {
+            // rdi = pages. Creates a SharedRegion and installs a cap in the caller.
+            match crate::object::create_region(f.rdi as usize) {
+                Some(id) => match unsafe { sched::TASKS[tid].caps.mint(crate::cap::ObjKind::SharedRegion(id), crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
+                    Some(slot) => slot as u64,
+                    None => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_REGION_MAP => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedRegion(id) => sched::map_region_into(tid, id).unwrap_or(u64::MAX),
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_REGION_PHYS => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedRegion(id) => sched::region_phys(id).unwrap_or(u64::MAX),
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_SPAWN => {
+            // rdi = user ptr to an ELF image, rsi = length. Returns child tid or u64::MAX.
+            let ptr = f.rdi as *const u8;
+            let len = f.rsi as usize;
+            if len == 0 || len > 8 * 1024 * 1024 {
+                u64::MAX
+            } else {
+                let img = unsafe { core::slice::from_raw_parts(ptr, len) };
+                match sched::spawn_child(tid, img) {
+                    Some(c) => c as u64,
+                    None => u64::MAX,
+                }
+            }
+        }
+        SYS_WAIT => sched::wait(f.rdi as usize) as u64,
+        SYS_YIELD => {
+            sched::yield_now();
+            0
+        }
+        SYS_SLEEP => {
+            sched::sleep(f.rdi);
             0
         }
         SYS_EXIT => {
             serial::write_str("[mk]   task ");
             serial::write_u32(tid as u32);
             serial::write_str(" exit\n");
-            sched::exit_current();
+            sched::exit_with(f.rdi as i64);
         }
         SYS_SEND => {
             // rdi = ep, rsi = word, rdx = cap slot to transfer (or u64::MAX)
@@ -283,6 +351,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Block => crate::cap::ObjKind::Block(id),
                         crate::object::ObjType::Net => crate::cap::ObjKind::Net(id),
                         crate::object::ObjType::Device => crate::cap::ObjKind::Device(id),
+                        crate::object::ObjType::SharedRegion => crate::cap::ObjKind::SharedRegion(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {

@@ -45,6 +45,9 @@ pub struct Task {
     pub pend_caps: CapXfer,
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub last_recv_slot: i16, // slot of the most recently received transferred cap
+    pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
+    pub exit_code: i64,
+    pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
     pub kstack: [u8; KSTACK],
 }
 
@@ -66,6 +69,9 @@ impl Task {
             pend_caps: EMPTY_XFER,
             last_obj: 0,
             last_recv_slot: -1,
+            parent: -1,
+            exit_code: 0,
+            waking_at: 0,
             kstack: [0; KSTACK],
         }
     }
@@ -99,6 +105,7 @@ pub static FSWRITE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 pub static SHELL2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static NET_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static NETDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static P1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static BLKDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
@@ -391,6 +398,83 @@ pub fn exit_current() -> ! {
     kill_current()
 }
 
+/// Spawn a child of `parent` from an ELF image. Returns the new tid.
+pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
+    let tid = spawn(image)?;
+    task_mut(tid).parent = parent as i16;
+    Some(tid)
+}
+
+/// Exit the current task with `code`, wake a waiting parent, reschedule.
+pub fn exit_with(code: i64) -> ! {
+    let c = cur();
+    if c != 0 {
+        TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+        task_mut(c).exit_code = code;
+        task_mut(c).state = ST_DEAD;
+        // wake the parent if it's waiting on this child
+        let p = task(c).parent;
+        if p >= 0 {
+            let pt = task_mut(p as usize);
+            if pt.state == ST_BLOCKED && pt.blk_kind == BLK_WAIT {
+                pt.result = code as u64;
+                pt.state = ST_RUNNABLE;
+            }
+        }
+    }
+    schedule();
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) }
+    }
+}
+
+pub const BLK_WAIT: u8 = 3;
+pub const BLK_SLEEP: u8 = 4;
+
+/// Block until child `tid` exits; returns its exit code (or 0 if already dead).
+pub fn wait(tid: usize) -> i64 {
+    if tid == 0 || tid >= MAX_TASKS {
+        return -1;
+    }
+    // If child already exited, collect immediately.
+    if task(tid).state == ST_DEAD || task(tid).state == ST_UNUSED {
+        return task(tid).exit_code;
+    }
+    let me = cur();
+    let t = task_mut(me);
+    t.blk_kind = BLK_WAIT;
+    t.state = ST_BLOCKED;
+    schedule();
+    task(me).result as i64
+}
+
+/// Yield the CPU to another runnable task.
+pub fn yield_now() {
+    schedule();
+}
+
+/// Sleep for `ticks` timer ticks.
+pub fn sleep(ticks: u64) {
+    let me = cur();
+    let t = task_mut(me);
+    t.waking_at = crate::clock::now() + ticks;
+    t.blk_kind = BLK_SLEEP;
+    t.state = ST_BLOCKED;
+    schedule();
+}
+
+/// Called from the timer tick: wake any sleeping tasks whose deadline passed.
+pub fn wake_sleepers() {
+    let now = crate::clock::now();
+    for i in 1..MAX_TASKS {
+        let t = task_mut(i);
+        if t.state == ST_BLOCKED && t.blk_kind == BLK_SLEEP && t.waking_at != 0 && now >= t.waking_at {
+            t.waking_at = 0;
+            t.state = ST_RUNNABLE;
+        }
+    }
+}
+
 /// Spawn a ring-3 task from a static ELF image. Returns its tid.
 pub fn spawn(image: &[u8]) -> Option<usize> {
     let (pml4, entry) = user::build(image)?;
@@ -439,6 +523,31 @@ pub fn give_device_cap(tid: usize, slot: u64) -> Option<usize> {
     task_mut(tid)
         .caps
         .mint(ObjKind::Device(id), Rights::READ | Rights::WRITE, 0)
+}
+
+/// Map a SharedRegion into `tid`'s space at a deterministic high VA; returns VA.
+pub fn map_region_into(tid: usize, id: u64) -> Option<u64> {
+    let (base, len) = crate::object::region_info(id)?;
+    let cr3 = task(tid).cr3;
+    if cr3 == 0 {
+        return None;
+    }
+    let va = crate::user::REGION_VA_BASE + (id & 0xffff) * 0x1_0000;
+    let pages = (len as usize + crate::paging::PAGE as usize - 1) / crate::paging::PAGE as usize;
+    for p in 0..pages {
+        crate::paging::map_page(
+            cr3,
+            va + (p as u64) * crate::paging::PAGE,
+            base + (p as u64) * crate::paging::PAGE,
+            crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
+        );
+    }
+    Some(va)
+}
+
+/// Physical base address of a SharedRegion capability (for DMA).
+pub fn region_phys(id: u64) -> Option<u64> {
+    crate::object::region_info(id).map(|(b, _)| b)
 }
 
 /// Map the shared-page object `id` into task `tid`'s address space (read-write,

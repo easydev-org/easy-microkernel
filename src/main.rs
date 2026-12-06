@@ -468,6 +468,38 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // P1: user-space process lifecycle. An init task spawns a child (SYS_SPAWN)
+    // from an ELF the kernel placed in a shared page, yields, sleeps, and waits
+    // for the child's exit code (SYS_WAIT). The child exits 42.
+    serial::write_str("[mk] P1: user-space spawn / wait / yield / sleep\n");
+    {
+        let init_img = unsafe {
+            let s = &_binary_build_p1init_elf_start as *const u8;
+            let e = &_binary_build_p1init_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let child_s = unsafe { &_binary_build_p1child_elf_start as *const u8 };
+        let child_e = unsafe { &_binary_build_p1child_elf_end as *const u8 };
+        let child_len = child_e as usize - child_s as usize;
+        let pages = (child_len + 8 + 4095) / 4096;
+        let img = object::create_region(pages).expect("p1 image region");
+        // write [u64 len][child ELF bytes] into the region (kernel identity view)
+        let (frame, _rlen) = object::region_info(img).expect("p1 region info");
+        unsafe {
+            let p = frame as *mut u8;
+            core::ptr::write_unaligned(p as *mut u64, child_len as u64);
+            core::ptr::copy_nonoverlapping(child_s, p.add(8), child_len);
+        }
+        let init = sched::spawn(init_img).expect("spawn p1 init");
+        sched::give_cap(init, ObjKind::SharedRegion(img), Rights::READ | Rights::WRITE, 0);
+        serial::write_str("[mk]   p1 session:\n");
+        sched::run();
+    }
+    pass(
+        sched::P1_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "user task spawned a child, slept/yielded, and got its exit code (42)",
+    );
+
     // M29: PURE ring-3 virtio-blk driver. The kernel contains NO virtio code in
     // this path — it mints a Device capability and maps the MMIO window; the
     // driver (ring 3) programs the device and does DMA via a shared page.
@@ -964,6 +996,10 @@ extern "C" {
     static _binary_build_netclient_elf_end: u8;
     static _binary_build_netdriver_elf_start: u8;
     static _binary_build_netdriver_elf_end: u8;
+    static _binary_build_p1child_elf_start: u8;
+    static _binary_build_p1child_elf_end: u8;
+    static _binary_build_p1init_elf_start: u8;
+    static _binary_build_p1init_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

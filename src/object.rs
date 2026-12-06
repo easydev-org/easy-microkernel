@@ -23,6 +23,8 @@ pub enum ObjType {
     /// A device-MMIO window (physical base+len) that can be mapped into the
     /// holder's address space so a ring-3 driver can program the device itself.
     Device,
+    /// A contiguous multi-page shared region (DMA rings, large buffers).
+    SharedRegion,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +50,63 @@ const OBJ_ID_BASE: u64 = 0x1000_0000;
 /// A SharedPage allocates and owns one physical frame here.
 pub fn create(ty: ObjType) -> Option<u64> {
     create_full(ty, 0, 0)
+}
+
+/// Create a contiguous shared region of `pages` frames; returns its id.
+pub fn create_region(pages: usize) -> Option<u64> {
+    if pages == 0 || pages > 256 {
+        return None;
+    }
+    let base = pmm::alloc_contiguous(pages)?;
+    if base == 0 {
+        return None;
+    }
+    unsafe { core::ptr::write_bytes(base as *mut u8, 0, pages * pmm::FRAME_SIZE) };
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                OBJS[i] = Entry {
+                    live: true,
+                    ty: ObjType::SharedRegion,
+                    frame: base,
+                    mmio_base: 0,
+                    mmio_len: (pages * pmm::FRAME_SIZE) as u64,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// (physical base, total bytes) of a live SharedRegion.
+pub fn region_info(id: u64) -> Option<(u64, u64)> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SharedRegion {
+                Some((OBJS[i].frame, OBJS[i].mmio_len))
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
+}
+
+/// Is `frame` inside any live shared region (for free_user_space)?
+pub fn is_region_frame(frame: u64) -> bool {
+    let f = frame & !0xfff;
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SharedRegion && OBJS[i].frame != 0 {
+                let b = OBJS[i].frame & !0xfff;
+                if f >= b && f < b + OBJS[i].mmio_len {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Create an object; for Device, pass the MMIO phys base+len.
@@ -138,21 +197,30 @@ pub fn destroy(id: u64) -> usize {
         Some(i) => i,
         None => return 0,
     };
-    let frame = unsafe {
+    let (frame, is_region, region_len) = unsafe {
         if !OBJS[i].live {
             return 0;
         }
         OBJS[i].live = false;
         let f = OBJS[i].frame;
+        let reg = OBJS[i].ty == ObjType::SharedRegion;
+        let rl = OBJS[i].mmio_len;
         OBJS[i].frame = 0;
-        f
+        (f, reg, rl)
     };
     let n = crate::sched::revoke_object_everywhere(id);
-    // Unmap the backing frame from every address space BEFORE freeing it, so no
-    // task keeps a dangling mapping (use-after-free) after revocation.
     if frame != 0 {
-        crate::sched::unmap_frame_everywhere(frame);
-        pmm::free_frame(frame);
+        if is_region {
+            let pages = (region_len as usize + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
+            for p in 0..pages {
+                let f = frame + (p * pmm::FRAME_SIZE) as u64;
+                crate::sched::unmap_frame_everywhere(f);
+                pmm::free_frame(f);
+            }
+        } else {
+            crate::sched::unmap_frame_everywhere(frame);
+            pmm::free_frame(frame);
+        }
     }
     n
 }

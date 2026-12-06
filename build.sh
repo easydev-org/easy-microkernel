@@ -41,6 +41,8 @@ cp testprog/build/shell2_elf.o "$OUT/shell2_elf.o"
 cp testprog/build/netserver_elf.o "$OUT/netserver_elf.o"
 cp testprog/build/netclient_elf.o "$OUT/netclient_elf.o"
 cp testprog/build/netdriver_elf.o "$OUT/netdriver_elf.o"
+cp testprog/build/p1child_elf.o "$OUT/p1child_elf.o"
+cp testprog/build/p1init_elf.o "$OUT/p1init_elf.o"
 cp testprog/build/blkdriver_elf.o "$OUT/blkdriver_elf.o"
 cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 
@@ -90,6 +92,8 @@ rustc \
   -C link-arg="$OUT/netserver_elf.o" \
   -C link-arg="$OUT/netclient_elf.o" \
   -C link-arg="$OUT/netdriver_elf.o" \
+  -C link-arg="$OUT/p1child_elf.o" \
+  -C link-arg="$OUT/p1init_elf.o" \
   -C link-arg="$OUT/blkdriver_elf.o" \
   -C link-arg="$OUT/blkdrvclient_elf.o" \
   -o "$OUT/kernel.elf" \

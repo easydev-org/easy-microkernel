@@ -15,7 +15,9 @@ pub const USER_STACK_TOP: u64 = 0x80_0000_0000 + 0x2000_0000;
 pub const SHARED_VA_BASE: u64 = 0x81_0000_0000;
 /// User VA base for device MMIO windows (PML4[1], high addresses so every page
 /// table level can be U/S=1 without exposing the kernel's low identity map).
-pub const DEVICE_VA_BASE: u64 = 0x84_0000_0000;/// Spacing between shared-page slots (one 4 KiB page each, page apart).
+pub const DEVICE_VA_BASE: u64 = 0x84_0000_0000;
+/// User VA base for multi-page shared regions.
+pub const REGION_VA_BASE: u64 = 0x85_0000_0000;/// Spacing between shared-page slots (one 4 KiB page each, page apart).
 pub const SHARED_VA_STRIDE: u64 = 0x1000;
 const USER_STACK_PAGES: u64 = 4;
 

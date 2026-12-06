@@ -261,7 +261,11 @@ pub fn free_user_space(pml4: u64) {
                         let is_mmio = frame >= crate::platform::MMIO_BASE
                             && frame < crate::platform::MMIO_BASE
                                 + crate::platform::MMIO_SLOTS * crate::platform::MMIO_STRIDE;
-                        if frame != skip_frame && !is_mmio && !crate::object::is_live_object_frame(frame) {
+                        if frame != skip_frame
+                            && !is_mmio
+                            && !crate::object::is_live_object_frame(frame)
+                            && !crate::object::is_region_frame(frame)
+                        {
                             pmm::free_frame(frame);
                         }
                     }

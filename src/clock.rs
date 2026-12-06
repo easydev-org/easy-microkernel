@@ -65,6 +65,13 @@ pub fn phys() -> u64 {
     unsafe { CLOCK_PHYS }
 }
 
+/// Current timer tick count (for sleep/timeouts).
+pub fn now() -> u64 {
+    unsafe {
+        let p = CLOCK_PTR;
+        if p.is_null() { 0 } else { (*p).ticks }
+    }
+}
 /// Map the clock page read-only (user-accessible) into an address space.
 pub fn map_into(pml4: u64) {
     paging::map_page(
