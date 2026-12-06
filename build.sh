@@ -17,6 +17,8 @@ cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
 cp testprog/build/receiver_elf.o "$OUT/receiver_elf.o"
 cp testprog/build/spinner_elf.o "$OUT/spinner_elf.o"
 cp testprog/build/clockclient_elf.o "$OUT/clockclient_elf.o"
+cp testprog/build/randomsrv_elf.o "$OUT/randomsrv_elf.o"
+cp testprog/build/randomcli_elf.o "$OUT/randomcli_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -40,6 +42,8 @@ rustc \
   -C link-arg="$OUT/receiver_elf.o" \
   -C link-arg="$OUT/spinner_elf.o" \
   -C link-arg="$OUT/clockclient_elf.o" \
+  -C link-arg="$OUT/randomsrv_elf.o" \
+  -C link-arg="$OUT/randomcli_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 

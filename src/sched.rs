@@ -74,6 +74,7 @@ pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::Atom
 
 /// Snapshot stats recorded at task death, before its table is reclaimed.
 pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -274,6 +275,7 @@ pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
             }
         }
         wake(rid);
+        IPC_MSGS.fetch_add(1, Ordering::SeqCst);
         return;
     }
     e.sender = tid as isize;
@@ -282,6 +284,7 @@ pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
     e.cap = cap.unwrap_or(crate::cap::EMPTY_CAP);
     block_current(idx, 1);
     schedule();
+    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// recv(ep) -> word. Blocks until a sender arrives; installs any transferred cap.
@@ -310,11 +313,13 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
             }
         }
         wake(sid);
+        IPC_MSGS.fetch_add(1, Ordering::SeqCst);
         return word;
     }
     e.receiver = tid as isize;
     block_current(idx, 2);
     schedule();
+    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
     // woken by a sender that filled our result + cap
     let t = task(tid);
     t.result

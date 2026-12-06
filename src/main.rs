@@ -214,6 +214,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "task holds a READ-only capability to the shared clock page",
     );
 
+    // M7: user-mode random resource server + client, talking over capability IPC.
+    let rsimg = unsafe {
+        let s = &_binary_build_randomsrv_elf_start as *const u8;
+        let e = &_binary_build_randomsrv_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let rcimg = unsafe {
+        let s = &_binary_build_randomcli_elf_start as *const u8;
+        let e = &_binary_build_randomcli_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let rsrv_tid = sched::spawn(rsimg).expect("spawn random server");
+    let rcli_tid = sched::spawn(rcimg).expect("spawn random client");
+    // Server: RECV on req-EP 10, SEND on rep-EP 11.
+    sched::give_cap(rsrv_tid, ObjKind::Endpoint(10), Rights::RECV, 0);
+    sched::give_cap(rsrv_tid, ObjKind::Endpoint(11), Rights::SEND, 0);
+    // Client: SEND to req-EP 10, RECV on rep-EP 11.
+    sched::give_cap(rcli_tid, ObjKind::Endpoint(10), Rights::SEND, 0);
+    sched::give_cap(rcli_tid, ObjKind::Endpoint(11), Rights::RECV, 0);
+    pass(
+        sched::find_endpoint_cap(rsrv_tid, 10, Rights::RECV).is_some()
+            && sched::find_endpoint_cap(rcli_tid, 10, Rights::SEND).is_some(),
+        "random server/client hold the right endpoint capabilities",
+    );
+    // The client must NOT be able to RECV ep10 (no such rights/endpoint cap).
+    pass(
+        sched::find_endpoint_cap(rcli_tid, 10, Rights::RECV).is_none(),
+        "client cannot RECV the server's request endpoint (capability-scoped)",
+    );
+
     let before_recv_caps = sched::cap_count(recv_tid);
     serial::write_str("[mk]   recv_task holds ");
     serial::write_u32(before_recv_caps as u32);
@@ -258,6 +288,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "dead tasks' address spaces and caps reclaimed (no leak)",
     );
     pmm::report();
+
+    // M7: the user-mode random server served the client over capability IPC.
+    let msgs = sched::IPC_MSGS.load(core::sync::atomic::Ordering::SeqCst);
+    serial::write_str("[mk]   ipc messages=");
+    serial::write_u32(msgs as u32);
+    serial::write_str("\n");
+    pass(msgs >= 8, "random server answered client requests over IPC (req+rep each way)");
 
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
@@ -324,6 +361,10 @@ extern "C" {
     static _binary_build_spinner_elf_end: u8;
     static _binary_build_clockclient_elf_start: u8;
     static _binary_build_clockclient_elf_end: u8;
+    static _binary_build_randomsrv_elf_start: u8;
+    static _binary_build_randomsrv_elf_end: u8;
+    static _binary_build_randomcli_elf_start: u8;
+    static _binary_build_randomcli_elf_end: u8;
 }
 
 fn elf_err(e: elf::ElfError) -> &'static str {
