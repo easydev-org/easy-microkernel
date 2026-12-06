@@ -32,6 +32,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M17** | virtio-mmio block device driver (legacy v1 layout): find device, set up virtqueue, read a real disk sector | ✅ |
 | **M18** | Ring-3 block server: disk exposed as a `Block` capability; client reads sectors through it, zero-copy via shared page | ✅ |
 | **M19** | Disk-backed filesystem server: parses an easyfs on-disk format from real disk sectors and serves files over the *same* IPC — a swappable fs server | ✅ |
+| **M20** | fs protocol carries metadata: `ls` reads directory names from the on-disk table (not client-side constants); cat returns name too | ✅ |
 
 ## Layout
 
@@ -296,5 +297,7 @@ RUST-MK-M1-OK
 - ~~**M19**~~: ✅ disk-backed filesystem server — parses an easyfs on-disk format
   from real disk sectors and serves files over the *same* IPC protocol, proving
   a filesystem server is a swappable capability component (client unchanged).
+- ~~**M20**~~: ✅ fs protocol carries metadata — `ls` reads directory names from
+  the on-disk file table (not client-side constants); cat also returns the name.
 - **Next**: a write path + allocation; a capability-aware `mount` protocol so
   multiple fs servers (ext4, FAT, ...) coexist, each behind its own caps; virtio-net.
