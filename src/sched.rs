@@ -18,7 +18,7 @@ use crate::paging;
 use crate::serial;
 use crate::user;
 
-pub const MAX_TASKS: usize = 20;
+pub const MAX_TASKS: usize = 32;
 const KSTACK: usize = 32768;
 
 pub const ST_UNUSED: u8 = 0;
@@ -43,6 +43,7 @@ pub struct Task {
     pub has_cap: bool,
     pub pend_cap: Cap,
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
+    pub last_recv_slot: i16, // slot of the most recently received transferred cap
     pub kstack: [u8; KSTACK],
 }
 
@@ -62,6 +63,7 @@ impl Task {
             has_cap: false,
             pend_cap: crate::cap::EMPTY_CAP,
             last_obj: 0,
+            last_recv_slot: -1,
             kstack: [0; KSTACK],
         }
     }
@@ -88,6 +90,7 @@ pub static SHELL_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 pub static BLK_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static FSDISK_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static MOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static DYMOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -280,7 +283,9 @@ pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
         rt.result = word;
         if let Some(c) = cap {
             // install derived cap in receiver (no amplification; keep rights).
-            rt.caps.mint(c.kind, c.rights, tid as u64);
+            if let Some(slot) = rt.caps.mint(c.kind, c.rights, tid as u64) {
+                rt.last_recv_slot = slot as i16;
+            }
             rt.has_cap = true;
             CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
             if c.kind == ObjKind::Endpoint(3) {
@@ -316,7 +321,9 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
         if e.has_cap {
             let c = e.cap;
             let rt = task_mut(tid);
-            rt.caps.mint(c.kind, c.rights, sid as u64);
+            if let Some(slot) = rt.caps.mint(c.kind, c.rights, sid as u64) {
+                rt.last_recv_slot = slot as i16;
+            }
             e.has_cap = false;
             CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
             // Record whether the receiver now holds an ep3 SEND cap (the one
@@ -361,7 +368,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     t.user_rsp = user::USER_STACK_TOP;
     t.state = ST_RUNNABLE;
     t.blk_kind = 0;
-    let top = (&mut t.kstack as *mut _ as u64) + KSTACK as u64;
+    let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
     t.kstack_top = top;
     // Build the initial kernel context for switch_context: 6 callee-saved regs
     // then the return address (task_bootstrap).

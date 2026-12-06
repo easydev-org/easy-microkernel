@@ -612,6 +612,42 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "one client mounted two different fs servers via different capability sets",
     );
 
+    // M22: dynamic mount by capability transfer. The client has NO data-page cap
+    // at spawn; a mount server transfers one over IPC at runtime.
+    serial::write_str("[mk] M22: dynamic mount via IPC capability transfer\n");
+    {
+        let ms_img = unsafe {
+            let s = &_binary_build_mountsrv_elf_start as *const u8;
+            let e = &_binary_build_mountsrv_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let mc_img = unsafe {
+            let s = &_binary_build_mountclient_elf_start as *const u8;
+            let e = &_binary_build_mountclient_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let ms = sched::spawn(ms_img).expect("spawn mount server");
+        let mc = sched::spawn(mc_img).expect("spawn mount client");
+        let page = object::create(object::ObjType::SharedPage).expect("mount resource page");
+        // Server: slot1=page, slot2=ep70 RECV, slot3=ep71 SEND.
+        sched::give_cap(ms, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(ms, ObjKind::Endpoint(70), Rights::RECV, 0);
+        sched::give_cap(ms, ObjKind::Endpoint(71), Rights::SEND, 0);
+        // Client: slot1=ep70 SEND, slot2=ep71 RECV. NO page cap at spawn.
+        sched::give_cap(mc, ObjKind::Endpoint(70), Rights::SEND, 0);
+        sched::give_cap(mc, ObjKind::Endpoint(71), Rights::RECV, 0);
+        pass(
+            !sched::holds_obj_cap(mc, page),
+            "mount client has NO resource page cap at spawn",
+        );
+        serial::write_str("[mk]   dynamic mount session:\n");
+        sched::run();
+    }
+    pass(
+        sched::DYMOUNT_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "client acquired a resource capability at runtime via IPC transfer",
+    );
+
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
 
@@ -745,6 +781,10 @@ extern "C" {
     static _binary_build_memfs_elf_end: u8;
     static _binary_build_mountdemo_elf_start: u8;
     static _binary_build_mountdemo_elf_end: u8;
+    static _binary_build_mountsrv_elf_start: u8;
+    static _binary_build_mountsrv_elf_end: u8;
+    static _binary_build_mountclient_elf_start: u8;
+    static _binary_build_mountclient_elf_end: u8;
 }
 
 fn run_virtio_demo() {

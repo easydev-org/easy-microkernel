@@ -90,6 +90,8 @@ pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the conso
 pub const SYS_TOPO_SWITCH: u64 = 28; // apply a plan and record it as a new generation
 pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
 pub const SYS_BLK_READ: u64 = 31; // read a disk sector into a shared page via a Block cap
+pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
+pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -208,6 +210,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0x7716 {
                 sched::MOUNT_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0x81A0 {
+                sched::DYMOUNT_OK.store(true, Ordering::SeqCst);
             }
             0
         }
@@ -380,6 +385,31 @@ fn syscall(f: &mut TrapFrame) {
             } else {
                 u64::MAX
             }
+        }
+        SYS_CAP_LAST => {
+            let s = unsafe { sched::TASKS[tid].last_recv_slot };
+            if s < 0 { u64::MAX } else { s as u64 }
+        }
+        SYS_CAP_FIND => {
+            // rdi = kind_tag (0=endpoint,1=sharedpage,2=block), rsi = id.
+            let tag = f.rdi;
+            let id = f.rsi;
+            let mut found = u64::MAX;
+            for slot in 0..crate::cap::MAX_SLOTS {
+                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                    let m = match (tag, c.kind) {
+                        (0, crate::cap::ObjKind::Endpoint(x)) => x == id,
+                        (1, crate::cap::ObjKind::SharedPage(x)) => x == id,
+                        (2, crate::cap::ObjKind::Block(x)) => x == id,
+                        _ => false,
+                    };
+                    if m {
+                        found = slot as u64;
+                        break;
+                    }
+                }
+            }
+            found
         }
         SYS_TOPO_ROLLBACK => {
             match crate::topology::rollback() {

@@ -65,6 +65,10 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
     -o "$OUT/memfs.elf" memfs.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/mountdemo.elf" mountdemo.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/mountsrv.elf" mountsrv.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/mountclient.elf" mountclient.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
@@ -84,6 +88,8 @@ ld -r -b binary -o "$OUT/fsdisk_elf.o" "$OUT/fsdisk.elf"
 ld -r -b binary -o "$OUT/fsdiskclient_elf.o" "$OUT/fsdiskclient.elf"
 ld -r -b binary -o "$OUT/memfs_elf.o" "$OUT/memfs.elf"
 ld -r -b binary -o "$OUT/mountdemo_elf.o" "$OUT/mountdemo.elf"
+ld -r -b binary -o "$OUT/mountsrv_elf.o" "$OUT/mountsrv.elf"
+ld -r -b binary -o "$OUT/mountclient_elf.o" "$OUT/mountclient.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"
