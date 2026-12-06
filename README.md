@@ -64,11 +64,9 @@ src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
 src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
 src/object.rs First-class kernel objects + lifecycle (create/destroy/revoke).
 src/topology.rs Declarative capability topology + atomic switch (plan reconcile).
-src/virtio.rs  LEGACY in-kernel virtio-mmio driver (block/net), used by the
-              historical demos. The PURE path is src/platform.rs + a ring-3
-              driver (testprog/blkdriver.c); see M29.
 src/platform.rs Platform description only: the virtio-mmio window fact + slot
               enumeration (reads MAGIC/DEVICE_ID to build a device tree).
+(no src/virtio.rs — the kernel contains no device drivers)
 src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
 src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
 testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
@@ -178,18 +176,17 @@ RUST-MK-M1-OK
   physical-frame allocator, the heap, GDT/IDT/ring-3 entry, the scheduler,
   blocking IPC + capability transfer, the capability table + object lifecycle,
   the PIT/clock, and `platform` (device *enumeration* only — it reads the
-  read-only MAGIC/DEVICE_ID to build a device tree, like ACPI/DT). It does **not**
-  drive devices on the pure path.
-  - A ring-3 driver obtains a `Device` capability (`SYS_PLATFORM_DEVICE`), maps the
+  read-only MAGIC/DEVICE_ID to build a device tree, like ACPI/DT). It contains
+  **no device drivers**.
+  - Ring-3 drivers obtain a `Device` capability (`SYS_PLATFORM_DEVICE`), map the
     MMIO window with `SYS_DEVICE_MAP` (at a high user VA so every page-table level
-    is U/S=1), learns a shared page's physical address with `SYS_SHARED_PHYS` for
-    DMA rings, then programs the device and polls it itself (see `M29` /
-    `testprog/blkdriver.c`).
-  - **Known temporary impurity:** `src/virtio.rs` still contains the in-kernel
-    legacy **net** driver used by the M27/M28 network demos. The **block** path is
-    now fully pure: all disk access goes through the ring-3 `blkdriver` over IPC
-    (`SYS_BLK_*` removed from the kernel). Migrating the net demos to a ring-3
-    `netdriver` the same way is the remaining work.
+    is U/S=1), learn shared pages' physical addresses with `SYS_SHARED_PHYS` for
+    DMA rings, then program the device and poll it themselves.
+  - **Block** (`testprog/blkdriver.c`): all disk access goes through this ring-3
+    driver over IPC (fs servers hold ep60/ep61 + a shared page; `SYS_BLK_*` do not
+    exist). **Net** (`testprog/netdriver.c`): the ring-3 driver initialises the
+    device and reads its MAC via the same Device-cap/DMA path. The kernel has
+    **zero virtio code** (`virtio.rs` deleted).
 
 - **Boot:** QEMU's PVH loader hands us `hvm_start_info` in `%ebx`; the stub stashes
   it, builds a 1 GiB identity map with 2 MiB pages, enters long mode, and passes

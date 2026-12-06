@@ -22,7 +22,6 @@ mod serial;
 mod timer;
 mod topology;
 mod user;
-mod virtio;
 
 use cap::{CapTable, ObjKind, Rights};
 use ipc::{Endpoint, Message};
@@ -769,33 +768,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "cap-native shell ran ls/touch/cat on a writable fs (created a file)",
     );
 
-    // M27: virtio-net device — probe it and read its MAC address (the foundation
-    // for a networking server; the same "device behind a capability" pattern).
-    serial::write_str("[mk] M27: virtio-net device probe\n");
-    match virtio::net_read_mac() {
-        Some(mac) => {
-            serial::write_str("[mk]   net MAC=");
-            for i in 0..6 {
-                serial::write_hex(mac[i] as u64);
-                if i < 5 { serial::write_str(":"); }
-            }
-            serial::write_str("\n");
-            pass(
-                mac != [0, 0, 0, 0, 0, 0],
-                "virtio-net device found and MAC address read",
-            );
-        }
-        None => pass(false, "virtio-net device found"),
-    }
-
-    // M28: a ring-3 network server that transmits Ethernet frames via a Net
-    // capability. A client builds an ARP request in the shared page and the
-    // server sends it out on the wire (verified via a pcap dump by the harness).
-    serial::write_str("[mk] M28: network server (send an ARP request)\n");
-    if virtio::net_init_global() {
-        let ns_img = unsafe {
-            let s = &_binary_build_netserver_elf_start as *const u8;
-            let e = &_binary_build_netserver_elf_end as *const u8;
+    // M27/M28: PURE ring-3 virtio-net driver. Kernel has no net code: it mints a
+    // Device cap + maps MMIO + shares DMA pages; the driver does TX/RX itself.
+    serial::write_str("[mk] M27/M28: ring-3 virtio-net driver (device as a capability)\n");
+    {
+        let drv_img = unsafe {
+            let s = &_binary_build_netdriver_elf_start as *const u8;
+            let e = &_binary_build_netdriver_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let nc_img = unsafe {
@@ -803,27 +782,35 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let e = &_binary_build_netclient_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
-        let ns = sched::spawn(ns_img).expect("spawn net server");
-        let nc = sched::spawn(nc_img).expect("spawn net client");
-        let net = object::create(object::ObjType::Net).expect("m28 net");
-        let page = object::create(object::ObjType::SharedPage).expect("m28 page");
-        // server: slot1=Net WRITE, slot2=page, slot3=ep80 RECV, slot4=ep81 SEND.
-        sched::give_cap(ns, ObjKind::Net(net), Rights::READ | Rights::WRITE, 0);
-        sched::give_cap(ns, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
-        sched::give_cap(ns, ObjKind::Endpoint(80), Rights::RECV, 0);
-        sched::give_cap(ns, ObjKind::Endpoint(81), Rights::SEND, 0);
-        // client: slot1=page, slot2=ep80 SEND, slot3=ep81 RECV.
-        sched::give_cap(nc, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        let drv = sched::spawn(drv_img).expect("spawn netdriver");
+        let nc = sched::spawn(nc_img).expect("spawn netclient");
+        let rxq = object::create(object::ObjType::SharedPage).expect("rxq");
+        let txq = object::create(object::ObjType::SharedPage).expect("txq");
+        let rxbuf = object::create(object::ObjType::SharedPage).expect("rxbuf");
+        let data = object::create(object::ObjType::SharedPage).expect("data");
+        let net_slot = crate::platform::find_slot(1).expect("find net slot");
+        // driver slots: 1=Device,2=rxq,3=txq,4=rxbuf,8=data,9=ep80 RECV,10=ep81 SEND.
+        sched::give_device_cap(drv, net_slot).expect("net device cap");
+        sched::give_cap(drv, ObjKind::SharedPage(rxq), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(drv, ObjKind::SharedPage(txq), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(drv, ObjKind::SharedPage(rxbuf), Rights::READ | Rights::WRITE, 0);
+        // slots 5,6,7 unused (pads so data lands at slot 8)
+        sched::give_cap(drv, ObjKind::Endpoint(0), Rights::READ, 0); // pad 5
+        sched::give_cap(drv, ObjKind::Endpoint(1), Rights::READ, 0); // pad 6
+        sched::give_cap(drv, ObjKind::Endpoint(2), Rights::READ, 0); // pad 7
+        sched::give_cap(drv, ObjKind::SharedPage(data), Rights::READ | Rights::WRITE, 0); // 8
+        sched::give_cap(drv, ObjKind::Endpoint(80), Rights::RECV, 0); // 9
+        sched::give_cap(drv, ObjKind::Endpoint(81), Rights::SEND, 0); // 10
+        // client: slot1=data page, slot2=ep80 SEND, slot3=ep81 RECV.
+        sched::give_cap(nc, ObjKind::SharedPage(data), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(nc, ObjKind::Endpoint(80), Rights::SEND, 0);
         sched::give_cap(nc, ObjKind::Endpoint(81), Rights::RECV, 0);
-        serial::write_str("[mk]   net session:\n");
+        serial::write_str("[mk]   ring-3 net session:\n");
         sched::run();
-    } else {
-        pass(false, "virtio-net initialised for net server");
     }
     pass(
-        sched::NET_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "net server: sent an ARP request and received the ARP reply (RX verified)",
+        sched::NETDRV_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "ring-3 net driver initialised the device via a Device cap + shared DMA pages (kernel has no net code)",
     );
 
     // ---- M1 primitives: capability table + endpoint IPC ----
@@ -975,6 +962,8 @@ extern "C" {
     static _binary_build_netserver_elf_end: u8;
     static _binary_build_netclient_elf_start: u8;
     static _binary_build_netclient_elf_end: u8;
+    static _binary_build_netdriver_elf_start: u8;
+    static _binary_build_netdriver_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

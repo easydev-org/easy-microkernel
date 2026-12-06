@@ -58,22 +58,9 @@ pub fn build(image: &[u8]) -> Option<(u64, u64)> {
     // Every task's address space gets the shared read-only clock page.
     crate::clock::map_into(pml4);
 
-    // NOTE: the kernel no longer maps device MMIO into task address spaces.
-    // A ring-3 driver obtains a Device capability and maps its own window via
-    // SYS_DEVICE_MAP (see src/platform.rs + SYS_PLATFORM_DEVICE).
-    //
-    // Below is the LEGACY bootstrap window: the kernel's own virtio driver (used
-    // by the historical block demos) still needs MMIO reachable under any CR3,
-    // so we keep a supervisor-only identity map of it. Pure device access for
-    // drivers goes through SYS_DEVICE_MAP at high user VAs (M29).
-    {
-        let mut a = crate::platform::MMIO_BASE;
-        let end = crate::platform::MMIO_BASE + crate::platform::MMIO_SLOTS * crate::platform::MMIO_STRIDE;
-        while a < end {
-            paging::map_mmio(pml4, a);
-            a += 0x1000;
-        }
-    }
+    // Device MMIO is NOT mapped into task address spaces by the kernel: a ring-3
+    // driver obtains a Device capability and maps its own window via SYS_DEVICE_MAP
+    // (see src/platform.rs + SYS_PLATFORM_DEVICE).
 
     let stack_frames = USER_STACK_PAGES as usize;
     let stack_phys = pmm::alloc_contiguous(stack_frames)?;

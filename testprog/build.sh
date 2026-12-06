@@ -82,6 +82,8 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/netclient.elf" netclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/netdriver.elf" netdriver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkdriver.elf" blkdriver.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkdrvclient.elf" blkdrvclient.c
@@ -112,6 +114,7 @@ ld -r -b binary -o "$OUT/fswriteclient_elf.o" "$OUT/fswriteclient.elf"
 ld -r -b binary -o "$OUT/shell2_elf.o" "$OUT/shell2.elf"
 ld -r -b binary -o "$OUT/netserver_elf.o" "$OUT/netserver.elf"
 ld -r -b binary -o "$OUT/netclient_elf.o" "$OUT/netclient.elf"
+ld -r -b binary -o "$OUT/netdriver_elf.o" "$OUT/netdriver.elf"
 ld -r -b binary -o "$OUT/blkdriver_elf.o" "$OUT/blkdriver.elf"
 ld -r -b binary -o "$OUT/blkdrvclient_elf.o" "$OUT/blkdrvclient.elf"
 
