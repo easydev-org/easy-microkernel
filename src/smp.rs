@@ -79,15 +79,12 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
     }
 }
 
-/// 64-bit AP entry. Counts in and parks (waiting for work; APs currently idle).
+/// 64-bit AP entry. Counts in (atomic, no serial from APs) and parks with
+/// interrupts disabled so it never disturbs the BSP.
 #[no_mangle]
 pub extern "C" fn ap_main() -> ! {
-    let n = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    crate::serial::write_str("[mk]   AP online #");
-    crate::serial::write_u32(n as u32);
-    crate::serial::write_str(" apic=");
-    crate::serial::write_u32(cpu::lapic_id() as u32);
-    crate::serial::write_str("\n");
+    crate::cpu::disable_interrupts();
+    AP_COUNT.fetch_add(1, Ordering::SeqCst);
     loop {
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
     }

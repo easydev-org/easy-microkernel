@@ -125,12 +125,15 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     t.cpu_count >= 1 && apic == crate::cpu::lapic_id(),
                     "ACPI MADT reports CPUs; LAPIC enabled and APIC id matches CPUID",
                 );
-                // AP start-up (INIT-SIPI -> long-mode trampoline) is implemented in
-                // src/smp.rs with per-AP stacks; APs do reach long mode but need
-                // per-CPU GDT/IDT/stacks and serial locking before they can run
-                // safely alongside the BSP. Enabled only as a follow-up; default is
-                // single-core execution with the full SMP platform in place.
-                serial::write_str("[mk]   SMP platform ready (1 BSP online; AP launch gated)\n");
+                let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
+                for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
+                let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
+                serial::write_str("[mk]   APs launched=");
+                serial::write_u32(launched as u32);
+                serial::write_str(" online=");
+                serial::write_u32(online as u32);
+                serial::write_str("\n");
+                pass(online >= 1, "application processor(s) reached long mode and checked in");
             }
             None => pass(false, "ACPI MADT parsed"),
         }
