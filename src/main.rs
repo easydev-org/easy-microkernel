@@ -500,6 +500,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "user task spawned a child, slept/yielded, and got its exit code (42)",
     );
 
+    // P2: notification + IRQ-as-capability. A ring-3 task creates a Notification,
+    // binds the timer IRQ to it, and blocks until the tick signals it.
+    serial::write_str("[mk] P2: notification + IRQ delivered as a capability event\n");
+    {
+        let img = unsafe {
+            let s = &_binary_build_p2notif_elf_start as *const u8;
+            let e = &_binary_build_p2notif_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        sched::spawn(img).expect("spawn p2notif");
+        serial::write_str("[mk]   p2 session:\n");
+        sched::run();
+    }
+    pass(
+        sched::P2_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "IRQ (timer) delivered to a ring-3 task via a Notification capability",
+    );
+
     // M29: PURE ring-3 virtio-blk driver. The kernel contains NO virtio code in
     // this path — it mints a Device capability and maps the MMIO window; the
     // driver (ring 3) programs the device and does DMA via a shared page.
@@ -1000,6 +1018,8 @@ extern "C" {
     static _binary_build_p1child_elf_end: u8;
     static _binary_build_p1init_elf_start: u8;
     static _binary_build_p1init_elf_end: u8;
+    static _binary_build_p2notif_elf_start: u8;
+    static _binary_build_p2notif_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

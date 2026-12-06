@@ -102,6 +102,9 @@ pub const SYS_SLEEP: u64 = 53; // sleep rdi ticks
 pub const SYS_REGION_CREATE: u64 = 60; // create a shared region of rdi pages -> id
 pub const SYS_REGION_MAP: u64 = 61; // map region cap slot rdi into caller -> va
 pub const SYS_REGION_PHYS: u64 = 62; // region cap slot rdi -> physical base
+pub const SYS_NOTIFY: u64 = 70; // signal notification cap slot rdi
+pub const SYS_WAIT_NOTIFY: u64 = 71; // block until notification cap slot rdi signals
+pub const SYS_IRQ_BIND: u64 = 72; // bind IRQ rsi to notification cap slot rdi
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -146,6 +149,10 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
         0x20 => {
             crate::clock::tick();
             sched::wake_sleepers();
+            // Deliver the timer IRQ (line 0) to any notification bound to it.
+            if let Some(nid) = crate::object::notification_for_irq(0) {
+                sched::notify(nid);
+            }
             crate::timer::eoi();
             sched::preempt(f.cs & 3 == 3);
         }
@@ -247,10 +254,52 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x912A {
                 sched::P1_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xA004 {
+                sched::P2_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }
             0
+        }
+        SYS_NOTIFY => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Notification(id) => {
+                        sched::notify(id);
+                        0
+                    }
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_WAIT_NOTIFY => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Notification(id) => {
+                        sched::wait_notification(id);
+                        0
+                    }
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_IRQ_BIND => {
+            let slot = f.rdi as usize;
+            let irq = f.rsi as u8;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Notification(id) => {
+                        if crate::object::bind_irq(id, irq) { 0 } else { u64::MAX }
+                    }
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
         }
         SYS_REGION_CREATE => {
             // rdi = pages. Creates a SharedRegion and installs a cap in the caller.
@@ -340,6 +389,7 @@ fn syscall(f: &mut TrapFrame) {
                 0 => crate::object::ObjType::Endpoint,
                 2 => crate::object::ObjType::Block,
                 3 => crate::object::ObjType::Net,
+                5 => crate::object::ObjType::Notification,
                 _ => crate::object::ObjType::SharedPage,
             };
             let rights = crate::cap::Rights(f.rsi as u8);
@@ -352,6 +402,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Net => crate::cap::ObjKind::Net(id),
                         crate::object::ObjType::Device => crate::cap::ObjKind::Device(id),
                         crate::object::ObjType::SharedRegion => crate::cap::ObjKind::SharedRegion(id),
+                        crate::object::ObjType::Notification => crate::cap::ObjKind::Notification(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {

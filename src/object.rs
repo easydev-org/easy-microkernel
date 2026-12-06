@@ -12,7 +12,7 @@
 use crate::cap::{CapTable, ObjKind, Rights};
 use crate::pmm;
 
-pub const MAX_OBJ: usize = 32;
+pub const MAX_OBJ: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ObjType {
@@ -25,6 +25,8 @@ pub enum ObjType {
     Device,
     /// A contiguous multi-page shared region (DMA rings, large buffers).
     SharedRegion,
+    /// A notification object: a wake-up primitive, optionally bound to an IRQ.
+    Notification,
 }
 
 #[derive(Clone, Copy)]
@@ -33,12 +35,27 @@ struct Entry {
     ty: ObjType,
     /// Physical frame backing a SharedPage (0 for endpoints).
     frame: u64,
-    /// Device MMIO base + length (for Device objects).
+    /// Device MMIO base + length (for Device objects), or region length.
     mmio_base: u64,
     mmio_len: u64,
+    /// Notification: pending signal bit.
+    signaled: bool,
+    /// Notification: task blocked waiting on it (-1 none).
+    waiter: i16,
+    /// Notification: bound IRQ number (255 = none).
+    irq: u8,
 }
 
-const DEAD: Entry = Entry { live: false, ty: ObjType::Endpoint, frame: 0, mmio_base: 0, mmio_len: 0 };
+const DEAD: Entry = Entry {
+    live: false,
+    ty: ObjType::Endpoint,
+    frame: 0,
+    mmio_base: 0,
+    mmio_len: 0,
+    signaled: false,
+    waiter: -1,
+    irq: 255,
+};
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
 
@@ -50,6 +67,83 @@ const OBJ_ID_BASE: u64 = 0x1000_0000;
 /// A SharedPage allocates and owns one physical frame here.
 pub fn create(ty: ObjType) -> Option<u64> {
     create_full(ty, 0, 0)
+}
+
+/// Create a notification object; returns its id.
+pub fn create_notification() -> Option<u64> {
+    let id = create(ObjType::Notification)?;
+    Some(id)
+}
+
+fn entry(id: u64) -> Option<&'static mut Entry> {
+    let i = idx(id)?;
+    unsafe {
+        if OBJS[i].live {
+            Some(&mut OBJS[i])
+        } else {
+            None
+        }
+    }
+}
+
+/// Signal a notification: mark pending and record the waiter (if polled returns
+/// the waiter so the caller can wake it).
+pub fn notify(id: u64) -> Option<usize> {
+    let e = entry(id)?;
+    if e.ty != ObjType::Notification {
+        return None;
+    }
+    e.signaled = true;
+    if e.waiter >= 0 {
+        let w = e.waiter as usize;
+        e.waiter = -1;
+        Some(w)
+    } else {
+        None
+    }
+}
+
+/// Try to consume a pending signal (non-blocking). Returns true if was signaled.
+pub fn try_consume(id: u64) -> bool {
+    if let Some(e) = entry(id) {
+        if e.ty == ObjType::Notification && e.signaled {
+            e.signaled = false;
+            return true;
+        }
+    }
+    false
+}
+
+/// Register `tid` as the waiter (-1 to clear). Used when blocking on notify.
+pub fn set_waiter(id: u64, tid: i16) {
+    if let Some(e) = entry(id) {
+        if e.ty == ObjType::Notification {
+            e.waiter = tid;
+        }
+    }
+}
+
+/// Bind IRQ `irq` to notification `id`. Returns true on success.
+pub fn bind_irq(id: u64, irq: u8) -> bool {
+    if let Some(e) = entry(id) {
+        if e.ty == ObjType::Notification {
+            e.irq = irq;
+            return true;
+        }
+    }
+    false
+}
+
+/// Find the notification object bound to `irq` (for IRQ delivery in the kernel).
+pub fn notification_for_irq(irq: u8) -> Option<u64> {
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Notification && OBJS[i].irq == irq {
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
 }
 
 /// Create a contiguous shared region of `pages` frames; returns its id.
@@ -71,6 +165,9 @@ pub fn create_region(pages: usize) -> Option<u64> {
                     frame: base,
                     mmio_base: 0,
                     mmio_len: (pages * pmm::FRAME_SIZE) as u64,
+                    signaled: false,
+                    waiter: -1,
+                    irq: 255,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -121,7 +218,7 @@ pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
     unsafe {
         for i in 0..MAX_OBJ {
             if !OBJS[i].live {
-                OBJS[i] = Entry { live: true, ty, frame, mmio_base, mmio_len };
+                OBJS[i] = Entry { live: true, ty, frame, mmio_base, mmio_len, signaled: false, waiter: -1, irq: 255 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
         }

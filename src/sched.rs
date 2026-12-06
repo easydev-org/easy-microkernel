@@ -106,6 +106,7 @@ pub static SHELL2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 pub static NET_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static NETDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static P2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static BLKDRV_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
@@ -397,6 +398,37 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
 pub fn exit_current() -> ! {
     kill_current()
 }
+
+/// Signal notification `id`: wake the waiter if any. Returns true if consumed a
+/// waiting task.
+pub fn notify(id: u64) -> bool {
+    match crate::object::notify(id) {
+        Some(w) => {
+            let t = task_mut(w);
+            if t.state == ST_BLOCKED {
+                t.state = ST_RUNNABLE;
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// Block until notification `id` is signaled. Returns after waking.
+pub fn wait_notification(id: u64) {
+    // consume an already-pending signal immediately
+    if crate::object::try_consume(id) {
+        return;
+    }
+    let me = cur();
+    crate::object::set_waiter(id, me as i16);
+    let t = task_mut(me);
+    t.blk_kind = BLK_NOTIFY;
+    t.state = ST_BLOCKED;
+    schedule();
+}
+
+pub const BLK_NOTIFY: u8 = 5;
 
 /// Spawn a child of `parent` from an ELF image. Returns the new tid.
 pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
