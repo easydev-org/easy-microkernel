@@ -22,6 +22,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M7** | User-mode random resource server: client reaches it only via endpoint capabilities, over blocking IPC | ✅ |
 | **M8** | First-class kernel objects (endpoint/shared page): create/destroy, object-triggered revocation across all task tables | ✅ |
 | **M9** | Capability derivation tree + recursive revoke (seL4 `cteRevoke` semantics) | ✅ |
+| **M10** | Declarative capability topology + atomic switch: plan reconcile (mint/revoke/unchanged), idempotent re-apply | ✅ |
 
 ## Layout
 
@@ -45,6 +46,7 @@ src/sched.rs  Preemptive/cooperative scheduler, per-task kernel stacks +
 src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
 src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
 src/object.rs First-class kernel objects + lifecycle (create/destroy/revoke).
+src/topology.rs Declarative capability topology + atomic switch (plan reconcile).
 src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
 src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
 testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
@@ -124,6 +126,21 @@ RUST-MK-OK
 [mk]   PASS no cap in the derivation subtree survives revoke
 [mk]   PASS mid-subtree revoke leaves siblings and root intact
 
+[mk] M10: declarative capability topology (atomic switch)
+[mk]   apply v1 (initial topology):
+[mk]   topology diff: minted=2 revoked=0 unchanged=0
+[mk]   PASS v1: both grants minted from scratch
+[mk]   re-apply identical v1:
+[mk]   topology diff: minted=0 revoked=0 unchanged=2
+[mk]   PASS re-applying the same config changes nothing (idempotent)
+[mk]   apply v2 (drop B's RECV, add A ep21):
+[mk]   topology diff: minted=1 revoked=1 unchanged=1
+[mk]   PASS v2 minted exactly the one new grant (A->ep21)
+[mk]   PASS v2 revoked B's dropped RECV grant
+[mk]   PASS v2 left A's unchanged ep20 grant untouched (no restart)
+[mk]   PASS after v2: A holds ep20 SEND + ep21 SEND
+[mk]   PASS after v2: B no longer holds ep20 RECV (revoked)
+
 RUST-MK-M1-OK
 ```
 
@@ -171,6 +188,13 @@ RUST-MK-M1-OK
   subtree (root + descendants, via fixed-point parent-link expansion) and clears
   it, matching seL4 `cteRevoke`. Revoking a mid-tree cap removes only its own
   subtree, leaving siblings and the root intact.
+- **Declarative topology + atomic switch (M10):** instead of imperatively minting
+  and revoking, a caller declares the *desired* set of `Grant { task, object,
+  rights }` and `topology::apply()` reconciles every live capability table to it:
+  satisfied grants are left untouched (the server keeps running — no restart),
+  missing ones are minted, stale ones revoked. Re-applying the same plan is a
+  no-op (idempotent). Only the deltas move. This is "declarative config →
+  capability diff → atomic switch" made executable.
 - **Capability = authority.** Slots are per-object handles; `derive` only weakens
   rights (`GRANT` required, no amplification). `revoke` empties the slot.
 - **IPC is capability-gated.** Sending requires `SEND`; a read-only derived cap
@@ -192,7 +216,8 @@ RUST-MK-M1-OK
 - ~~**M8**~~: ✅ first-class kernel objects with create/destroy + object-triggered
   revocation across task tables.
 - ~~**M9**~~: ✅ capability derivation tree + recursive revoke (seL4 `cteRevoke`).
-- **M10**: declarative capability topology config → atomic switch
-  (diff → mint/revoke, handoff for L1/L2 servers).
-- **Next**: `fs`/`net` resource servers; general shared-page objects bound to
-  physical frames (zero-copy data plane); a POSIX-shaped cap-native shell.
+- ~~**M10**~~: ✅ declarative capability topology + atomic switch (plan reconcile:
+  mint/revoke/unchanged, idempotent re-apply, only deltas move).
+- **Next**: expose topology apply as a syscall/services-driven config; `fs`/`net`
+  resource servers; general shared-page objects bound to physical frames
+  (zero-copy data plane); a POSIX-shaped cap-native shell.

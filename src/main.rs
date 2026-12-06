@@ -19,6 +19,7 @@ mod pmm;
 mod sched;
 mod serial;
 mod timer;
+mod topology;
 mod user;
 
 use cap::{CapTable, ObjKind, Rights};
@@ -407,6 +408,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "mid-subtree revoke leaves siblings and root intact",
     );
 
+    // ---- M10: declarative capability topology + atomic switch ----
+    serial::write_str("[mk] M10: declarative capability topology (atomic switch)\n");
+    run_topology_demo();
+
     serial::write_str("\nRUST-MK-M1-OK\n");
 
     loop {
@@ -435,6 +440,51 @@ extern "C" {
     static _binary_build_randomcli_elf_end: u8;
     static _binary_build_objectdemo_elf_start: u8;
     static _binary_build_objectdemo_elf_end: u8;
+}
+
+fn run_topology_demo() {
+    use topology::{Grant, Plan};
+    // Two ring-3 stub tasks stand in for services. We reconcile their capability
+    // topology declaratively, then change the "config" and re-apply to show that
+    // only the changed grants move (the rest are left untouched — no restart).
+    let a = sched::spawn_user_stub().expect("topo task A");
+    let b = sched::spawn_user_stub().expect("topo task B");
+
+    // Desired topology v1: A may SEND to ep20; B may RECV ep20.
+    let mut v1 = Plan::empty();
+    v1.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
+    v1.push(Grant::new(b, ObjKind::Endpoint(20), Rights::RECV));
+    let d1 = topology::apply(&v1);
+    serial::write_str("[mk]   apply v1 (initial topology):\n");
+    d1.describe();
+    pass(d1.minted == 2 && d1.revoked == 0, "v1: both grants minted from scratch");
+
+    // Re-apply the SAME plan: nothing changes (idempotent, no restart).
+    let d_same = topology::apply(&v1);
+    serial::write_str("[mk]   re-apply identical v1:\n");
+    d_same.describe();
+    pass(
+        d_same.minted == 0 && d_same.revoked == 0 && d_same.unchanged == 2,
+        "re-applying the same config changes nothing (idempotent)",
+    );
+
+    // Topology v2 ("config change"): drop B's ep20 grant, add A->ep21.
+    let mut v2 = Plan::empty();
+    v2.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
+    v2.push(Grant::new(a, ObjKind::Endpoint(21), Rights::SEND));
+    let d2 = topology::apply(&v2);
+    serial::write_str("[mk]   apply v2 (drop B's RECV, add A ep21):\n");
+    d2.describe();
+    pass(d2.minted == 1, "v2 minted exactly the one new grant (A->ep21)");
+    pass(d2.revoked >= 1, "v2 revoked B's dropped RECV grant");
+    pass(d2.unchanged >= 1, "v2 left A's unchanged ep20 grant untouched (no restart)");
+
+    // Verify the precise end state.
+    let a_send20 = sched::find_endpoint_cap(a, 20, Rights::SEND).is_some();
+    let a_send21 = sched::find_endpoint_cap(a, 21, Rights::SEND).is_some();
+    let b_recv20 = sched::find_endpoint_cap(b, 20, Rights::RECV).is_some();
+    pass(a_send20 && a_send21, "after v2: A holds ep20 SEND + ep21 SEND");
+    pass(!b_recv20, "after v2: B no longer holds ep20 RECV (revoked)");
 }
 
 fn elf_err(e: elf::ElfError) -> &'static str {

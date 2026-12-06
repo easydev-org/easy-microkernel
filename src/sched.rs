@@ -377,6 +377,20 @@ pub fn task_state(tid: usize) -> u8 {
     task(tid).state
 }
 
+/// Reserve a task slot for topology demos: no address space, never scheduled.
+/// Its capability table is fully usable by the declarative topology reconciler.
+pub fn spawn_user_stub() -> Option<usize> {
+    for i in 1..MAX_TASKS {
+        let t = task_mut(i);
+        if t.state == ST_UNUSED {
+            t.state = ST_DEAD; // occupied, never runnable; cr3=0 so reclaim skips
+            t.cr3 = 0;
+            return Some(i);
+        }
+    }
+    None
+}
+
 pub fn cap_count(tid: usize) -> usize {
     let mut n = 0;
     for slot in 0..crate::cap::MAX_SLOTS {
