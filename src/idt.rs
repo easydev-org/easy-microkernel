@@ -105,6 +105,9 @@ pub const SYS_REGION_PHYS: u64 = 62; // region cap slot rdi -> physical base
 pub const SYS_NOTIFY: u64 = 70; // signal notification cap slot rdi
 pub const SYS_WAIT_NOTIFY: u64 = 71; // block until notification cap slot rdi signals
 pub const SYS_IRQ_BIND: u64 = 72; // bind IRQ rsi to notification cap slot rdi
+pub const SYS_CAP_DERIVE: u64 = 73; // derive weaker cap from slot rdi with rights rsi
+pub const SYS_CAP_REVOKE: u64 = 74; // recursively revoke slot rdi
+pub const SYS_CAP_COPY: u64 = 75; // grant own cap rdi to target tid rsi with rights rdx
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -257,6 +260,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xA004 {
                 sched::P2_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xB004 {
+                sched::P4_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }
@@ -380,6 +386,34 @@ fn syscall(f: &mut TrapFrame) {
         SYS_GRANT => {
             // rdi = target tid, rsi = endpoint idx, rdx = rights bits
             0
+        }
+        SYS_CAP_DERIVE => {
+            // rdi = src slot, rsi = rights bits -> new slot (weaker) or u64::MAX.
+            match unsafe { sched::TASKS[tid].caps.derive(f.rdi as usize, crate::cap::Rights(f.rsi as u8)) } {
+                Some(s) => s as u64,
+                None => u64::MAX,
+            }
+        }
+        SYS_CAP_REVOKE => {
+            // rdi = slot; recursively revoke. Returns count or u64::MAX.
+            let n = unsafe { sched::TASKS[tid].caps.revoke(f.rdi as usize) };
+            if n == 0 { u64::MAX } else { n as u64 }
+        }
+        SYS_CAP_COPY => {
+            // rdi = own src slot, rsi = target tid, rdx = rights bits.
+            // Grant a (derived) capability to another task's table.
+            let src = f.rdi as usize;
+            let target = f.rsi as usize;
+            let rights = crate::cap::Rights(f.rdx as u8);
+            match unsafe { sched::TASKS[tid].caps.get(src) } {
+                Some(c) if c.rights.contains(rights) && target != 0 && target < sched::MAX_TASKS => {
+                    match unsafe { sched::TASKS[target].caps.mint(c.kind, rights, tid as u64) } {
+                        Some(s) => s as u64,
+                        None => u64::MAX,
+                    }
+                }
+                _ => u64::MAX,
+            }
         }
         SYS_OBJ_CREATE => {
             // rdi = type (0 = endpoint, 1 = shared page, 2 = block), rsi = rights.
