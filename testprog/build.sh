@@ -92,6 +92,8 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/p3child.elf" p3child.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/apworker.elf" apworker.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkdriver.elf" blkdriver.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkdrvclient.elf" blkdrvclient.c
@@ -127,6 +129,7 @@ ld -r -b binary -o "$OUT/p2notif_elf.o" "$OUT/p2notif.elf"
 ld -r -b binary -o "$OUT/p4cap_elf.o" "$OUT/p4cap.elf"
 ld -r -b binary -o "$OUT/p3loader_elf.o" "$OUT/p3loader.elf"
 ld -r -b binary -o "$OUT/p3child_elf.o" "$OUT/p3child.elf"
+ld -r -b binary -o "$OUT/apworker_elf.o" "$OUT/apworker.elf"
 ld -r -b binary -o "$OUT/blkdriver_elf.o" "$OUT/blkdriver.elf"
 ld -r -b binary -o "$OUT/blkdrvclient_elf.o" "$OUT/blkdrvclient.elf"
 

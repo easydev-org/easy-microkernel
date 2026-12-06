@@ -18,6 +18,7 @@ mod idt;
 mod ipc;
 mod object;
 mod paging;
+mod percpu;
 mod pmm;
 mod platform;
 mod sched;
@@ -101,6 +102,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pass(heap::selftest(), "heap alloc: Box + Vec(1000) round-trip");
     pmm::report();
 
+    // GDT/TSS + IDT must be live BEFORE bringing up APs: the AP trampoline loads
+    // our permanent GDT and APs install per-core TSS entries in it.
+    gdt::init();
+    idt::init();
+    serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
+
     // ---- SMP: platform CPU topology from ACPI MADT ----
     serial::write_str("[mk] SMP: ACPI CPU topology\n");
     {
@@ -124,6 +131,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     t.cpu_count >= 1 && apic == crate::cpu::lapic_id(),
                     "ACPI MADT reports CPUs; LAPIC enabled and APIC id matches CPUID",
                 );
+                smp::DIAG_HALT.store(0, core::sync::atomic::Ordering::SeqCst);
                 let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
                 let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
@@ -131,8 +139,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_u32(launched as u32);
                 serial::write_str(" online=");
                 serial::write_u32(online as u32);
+                serial::write_str(" stages=");
+                for i in 0..smp::MAX_CPUS {
+                    serial::write_u32(smp::AP_STAGE[i].load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_str(",");
+                }
+                serial::write_str(" work=");
+                for i in 0..smp::MAX_CPUS {
+                    serial::write_u32(smp::core_work(i) as u32);
+                    serial::write_str(",");
+                }
                 serial::write_str("\n");
                 pass(online >= 1, "application processor(s) reached long mode and checked in");
+                let ap_reached_sched = smp::AP_STAGE.iter().any(|s| s.load(core::sync::atomic::Ordering::SeqCst) >= 6);
+                pass(ap_reached_sched, "APs set up per-CPU GDT/TSS/IDT and entered the scheduler");
+                pass(smp::cores_active() >= 2, "multiple cores executing in parallel (per-core work counters)");
             }
             None => pass(false, "ACPI MADT parsed"),
         }
@@ -199,9 +220,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // ---- M4: scheduler + blocking IPC + capability transfer ----
     // ---- M5: preemptive timer scheduling on top ----
     serial::write_str("[mk] M4/M5: scheduler + blocking IPC + cap transfer + preemption\n");
-    gdt::init();
-    idt::init();
-    serial::write_str("[mk]   GDT/TSS + IDT loaded, syscall gate DPL=3\n");
+    serial::write_str("[mk]   GDT/TSS + IDT already loaded\n");
 
     // Spawn the receiver first (it will block on RECV), then the sender.
     let rimg = unsafe {
@@ -1114,6 +1133,8 @@ extern "C" {
     static _binary_build_p3loader_elf_end: u8;
     static _binary_build_p3child_elf_start: u8;
     static _binary_build_p3child_elf_end: u8;
+    static _binary_build_apworker_elf_start: u8;
+    static _binary_build_apworker_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

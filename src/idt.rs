@@ -141,6 +141,17 @@ pub fn init() {
     }
 }
 
+/// Load the (already-initialised) IDT on the current CPU. Used by APs.
+pub fn reload() {
+    unsafe {
+        let ptr = IdtPtr {
+            limit: (mem::size_of::<Idt>() - 1) as u16,
+            base: &raw const IDT as u64,
+        };
+        asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
+    }
+}
+
 /// Rust dispatcher called from isr_common with `frame` = current RSP.
 #[no_mangle]
 pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
@@ -149,6 +160,15 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
         0x80 => syscall(f),
         0x20 => {
             crate::clock::tick();
+            let me = crate::smp::this_cpu();
+            crate::percpu::bump_tick(me);
+            if me != 0 {
+                // AP: acknowledge its own LAPIC and service its own scheduler
+                // (preempt user code running on this core), then return.
+                unsafe { crate::smp::lapic_eoi() };
+                sched::preempt(f.cs & 3 == 3);
+                return;
+            }
             sched::wake_sleepers();
             // Deliver the timer IRQ (line 0) to any notification bound to it.
             if let Some(nid) = crate::object::notification_for_irq(0) {
@@ -184,7 +204,7 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
 
 fn syscall(f: &mut TrapFrame) {
     SYSCALLS.fetch_add(1, Ordering::SeqCst);
-    let tid = unsafe { sched::CURRENT };
+    let tid = sched::cur_tid();
     let num = f.rax;
     let ret: u64 = match num {
         SYS_LOG => {
@@ -248,6 +268,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xC107 {
                 sched::P3_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xE0A1 {
+                sched::AP_USER_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);

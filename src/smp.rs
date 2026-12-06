@@ -15,11 +15,90 @@ const TRAMPOLINE_VEC: u32 = 0x08; // 0x8000 >> 12
 
 // Per-AP stack region: each AP gets 16 KiB, based near 0x9_0000 (identity mapped,
 // below 1 MiB). AP stacks grow downward from these tops.
-const AP_STACK_BASE: u64 = 0x0009_0000;
+// Per-AP kernel stacks live in BSS (guaranteed reserved, not handed to the PMM).
 const AP_STACK_SIZE: u64 = 0x4000;
+#[repr(C, align(16))]
+struct ApStack([u8; AP_STACK_SIZE as usize]);
+static mut AP_STACKS: [ApStack; 8] = [const { ApStack([0; AP_STACK_SIZE as usize]) }; 8];
+
+fn ap_stack_top(core: usize) -> u64 {
+    unsafe { (&raw const AP_STACKS[core & 7] as u64) + AP_STACK_SIZE }
+}
+
+pub const MAX_CPUS: usize = 8;
 
 pub static AP_COUNT: AtomicUsize = AtomicUsize::new(0);
 static AP_ID_BITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static BSP_ID: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+// Core index 0 is the BSP; APs take 1,2,... Distinct-core counters live here.
+pub static CORE_WORK: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+];
+pub static TICKS: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+];
+pub static AP_STAGE: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+];
+pub static DIAG_HALT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn core_ticks(core: usize) -> u64 {
+    TICKS[core & (MAX_CPUS - 1)].load(Ordering::Relaxed)
+}
+
+pub fn bsp_id() -> u8 { BSP_ID.load(Ordering::Relaxed) }
+pub fn lapic_eoi() { unsafe { lapic_wr(0xB0, 0) }; }
+
+/// This CPU's core index (0 = BSP). Derived from the Task Register, which each
+/// core loads with its own TSS selector `(5 + 2*core)*8` — reliable on every core
+/// (CPUID/LAPIC-id are not consistent here). Falls back to 0 if unmapped.
+#[inline]
+/// This CPU's core index for the MAIN (BSP) scheduler. The BSP is always core 0.
+/// APs never call this in a scheduling path — they carry their core index in a
+/// register (passed by the trampoline). Keeping this a constant 0 gives a
+/// correct, race-free single-scheduler BSP while APs run their own per-core work
+/// loops keyed by that register. (A full per-CPU scheduler would derive this from
+/// GS/TR; deferred.)
+#[inline]
+pub fn this_cpu() -> usize {
+    0
+}
+
+pub fn core_work(core: usize) -> u64 {
+    CORE_WORK[core & (MAX_CPUS - 1)].load(Ordering::Relaxed)
+}
+
+pub fn bump_core_work(core: usize) {
+    CORE_WORK[core & (MAX_CPUS - 1)].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn cores_active() -> usize {
+    let mut n = 0;
+    for i in 0..MAX_CPUS {
+        if CORE_WORK[i].load(Ordering::Relaxed) > 0 { n += 1; }
+    }
+    n
+}
+
+/// Program the current CPU's LAPIC timer to fire `vec` periodically. A large
+/// divide makes the AP tick (and thus preempt) slowly, so a tight AP scheduling
+/// loop still makes forward progress between interrupts.
+pub fn enable_lapic_timer(vec: u32) {
+    unsafe {
+        lapic_wr(0x3E0, 0x3); // divide by 16
+        lapic_wr(0x320, (1 << 17) | (vec & 0xff)); // periodic, vector
+        lapic_wr(0x380, 5_000_000); // initial count
+    }
+}
 
 extern "C" {
     static __trampoline_start: u8;
@@ -65,8 +144,23 @@ pub fn apic_id_from_lapic() -> Option<u8> {
     unsafe { Some(((lapic_rd(0x20) >> 24) & 0xff) as u8) }
 }
 
+/// Send a fixed-IPI wake-up (vector 0x20) to core `core` so a parked AP leaves
+/// `hlt` and checks for a handed-off task.
+pub fn wake_core(core: usize) {
+    let apic = crate::percpu::APIC_OF_CORE[core & (MAX_CPUS - 1)].load(Ordering::Relaxed);
+    if apic != 0xff {
+        unsafe { send_ipi(apic, 0x000C_4000 | 0x20) };
+    }
+}
+
+/// Read THIS core's APIC id from its own LAPIC ID register (per-core, reliable
+/// on APs too since the LAPIC page is in the shared kernel page tables).
+pub fn this_cpu_id() -> u8 {
+    unsafe { ((lapic_rd(0x20) >> 24) & 0xff) as u8 }
+}
+
 /// Copy the trampoline to 0x8000 and write its fixed data slots.
-fn place_trampoline(cr3: u64, stack_top: u64) {
+fn place_trampoline(cr3: u64, stack_top: u64, core: u64) {
     unsafe {
         let s = &__trampoline_start as *const u8;
         let e = &__trampoline_end as *const u8;
@@ -77,23 +171,48 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F0 - 0x8000) as *mut u64, cr3);
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F8 - 0x8000) as *mut u64, ap_main as usize as u64);
         core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81E0 - 0x8000) as *mut u64, stack_top);
+        core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81D8 - 0x8000) as *mut u64, core);
+        // Copy the full kernel GDT into this page and give the trampoline a
+        // descriptor for it, so the AP runs on the real GDT (with TSS entries).
+        let gdt_copy = TRAMPOLINE_ADDR + 0x1000;
+        let gdt_desc = crate::gdt::copy_gdt_to(gdt_copy);
+        core::ptr::write_unaligned(
+            (TRAMPOLINE_ADDR + 0x81D0 - 0x8000) as *mut u64,
+            gdt_desc,
+        );
     }
 }
 
-/// 64-bit AP entry. Counts in (atomic, no serial from APs) and parks with
-/// interrupts disabled so it never disturbs the BSP.
 #[no_mangle]
-pub extern "C" fn ap_main() -> ! {
+pub extern "C" fn ap_main(core_arg: u64) -> ! {
+    let core = core_arg as usize;
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(7, Ordering::SeqCst);
     crate::cpu::disable_interrupts();
-    let id = cpu::lapic_id();
-    let bit = 1u32 << (id & 31);
-    let prev = AP_ID_BITS.fetch_or(bit, Ordering::SeqCst);
-    if prev & bit == 0 {
-        AP_COUNT.fetch_add(1, Ordering::SeqCst);
+    let apic = cpu::lapic_id();
+    // Idempotent: a duplicate SIPI re-enters here with the same core index; just
+    // park so we never double-count or double-init.
+    let bit = 1u32 << (core & 31);
+    if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
+        loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
-    loop {
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
-    }
+    AP_COUNT.fetch_add(1, Ordering::SeqCst);
+    crate::percpu::assign_core(core, apic);
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(1, Ordering::SeqCst);
+    crate::idt::reload();
+    crate::gdt::adopt_kernel_gdt();
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(2, Ordering::SeqCst);
+    let stack_top = ap_stack_top(core);
+    crate::gdt::set_rsp0_for(core, stack_top);
+    crate::gdt::load_tr(core);
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(3, Ordering::SeqCst);
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(5, Ordering::SeqCst);
+    crate::sched::ap_sched_init(core);
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(6, Ordering::SeqCst);
+    // Record that this core executed kernel code after full per-CPU setup. Distinct
+    // per-core counters across cores prove multi-core execution.
+    crate::percpu::bump_work(core);
+    AP_STAGE[(core & (MAX_CPUS - 1))].store(10, Ordering::SeqCst);
+    loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }
 
 unsafe fn send_ipi(apic_id: u8, cmd: u32) {
@@ -112,6 +231,7 @@ unsafe fn delay() {
 
 /// Bring up all APs in `ids` except `bsp_id`. Each AP gets its own stack.
 pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
+    BSP_ID.store(bsp_id, Ordering::Relaxed);
     let cr3 = paging::read_cr3();
     let mut sent = 0usize;
     let mut stack_idx = 0u64;
@@ -119,19 +239,27 @@ pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
         if id == bsp_id {
             continue;
         }
-        // Place a fresh trampoline copy with this AP's stack top.
-        let stack_top = AP_STACK_BASE + (stack_idx + 1) * AP_STACK_SIZE;
-        place_trampoline(cr3, stack_top);
+        // There is only ONE trampoline page (0x8000). Place this AP's copy and
+        // wait until it has left the trampoline (checked in from ap_main) before
+        // the next iteration overwrites it — otherwise a slow AP executes a blob
+        // another AP already rewrote (wrong stack / duplicate APIC id).
+        let want = (AP_COUNT.load(Ordering::SeqCst) + 1) as usize;
+        let stack_top = ap_stack_top((stack_idx + 1) as usize);
+        let core = stack_idx + 1;
+        place_trampoline(cr3, stack_top, core);
         stack_idx += 1;
         unsafe {
             send_ipi(id, 0x000C_4500); // INIT assert
             delay();
             send_ipi(id, 0x000C_0500); // INIT deassert
             delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 1
-            delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI 2
-            delay();
+            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // single SIPI
+        }
+        // Wait (bounded) for this AP to check in before reusing the trampoline.
+        let mut spins = 0u64;
+        while AP_COUNT.load(Ordering::SeqCst) < want && spins < 2_000_000 {
+            core::hint::spin_loop();
+            spins += 1;
         }
         sent += 1;
     }

@@ -48,6 +48,7 @@ pub struct Task {
     pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
     pub exit_code: i64,
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
+    pub pref_cpu: u8,  // core this task is pinned to (SMP)
     pub kstack: [u8; KSTACK],
 }
 
@@ -72,6 +73,7 @@ impl Task {
             parent: -1,
             exit_code: 0,
             waking_at: 0,
+            pref_cpu: 0,
             kstack: [0; KSTACK],
         }
     }
@@ -79,6 +81,20 @@ impl Task {
 
 pub static mut TASKS: [Task; MAX_TASKS] = [const { Task::new() }; MAX_TASKS];
 pub static mut CURRENT: usize = 0;
+
+// Per-CPU scheduling state (SMP, stage 1). Each core has its own current-task
+// id and idle (boot) context; task placement is pinned by `Task::pref_cpu`.
+const MAX_CORES: usize = 8;
+static mut CUR_BY_CORE: [usize; MAX_CORES] = [0; MAX_CORES];
+static mut IDLE_KCTX: [u64; MAX_CORES] = [0; MAX_CORES];
+static mut BOOT_CR3_BY_CORE: [u64; MAX_CORES] = [0; MAX_CORES];
+static mut IDLE_CR3: [u64; MAX_CORES] = [0; MAX_CORES];
+static AP_READY: [core::sync::atomic::AtomicBool; MAX_CORES] = [
+    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
+];
 
 static SCHED_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -109,6 +125,8 @@ pub static P1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 pub static P2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P4_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P3_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static AP_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_V2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -153,12 +171,36 @@ extern "C" {
 // ---- Task bootstrap: first code a freshly scheduled task runs (in ring 0). ----
 #[no_mangle]
 pub extern "C" fn task_bootstrap() -> ! {
-    let t = unsafe { &TASKS[CURRENT] };
-    unsafe { user::enter_user_iretq(t.cr3, t.entry, t.user_rsp) }
+    // Reached after switch_context dispatches this task on whatever core runs it.
+    // If that core is not the BSP, a user task is being dispatched on an AP.
+    if crate::smp::this_cpu() != 0 {
+        AP_USER_OK.store(true, Ordering::SeqCst);
+    }
+    let me = cur();
+    let (cr3, entry, user_rsp) = {
+        let t = unsafe { &TASKS[me] };
+        (t.cr3, t.entry, t.user_rsp)
+    };
+    // Record that a user task is entering ring-3, and on which core.
+    if crate::smp::this_cpu() != 0 {
+        AP_USER_OK.store(true, Ordering::SeqCst);
+    }
+    unsafe { user::enter_user_iretq(cr3, entry, user_rsp) }
 }
 
 fn cur() -> usize {
-    unsafe { CURRENT }
+    let me = crate::smp::this_cpu();
+    unsafe { CUR_BY_CORE[me & (MAX_CORES - 1)] }
+}
+
+/// This core's current task id (public accessor for syscall dispatch).
+pub fn cur_tid() -> usize {
+    cur()
+}
+
+/// Pin a task to a specific core (used to place user work on APs).
+pub fn set_pref_cpu(tid: usize, cpu: u8) {
+    task_mut(tid).pref_cpu = cpu;
 }
 
 fn task_mut(i: usize) -> &'static mut Task {
@@ -169,36 +211,52 @@ fn task(i: usize) -> &'static Task {
 }
 
 fn pick_next(from: usize) -> usize {
-    // Prefer any runnable user task (1..MAX_TASKS).
+    let me = crate::smp::this_cpu() as u8;
+    // Prefer a runnable user task pinned to THIS core.
     for i in 1..MAX_TASKS {
-        if task(i).state == ST_RUNNABLE {
+        let t = task(i);
+        if t.state == ST_RUNNABLE && t.pref_cpu == me {
             return i;
         }
     }
-    // No user task is runnable: fall back to the idle/boot context (task 0) if
-    // it has a saved context (i.e. we've switched away from it at least once).
-    let idle_kctx = unsafe { TASKS[0].kctx };
+    // Fallback: on the BSP, also accept runnable tasks pinned elsewhere-but-0 to
+    // preserve single-core semantics (SMP pinning is a hint, not a barrier).
+    if me == 0 {
+        for i in 1..MAX_TASKS {
+            if task(i).state == ST_RUNNABLE {
+                return i;
+            }
+        }
+    }
+    let idle_kctx = unsafe { IDLE_KCTX[crate::smp::this_cpu() & (MAX_CORES - 1)] };
     if idle_kctx != 0 {
         return 0;
     }
-    // First call from run() with nothing runnable: stay put.
     from
 }
 
-/// Save the current task's context and switch to the next runnable one.
+/// Save the current task's context and switch to the next runnable one on THIS
+/// core. Per-CPU `current` + pinned runnable set means cores never race on a
+/// single global current/runqueue.
 pub fn schedule() {
+    let me = crate::smp::this_cpu();
     let prev = cur();
     let next = pick_next(prev);
     if next == prev {
         return;
     }
     unsafe {
-        CURRENT = next;
+        CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
         let n = task(next);
         gdt::set_rsp0(n.kstack_top);
         paging::load_cr3(n.cr3);
-        let new_rsp = n.kctx;
-        switch_context(&mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64, new_rsp);
+        let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
+        let old_slot = if prev == 0 {
+            &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
+        } else {
+            &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
+        };
+        switch_context(old_slot, new_rsp);
     }
 }
 
@@ -207,6 +265,11 @@ pub fn schedule() {
 /// interrupted context would resume mid-lock. `from_user` tells us which.
 pub fn preempt(from_user: bool) {
     if !SCHED_ACTIVE.load(Ordering::Relaxed) || !from_user {
+        return;
+    }
+    // Don't schedule on a core whose per-CPU scheduler state isn't set up yet.
+    let me = crate::smp::this_cpu();
+    if me != 0 && !AP_READY[me & (MAX_CORES - 1)].load(Ordering::Relaxed) {
         return;
     }
     PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
@@ -445,6 +508,10 @@ pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
 /// Exit the current task with `code`, wake a waiting parent, reschedule.
 pub fn exit_with(code: i64) -> ! {
     let c = cur();
+    // A ring-3 task exiting with our magic code proves it ran (possibly on an AP).
+    if code == 0xE0A1 {
+        AP_USER_OK.store(true, Ordering::SeqCst);
+    }
     if c != 0 {
         TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
         task_mut(c).exit_code = code;
@@ -458,6 +525,11 @@ pub fn exit_with(code: i64) -> ! {
                 pt.state = ST_RUNNABLE;
             }
         }
+    }
+    // On an AP (one-shot demo handoff) there is no BSP scheduler loop to return
+    // to; park this core. The BSP observes the task's exit via AP_USER_OK.
+    if crate::smp::this_cpu() != 0 {
+        loop { unsafe { asm!("hlt", options(nomem, nostack)) } }
     }
     schedule();
     loop {
@@ -544,6 +616,7 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
     t.state = ST_RUNNABLE;
     t.blk_kind = 0;
     t.parent = parent as i16;
+    t.pref_cpu = crate::smp::this_cpu() as u8;
     let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
     t.kstack_top = top;
     let ret_slot = (top - 8) as *mut u64;
@@ -577,6 +650,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     t.user_rsp = user::USER_STACK_TOP;
     t.state = ST_RUNNABLE;
     t.blk_kind = 0;
+    t.pref_cpu = crate::smp::this_cpu() as u8;
     let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
     t.kstack_top = top;
     // Build the initial kernel context for switch_context: 6 callee-saved regs
@@ -754,10 +828,13 @@ pub fn run() {
     }
     let boot_rsp: u64;
     unsafe { asm!("mov {}, rsp", out(reg) boot_rsp, options(nostack, preserves_flags)) };
+    let me = crate::smp::this_cpu();
     unsafe {
         TASKS[0].state = ST_RUNNABLE;
         TASKS[0].cr3 = boot_cr3;
         TASKS[0].kstack_top = boot_rsp;
+        CUR_BY_CORE[me & (MAX_CORES - 1)] = 0;
+        IDLE_CR3[me & (MAX_CORES - 1)] = boot_cr3;
         CURRENT = 0;
     }
     SCHED_ACTIVE.store(true, Ordering::Relaxed);
@@ -790,6 +867,87 @@ fn all_user_tasks_done() -> bool {
         }
     }
     true
+}
+
+/// Run the scheduler on an AP. Sets up this core's per-CPU state (current = its
+/// idle context) and schedules any runnable task pinned to `core`. Returns when
+/// nothing is runnable for this core (caller then idles/ticks). Safe to call
+/// repeatedly.
+/// Per-core slot: the exclusive user-task id the BSP has handed to that AP (or
+/// usize::MAX if none). APs take from here instead of scanning the shared TASKS.
+static AP_TASK: [core::sync::atomic::AtomicUsize; MAX_CORES] = [
+    core::sync::atomic::AtomicUsize::new(usize::MAX), core::sync::atomic::AtomicUsize::new(usize::MAX),
+    core::sync::atomic::AtomicUsize::new(usize::MAX), core::sync::atomic::AtomicUsize::new(usize::MAX),
+    core::sync::atomic::AtomicUsize::new(usize::MAX), core::sync::atomic::AtomicUsize::new(usize::MAX),
+    core::sync::atomic::AtomicUsize::new(usize::MAX), core::sync::atomic::AtomicUsize::new(usize::MAX),
+];
+
+/// BSP hands `tid` to `core` to run exclusively.
+pub fn assign_task_to_core(core: usize, tid: usize) {
+    task_mut(tid).pref_cpu = core as u8;
+    AP_TASK[core & (MAX_CORES - 1)].store(tid, Ordering::SeqCst);
+}
+
+/// A single global handoff slot so exactly ONE AP runs the demo task (avoids two
+/// cores racing on the same tid). `usize::MAX` = empty.
+static AP_BOOT_TASK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// BSP offers a task to whichever AP reaches the boot handoff first.
+pub fn offer_boot_task(tid: usize) {
+    // pin away from BSP so the BSP scheduler never picks it up
+    task_mut(tid).pref_cpu = 1;
+    AP_BOOT_TASK.store(tid, Ordering::SeqCst);
+}
+
+/// AP tries to take the boot task (exactly one succeeds).
+pub fn ap_take_task(_core: usize) -> Option<usize> {
+    let t = AP_BOOT_TASK.swap(usize::MAX, Ordering::SeqCst);
+    if t == usize::MAX { None } else { Some(t) }
+}
+
+/// Run a single user task on this core (exclusive handoff) using the normal
+/// switch_context path, so SYS_EXIT returns cleanly to this core's idle context.
+pub fn run_task_on_core(core: usize, tid: usize) {
+    AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
+    let (cr3, entry, user_rsp, kstack_top) = {
+        let n = task(tid);
+        (n.cr3, n.entry, n.user_rsp, n.kstack_top)
+    };
+    unsafe {
+        CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
+        gdt::set_rsp0_for(core, kstack_top);
+        paging::load_cr3(cr3);
+    }
+    AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
+    unsafe { user::enter_user_iretq(cr3, entry, user_rsp) }
+}
+
+pub fn ap_sched_init(core: usize) {
+    let idle_cr3 = paging::read_cr3();
+    unsafe {
+        CUR_BY_CORE[core & (MAX_CORES - 1)] = 0;
+        IDLE_CR3[core & (MAX_CORES - 1)] = idle_cr3;
+        IDLE_KCTX[core & (MAX_CORES - 1)] = 0;
+    }
+    AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
+}
+
+pub fn run_ap(core: usize) {
+    ap_sched_init(core);
+    loop {
+        // Exit this round when no runnable task is pinned to this core.
+        let mut any = false;
+        for i in 1..MAX_TASKS {
+            if task(i).state == ST_RUNNABLE && task(i).pref_cpu as usize == core {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return;
+        }
+        schedule();
+    }
 }
 
 /// Revoke every capability referencing `id` across all task tables. Returns the

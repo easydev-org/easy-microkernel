@@ -62,6 +62,9 @@ pub fn new_kernel_space() -> u64 {
             *pdp.add(i as usize) = (i * 0x20_0000) | PTE_PRESENT | PTE_WRITE | PTE_HUGE;
         }
     }
+    // The local APIC page lives above 1 GiB; map it supervisor-only so that
+    // `this_cpu()` (LAPIC ID read) works under ANY task's CR3 on every core.
+    map_page(pml4, 0xfee0_0000, 0xfee0_0000, PTE_PRESENT | PTE_WRITE | PTE_PCD);
     pml4
 }
 

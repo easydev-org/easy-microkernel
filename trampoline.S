@@ -3,7 +3,8 @@
  * (differences of labels in the same section), avoiding high-address relocations.
  *
  * BSP writes (absolute, before SIPI):
- *   0x81F0 = CR3,  0x81F8 = 64-bit entry (ap_main),  0x81E0 = stack top.
+ *   0x81F0 = CR3,  0x81F8 = 64-bit entry (ap_main),  0x81E0 = stack top,
+ *   0x81D8 = core index,  0x81D0 = address of the kernel GDT pointer.
  */
 
     .set TBASE, 0x8000
@@ -44,17 +45,21 @@ tramp32:
     orl $0x80000001, %eax
     movl %eax, %cr0
 
+    /* Enter 64-bit on selector 0x08, which we set to be a 64-bit code segment
+       in BOTH this mini-GDT and the kernel GDT. That way ap_main can later load
+       the full kernel GDT (with TSS entries) WITHOUT reloading CS=0x08. */
     lgdt (TBASE + gdt64_desc - trampoline_start)
-    ljmpl $0x18, $(TBASE + tramp64 - trampoline_start)
+    ljmpl $0x08, $(TBASE + tramp64 - trampoline_start)
 
     .code64
 tramp64:
-    movw $0x20, %ax
+    movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
     movq (TBASE + 0x1E0), %rsp
     xorq %rbp, %rbp
+    movq (TBASE + 0x1D8), %rdi   /* core index for this AP */
     movq (TBASE + 0x1F8), %rax
     call *%rax
 1:  cli
@@ -76,11 +81,9 @@ gdt64_desc:
     .word gdt64_end - gdt64 - 1
     .long (TBASE + gdt64 - trampoline_start)
 gdt64:
-    .quad 0x0000000000000000
-    .quad 0x0000000000000000
-    .quad 0x0000000000000000
-    .quad 0x00209A0000000000
-    .quad 0x0000920000000000
+    .quad 0x0000000000000000          /* 0x00 null */
+    .quad 0x00AF9A000000FFFF          /* 0x08 64-bit code (same as kernel KCODE) */
+    .quad 0x00CF92000000FFFF          /* 0x10 kernel data (same as kernel KDATA) */
 gdt64_end:
 
     .global trampoline_end
