@@ -39,9 +39,10 @@ pub struct Task {
     pub blk_ep: u64,
     pub blk_kind: u8, // 0 none, 1 send, 2 recv
     pub result: u64,
-    // pending delivered capability (sender -> receiver)
+    // pending delivered capabilities (sender -> receiver)
     pub has_cap: bool,
     pub pend_cap: Cap,
+    pub pend_caps: CapXfer,
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub last_recv_slot: i16, // slot of the most recently received transferred cap
     pub kstack: [u8; KSTACK],
@@ -62,6 +63,7 @@ impl Task {
             result: 0,
             has_cap: false,
             pend_cap: crate::cap::EMPTY_CAP,
+            pend_caps: EMPTY_XFER,
             last_obj: 0,
             last_recv_slot: -1,
             kstack: [0; KSTACK],
@@ -91,6 +93,7 @@ pub static BLK_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::A
 pub static FSDISK_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static MOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static DYMOUNT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static HANDLE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -236,17 +239,34 @@ fn wake(tid: usize) {
 
 // ---- Rendezvous endpoints (kernel-managed mailboxes, one outstanding msg). ----
 const MAX_EP: usize = 8;
+pub const MAX_XFER_CAPS: usize = 4;
+#[derive(Clone, Copy)]
+pub struct CapXfer {
+    pub caps: [Cap; MAX_XFER_CAPS],
+    pub n: usize,
+}
+impl CapXfer {
+    pub const fn empty() -> Self {
+        CapXfer { caps: [crate::cap::EMPTY_CAP; MAX_XFER_CAPS], n: 0 }
+    }
+    pub fn push(&mut self, c: Cap) {
+        if self.n < MAX_XFER_CAPS {
+            self.caps[self.n] = c;
+            self.n += 1;
+        }
+    }
+}
+const EMPTY_XFER: CapXfer = CapXfer { caps: [crate::cap::EMPTY_CAP; MAX_XFER_CAPS], n: 0 };
 
 #[derive(Clone, Copy)]
 struct Rend {
     sender: isize,   // -1 none, else tid
     receiver: isize, // -1 none, else tid
     msg: u64,
-    has_cap: bool,
-    cap: Cap,
+    xfer: CapXfer,
 }
 
-const EMPTY_REND: Rend = Rend { sender: -1, receiver: -1, msg: 0, has_cap: false, cap: crate::cap::EMPTY_CAP };
+const EMPTY_REND: Rend = Rend { sender: -1, receiver: -1, msg: 0, xfer: EMPTY_XFER };
 static mut EPS: [Rend; MAX_EP] = [EMPTY_REND; MAX_EP];
 
 fn ep(idx: u64) -> &'static mut Rend {
@@ -266,9 +286,43 @@ fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {
     false
 }
 
-/// send(ep, word, optional cap to transfer). Blocks until a receiver arrives.
+/// Install a set of transferred caps into a task's table; record the first slot.
+fn install_xfer(tid: usize, xfer: &CapXfer, from: usize) {
+    let rt = task_mut(tid);
+    let mut first = -1i16;
+    for i in 0..xfer.n {
+        let c = xfer.caps[i];
+        if c.kind == ObjKind::Empty {
+            continue;
+        }
+        if let Some(slot) = rt.caps.mint(c.kind, c.rights, from as u64) {
+            if first < 0 {
+                first = slot as i16;
+            }
+            if c.kind == ObjKind::Endpoint(3) {
+                LAST_RECV_TRANSFER_OK.store(true, Ordering::SeqCst);
+            }
+        }
+        CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
+    }
+    if first >= 0 {
+        rt.last_recv_slot = first;
+        rt.has_cap = true;
+    }
+}
+
+/// send(ep, word, optional single cap). Blocks until a receiver arrives.
 pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
-    // capability-checked: need SEND (and GRANT if transferring a cap).
+    let mut x = EMPTY_XFER;
+    if let Some(c) = cap {
+        x.caps[0] = c;
+        x.n = 1;
+    }
+    send_multi(tid, idx, word, x);
+}
+
+/// send with up to MAX_XFER_CAPS capabilities attached. Blocks until a receiver.
+pub fn send_multi(tid: usize, idx: u64, word: u64, xfer: CapXfer) {
     if !check_ep_cap(tid, idx, Rights::SEND) {
         serial::write_str("[mk]   IPC denied: no SEND cap for ep ");
         serial::write_u32(idx as u32);
@@ -279,18 +333,9 @@ pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
     if e.receiver >= 0 {
         let rid = e.receiver as usize;
         e.receiver = -1;
-        let rt = task_mut(rid);
-        rt.result = word;
-        if let Some(c) = cap {
-            // install derived cap in receiver (no amplification; keep rights).
-            if let Some(slot) = rt.caps.mint(c.kind, c.rights, tid as u64) {
-                rt.last_recv_slot = slot as i16;
-            }
-            rt.has_cap = true;
-            CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
-            if c.kind == ObjKind::Endpoint(3) {
-                LAST_RECV_TRANSFER_OK.store(true, Ordering::SeqCst);
-            }
+        task_mut(rid).result = word;
+        if xfer.n > 0 {
+            install_xfer(rid, &xfer, tid);
         }
         wake(rid);
         IPC_MSGS.fetch_add(1, Ordering::SeqCst);
@@ -298,14 +343,13 @@ pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
     }
     e.sender = tid as isize;
     e.msg = word;
-    e.has_cap = cap.is_some();
-    e.cap = cap.unwrap_or(crate::cap::EMPTY_CAP);
+    e.xfer = xfer;
     block_current(idx, 1);
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
 }
 
-/// recv(ep) -> word. Blocks until a sender arrives; installs any transferred cap.
+/// recv(ep) -> word. Blocks until a sender arrives; installs any transferred caps.
 pub fn recv(tid: usize, idx: u64) -> u64 {
     if !check_ep_cap(tid, idx, Rights::RECV) {
         serial::write_str("[mk]   IPC denied: no RECV cap for ep ");
@@ -318,19 +362,10 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
         let sid = e.sender as usize;
         e.sender = -1;
         let word = e.msg;
-        if e.has_cap {
-            let c = e.cap;
-            let rt = task_mut(tid);
-            if let Some(slot) = rt.caps.mint(c.kind, c.rights, sid as u64) {
-                rt.last_recv_slot = slot as i16;
-            }
-            e.has_cap = false;
-            CAPS_TRANSFERRED.fetch_add(1, Ordering::SeqCst);
-            // Record whether the receiver now holds an ep3 SEND cap (the one
-            // the M6 sender transfers), for the demo assertion.
-            if c.kind == ObjKind::Endpoint(3) {
-                LAST_RECV_TRANSFER_OK.store(true, Ordering::SeqCst);
-            }
+        if e.xfer.n > 0 {
+            let x = e.xfer;
+            install_xfer(tid, &x, sid);
+            e.xfer = EMPTY_XFER;
         }
         wake(sid);
         IPC_MSGS.fetch_add(1, Ordering::SeqCst);
@@ -340,7 +375,6 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
     block_current(idx, 2);
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-    // woken by a sender that filled our result + cap
     let t = task(tid);
     t.result
 }

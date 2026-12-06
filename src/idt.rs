@@ -92,6 +92,7 @@ pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
 pub const SYS_BLK_READ: u64 = 31; // read a disk sector into a shared page via a Block cap
 pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
+pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -213,6 +214,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0x81A0 {
                 sched::DYMOUNT_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0x8401 {
+                sched::HANDLE_OK.store(true, Ordering::SeqCst);
             }
             0
         }
@@ -386,6 +390,22 @@ fn syscall(f: &mut TrapFrame) {
                 u64::MAX
             }
         }
+        SYS_SEND_CAPS => {
+            // rdi=ep, rsi=word, rdx=user ptr to array of u64 cap slots, rcx=count.
+            let ep = f.rdi;
+            let word = f.rsi;
+            let ptr = f.rdx as *const u64;
+            let count = (f.rcx as usize).min(sched::MAX_XFER_CAPS);
+            let mut x = sched::CapXfer::empty();
+            for i in 0..count {
+                let slot = unsafe { *ptr.add(i) } as usize;
+                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                    x.push(c);
+                }
+            }
+            sched::send_multi(tid, ep, word, x);
+            0
+        }
         SYS_CAP_LAST => {
             let s = unsafe { sched::TASKS[tid].last_recv_slot };
             if s < 0 { u64::MAX } else { s as u64 }
@@ -394,13 +414,14 @@ fn syscall(f: &mut TrapFrame) {
             // rdi = kind_tag (0=endpoint,1=sharedpage,2=block), rsi = id.
             let tag = f.rdi;
             let id = f.rsi;
+            let any = id == u64::MAX;
             let mut found = u64::MAX;
             for slot in 0..crate::cap::MAX_SLOTS {
                 if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
                     let m = match (tag, c.kind) {
-                        (0, crate::cap::ObjKind::Endpoint(x)) => x == id,
-                        (1, crate::cap::ObjKind::SharedPage(x)) => x == id,
-                        (2, crate::cap::ObjKind::Block(x)) => x == id,
+                        (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
+                        (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
+                        (2, crate::cap::ObjKind::Block(x)) => any || x == id,
                         _ => false,
                     };
                     if m {

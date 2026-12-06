@@ -612,10 +612,16 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "one client mounted two different fs servers via different capability sets",
     );
 
-    // M22: dynamic mount by capability transfer. The client has NO data-page cap
-    // at spawn; a mount server transfers one over IPC at runtime.
-    serial::write_str("[mk] M22: dynamic mount via IPC capability transfer\n");
+    // M23: transfer a COMPLETE fs handle (3 caps) in one IPC message. A client
+    // that only had mount-server access gains a page + ep50 SEND + ep51 RECV, then
+    // talks directly to the easyfs server it just got access to.
+    serial::write_str("[mk] M23: transfer a complete fs handle (multi-cap message)\n");
     {
+        let fs_img = unsafe {
+            let s = &_binary_build_fsdisk_elf_start as *const u8;
+            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
         let ms_img = unsafe {
             let s = &_binary_build_mountsrv_elf_start as *const u8;
             let e = &_binary_build_mountsrv_elf_end as *const u8;
@@ -626,26 +632,38 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let e = &_binary_build_mountclient_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
+        let fs = sched::spawn(fs_img).expect("spawn easyfs server");
         let ms = sched::spawn(ms_img).expect("spawn mount server");
         let mc = sched::spawn(mc_img).expect("spawn mount client");
-        let page = object::create(object::ObjType::SharedPage).expect("mount resource page");
-        // Server: slot1=page, slot2=ep70 RECV, slot3=ep71 SEND.
+
+        let blk = object::create(object::ObjType::Block).expect("m23 blk");
+        let page = object::create(object::ObjType::SharedPage).expect("m23 page");
+
+        // easyfs server: slot1=Block, slot2=page, slot3=ep50 RECV, slot4=ep51 SEND.
+        sched::give_cap(fs, ObjKind::Block(blk), Rights::READ, 0);
+        sched::give_cap(fs, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(50), Rights::RECV, 0);
+        sched::give_cap(fs, ObjKind::Endpoint(51), Rights::SEND, 0);
+        // mount server: slot1=page, slot2=ep50 SEND, slot3=ep51 RECV,
+        //               slot4=ep70 RECV, slot5=ep71 SEND.
         sched::give_cap(ms, ObjKind::SharedPage(page), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(ms, ObjKind::Endpoint(50), Rights::SEND, 0);
+        sched::give_cap(ms, ObjKind::Endpoint(51), Rights::RECV, 0);
         sched::give_cap(ms, ObjKind::Endpoint(70), Rights::RECV, 0);
         sched::give_cap(ms, ObjKind::Endpoint(71), Rights::SEND, 0);
-        // Client: slot1=ep70 SEND, slot2=ep71 RECV. NO page cap at spawn.
+        // client: slot1=ep70 SEND, slot2=ep71 RECV. NO page / fs caps at spawn.
         sched::give_cap(mc, ObjKind::Endpoint(70), Rights::SEND, 0);
         sched::give_cap(mc, ObjKind::Endpoint(71), Rights::RECV, 0);
         pass(
-            !sched::holds_obj_cap(mc, page),
-            "mount client has NO resource page cap at spawn",
+            !sched::holds_obj_cap(mc, page) && sched::find_endpoint_cap(mc, 50, Rights::SEND).is_none(),
+            "client starts with no fs page or fs endpoint caps",
         );
-        serial::write_str("[mk]   dynamic mount session:\n");
+        serial::write_str("[mk]   handle-transfer session:\n");
         sched::run();
     }
     pass(
-        sched::DYMOUNT_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "client acquired a resource capability at runtime via IPC transfer",
+        sched::HANDLE_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "client received a 3-cap fs handle and used it directly",
     );
 
     // ---- M1 primitives: capability table + endpoint IPC ----

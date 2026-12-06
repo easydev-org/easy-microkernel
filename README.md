@@ -34,6 +34,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M19** | Disk-backed filesystem server: parses an easyfs on-disk format from real disk sectors and serves files over the *same* IPC — a swappable fs server | ✅ |
 | **M20** | fs protocol carries metadata: `ls` reads directory names from the on-disk table (not client-side constants); cat returns name too | ✅ |
 | **M21** | Multiple FS servers coexist: one client mounts both a disk easyfs and an in-memory memfs, selected purely by capability set | ✅ |
+| **M23** | Multi-cap message: a mount server transfers a complete fs handle (data page + req/reply endpoint caps) in one IPC message | ✅ |
 
 ## Layout
 
@@ -250,6 +251,12 @@ RUST-MK-M1-OK
   endpoint caps + data page; a `mount` request (`-3`) returns the fs type name. No
   global mount table, no VFS singleton: which filesystem you see is decided purely
   by which capabilities you hold.
+- **Multi-capability messages (M23):** an IPC message can carry up to
+  `MAX_XFER_CAPS` (4) capabilities. A mount server uses this to transfer a whole
+  filesystem handle — the shared data page plus the request-SEND and reply-RECV
+  endpoint caps — in one message, so a client that started with only mount-server
+  access ends up able to talk to the filesystem directly. This is the practical
+  form of "dynamic mount by capability transfer".
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -310,5 +317,9 @@ RUST-MK-M1-OK
   easyfs server *and* an in-memory memfs server at once, distinguished purely by
   which capability set (endpoints + data pages) it was granted; a `mount` request
   reports each fs type.
-- **Next**: a write path + allocation; virtio-net server; capability-aware mount
-  table so a shell can `cd`/`mount` dynamically.
+- ~~**M23**~~: ✅ multi-capability IPC message — an IPC message can carry up to 4
+  capabilities, and a mount server transfers a complete filesystem handle (data
+  page + request-SEND + reply-RECV endpoint caps) in a single message; a client
+  that started with only mount access gains and uses a full fs connection.
+- **Next**: a write path + allocation; virtio-net server; per-message cap transfer
+  limits raised + a real mount table keyed by name.
