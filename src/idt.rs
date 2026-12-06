@@ -84,11 +84,8 @@ pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
 pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
-pub const SYS_TOPO_APPLY: u64 = 23; // declaratively reconcile capability topology
 pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` into self
 pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the console (shell)
-pub const SYS_TOPO_SWITCH: u64 = 28; // apply a plan and record it as a new generation
-pub const SYS_TOPO_ROLLBACK: u64 = 29; // roll back to the previous generation
 pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
@@ -183,29 +180,6 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
 }
 
 /// Parse a user grant descriptor array into a Plan. Returns None if malformed.
-fn parse_plan(ptr: *const u64, n: usize) -> Option<crate::topology::Plan> {
-    if n > crate::topology::MAX_GRANTS {
-        return None;
-    }
-    let mut plan = crate::topology::Plan::empty();
-    for i in 0..n {
-        let base = unsafe { ptr.add(i * 4) };
-        let tid_raw = unsafe { *base } as usize;
-        let tid = if tid_raw == 0xFFFF { unsafe { sched::CURRENT } } else { tid_raw };
-        let kind_tag = unsafe { *base.add(1) };
-        let id = unsafe { *base.add(2) };
-        let rights = crate::cap::Rights(unsafe { *base.add(3) } as u8);
-        let kind = if kind_tag == 0 {
-            crate::cap::ObjKind::Endpoint(id)
-        } else {
-            crate::cap::ObjKind::SharedPage(id)
-        };
-        if !plan.push(crate::topology::Grant::new(tid, kind, rights)) {
-            return None;
-        }
-    }
-    Some(plan)
-}
 
 fn syscall(f: &mut TrapFrame) {
     SYSCALLS.fetch_add(1, Ordering::SeqCst);
@@ -262,6 +236,15 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xB004 {
                 sched::P4_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xD101 {
+                sched::TOPO_V1_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xD102 {
+                sched::TOPO_IDEM_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xD103 {
+                sched::TOPO_V2_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -421,8 +404,6 @@ fn syscall(f: &mut TrapFrame) {
             // table, returning the cap slot (or u64::MAX on failure).
             let ty = match f.rdi {
                 0 => crate::object::ObjType::Endpoint,
-                2 => crate::object::ObjType::Block,
-                3 => crate::object::ObjType::Net,
                 5 => crate::object::ObjType::Notification,
                 _ => crate::object::ObjType::SharedPage,
             };
@@ -432,8 +413,6 @@ fn syscall(f: &mut TrapFrame) {
                     let kind = match ty {
                         crate::object::ObjType::Endpoint => crate::cap::ObjKind::Endpoint(id),
                         crate::object::ObjType::SharedPage => crate::cap::ObjKind::SharedPage(id),
-                        crate::object::ObjType::Block => crate::cap::ObjKind::Block(id),
-                        crate::object::ObjType::Net => crate::cap::ObjKind::Net(id),
                         crate::object::ObjType::Device => crate::cap::ObjKind::Device(id),
                         crate::object::ObjType::SharedRegion => crate::cap::ObjKind::SharedRegion(id),
                         crate::object::ObjType::Notification => crate::cap::ObjKind::Notification(id),
@@ -501,38 +480,6 @@ fn syscall(f: &mut TrapFrame) {
                 i += 1;
             }
             0
-        }
-        SYS_TOPO_APPLY => {
-            // rdi = user pointer to an array of grants, rsi = grant count.
-            // Each grant is 4 * u64: [tid, kind(0=ep,1=page), id, rights].
-            // Returns 0 on success, 1 if infeasible (nothing applied).
-            match parse_plan(f.rdi as *const u64, f.rsi as usize) {
-                None => u64::MAX,
-                Some(plan) => match crate::topology::apply_atomic(&plan) {
-                    Ok(d) => {
-                        sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
-                        sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
-                        sched::TOPO_APPLIES.fetch_add(1, Ordering::SeqCst);
-                        0
-                    }
-                    Err(_) => 1,
-                },
-            }
-        }
-        SYS_TOPO_SWITCH => {
-            // Like TOPO_APPLY but records the plan as a new generation.
-            match parse_plan(f.rdi as *const u64, f.rsi as usize) {
-                None => u64::MAX,
-                Some(plan) => match crate::topology::switch(&plan) {
-                    Ok((d, gen)) => {
-                        sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
-                        sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
-                        sched::TOPO_APPLIES.fetch_add(1, Ordering::SeqCst);
-                        gen as u64
-                    }
-                    Err(_) => 1,
-                },
-            }
         }
         SYS_SEND_CAPS => {
             // rdi=ep, rsi=word, rdx=user ptr to array of u64 cap slots, rcx=count.
@@ -642,8 +589,6 @@ fn syscall(f: &mut TrapFrame) {
                     let m = match (tag, c.kind) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
-                        (2, crate::cap::ObjKind::Block(x)) => any || x == id,
-                        (3, crate::cap::ObjKind::Net(x)) => any || x == id,
                         _ => false,
                     };
                     if m {
@@ -653,17 +598,6 @@ fn syscall(f: &mut TrapFrame) {
                 }
             }
             found
-        }
-        SYS_TOPO_ROLLBACK => {
-            match crate::topology::rollback() {
-                Ok(d) => {
-                    sched::LAST_TOPO_MINTED.store(d.minted as u64, Ordering::SeqCst);
-                    sched::LAST_TOPO_REVOKED.store(d.revoked as u64, Ordering::SeqCst);
-                    sched::TOPO_ROLLBACKS.fetch_add(1, Ordering::SeqCst);
-                    0
-                }
-                Err(_) => 1,
-            }
         }
         n => {
             serial::write_str("[mk]   unknown syscall ");

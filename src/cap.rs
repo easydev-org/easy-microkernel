@@ -46,8 +46,6 @@ pub enum ObjKind {
     Frame(u64),
     ClockPage,
     SharedPage(u64),
-    Block(u64),
-    Net(u64),
     Device(u64),
     SharedRegion(u64),
     Notification(u64),
@@ -69,8 +67,6 @@ impl ObjKind {
         match self {
             ObjKind::Endpoint(x) => x == id,
             ObjKind::SharedPage(x) => x == id,
-            ObjKind::Block(x) => x == id,
-            ObjKind::Net(x) => x == id,
             ObjKind::Device(x) => x == id,
             ObjKind::SharedRegion(x) => x == id,
             ObjKind::Notification(x) => x == id,

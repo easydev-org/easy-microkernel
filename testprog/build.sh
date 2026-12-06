@@ -54,8 +54,6 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/shell.elf" shell.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
-    -o "$OUT/blockserver.elf" blockserver.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/blkclient.elf" blkclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/fsdisk.elf" fsdisk.c
@@ -77,8 +75,6 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
     -o "$OUT/fswriteclient.elf" fswriteclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/shell2.elf" shell2.c
-gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
-    -o "$OUT/netserver.elf" netserver.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/netclient.elf" netclient.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 \
@@ -108,7 +104,6 @@ ld -r -b binary -o "$OUT/shmreader_elf.o" "$OUT/shmreader.elf"
 ld -r -b binary -o "$OUT/fsserver_elf.o" "$OUT/fsserver.elf"
 ld -r -b binary -o "$OUT/fsclient_elf.o" "$OUT/fsclient.elf"
 ld -r -b binary -o "$OUT/shell_elf.o" "$OUT/shell.elf"
-ld -r -b binary -o "$OUT/blockserver_elf.o" "$OUT/blockserver.elf"
 ld -r -b binary -o "$OUT/blkclient_elf.o" "$OUT/blkclient.elf"
 ld -r -b binary -o "$OUT/fsdisk_elf.o" "$OUT/fsdisk.elf"
 ld -r -b binary -o "$OUT/fsdiskclient_elf.o" "$OUT/fsdiskclient.elf"
@@ -120,7 +115,6 @@ ld -r -b binary -o "$OUT/blkwrite_elf.o" "$OUT/blkwrite.elf"
 ld -r -b binary -o "$OUT/fswrite_elf.o" "$OUT/fswrite.elf"
 ld -r -b binary -o "$OUT/fswriteclient_elf.o" "$OUT/fswriteclient.elf"
 ld -r -b binary -o "$OUT/shell2_elf.o" "$OUT/shell2.elf"
-ld -r -b binary -o "$OUT/netserver_elf.o" "$OUT/netserver.elf"
 ld -r -b binary -o "$OUT/netclient_elf.o" "$OUT/netclient.elf"
 ld -r -b binary -o "$OUT/netdriver_elf.o" "$OUT/netdriver.elf"
 ld -r -b binary -o "$OUT/p1child_elf.o" "$OUT/p1child.elf"

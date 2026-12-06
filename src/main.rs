@@ -23,7 +23,6 @@ mod platform;
 mod sched;
 mod serial;
 mod timer;
-mod topology;
 mod smp;
 mod user;
 use cap::{CapTable, ObjKind, Rights};
@@ -295,8 +294,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     };
     let od_tid = sched::spawn(odimg).expect("spawn objectdemo task");
 
-    // M11: declarative topology apply driven from user space (SYS_TOPO_APPLY),
-    // two-phase atomic.
+    // M11: declarative topology is a USER-SPACE library over the capability
+    // primitives (create/derive/revoke/count) — see testprog/topoclient.c.
     let tcimg = unsafe {
         let s = &_binary_build_topoclient_elf_start as *const u8;
         let e = &_binary_build_topoclient_elf_end as *const u8;
@@ -439,13 +438,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "user task created+destroyed an object and observed revocation",
     );
 
-    // M11: user space drove declarative topology apply (SYS_TOPO_APPLY) and the
-    // kernel recorded successful atomic reconciliations.
-    let tapplies = sched::TOPO_APPLIES.load(core::sync::atomic::Ordering::SeqCst);
-    serial::write_str("[mk]   topo applies from user space=");
-    serial::write_u32(tapplies as u32);
-    serial::write_str("\n");
-    pass(tapplies >= 3, "user space drove SYS_TOPO_APPLY (declarative switch)");
+    // M11: declarative topology is a user-space library over cap primitives.
+    pass(
+        sched::TOPO_V1_OK.load(core::sync::atomic::Ordering::SeqCst)
+            && sched::TOPO_IDEM_OK.load(core::sync::atomic::Ordering::SeqCst)
+            && sched::TOPO_V2_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "user-space declarative reconcile: v1, idempotent re-apply, v2 delta",
+    );
 
     // M12: the reader saw the writer's magic word in the shared physical frame.
     pass(
@@ -997,9 +996,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "mid-subtree revoke leaves siblings and root intact",
     );
 
-    // ---- M10: declarative capability topology + atomic switch ----
-    serial::write_str("[mk] M10: declarative capability topology (atomic switch)\n");
-    run_topology_demo();
+    // M10 (declarative capability topology) now lives in USER SPACE: a config
+    // service composes the capability primitives (SYS_CAP_DERIVE/REVOKE/COPY)
+    // into plan/diff/switch/rollback. The kernel only provides those primitives.
+    serial::write_str("[mk] M10: declarative topology is a user-space library (see P4)\n");
 
     serial::write_str("\nRUST-MK-M1-OK\n");
 
@@ -1129,91 +1129,6 @@ fn run_unmap_demo() {
     pass(!object::is_live(obj), "object is dead after destroy");
 }
 
-fn run_topology_demo() {
-    use topology::{Grant, Plan};
-    // Two ring-3 stub tasks stand in for services. We reconcile their capability
-    // topology declaratively, then change the "config" and re-apply to show that
-    // only the changed grants move (the rest are left untouched — no restart).
-    let a = sched::spawn_user_stub().expect("topo task A");
-    let b = sched::spawn_user_stub().expect("topo task B");
-
-    // Desired topology v1: A may SEND to ep20; B may RECV ep20.
-    let mut v1 = Plan::empty();
-    v1.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
-    v1.push(Grant::new(b, ObjKind::Endpoint(20), Rights::RECV));
-    let d1 = topology::apply_atomic(&v1).expect("v1 feasible");
-    serial::write_str("[mk]   apply v1 (initial topology):\n");
-    d1.describe();
-    pass(d1.minted == 2 && d1.revoked == 0, "v1: both grants minted from scratch");
-
-    // Re-apply the SAME plan: nothing changes (idempotent, no restart).
-    let d_same = topology::apply_atomic(&v1).expect("v1 feasible (re-apply)");
-    serial::write_str("[mk]   re-apply identical v1:\n");
-    d_same.describe();
-    pass(
-        d_same.minted == 0 && d_same.revoked == 0 && d_same.unchanged == 2,
-        "re-applying the same config changes nothing (idempotent)",
-    );
-
-    // Topology v2 ("config change"): drop B's ep20 grant, add A->ep21.
-    let mut v2 = Plan::empty();
-    v2.push(Grant::new(a, ObjKind::Endpoint(20), Rights::SEND | Rights::GRANT));
-    v2.push(Grant::new(a, ObjKind::Endpoint(21), Rights::SEND));
-    let d2 = topology::apply_atomic(&v2).expect("v2 feasible");
-    serial::write_str("[mk]   apply v2 (drop B's RECV, add A ep21):\n");
-    d2.describe();
-    pass(d2.minted == 1, "v2 minted exactly the one new grant (A->ep21)");
-    pass(d2.revoked >= 1, "v2 revoked B's dropped RECV grant");
-    pass(d2.unchanged >= 1, "v2 left A's unchanged ep20 grant untouched (no restart)");
-
-    // Verify the precise end state.
-    let a_send20 = sched::find_endpoint_cap(a, 20, Rights::SEND).is_some();
-    let a_send21 = sched::find_endpoint_cap(a, 21, Rights::SEND).is_some();
-    let b_recv20 = sched::find_endpoint_cap(b, 20, Rights::RECV).is_some();
-    pass(a_send20 && a_send21, "after v2: A holds ep20 SEND + ep21 SEND");
-    pass(!b_recv20, "after v2: B no longer holds ep20 RECV (revoked)");
-
-    // Two-phase atomicity: an infeasible plan is rejected and changes nothing.
-    let mut bad = Plan::empty();
-    bad.push(Grant::new(999, ObjKind::Endpoint(22), Rights::SEND)); // bogus tid
-    let before_a = sched::cap_count(a);
-    let res = topology::apply_atomic(&bad);
-    let after_a = sched::cap_count(a);
-    pass(matches!(res, Err(topology::TopoError::BadTask)), "infeasible plan rejected (BadTask)");
-    pass(before_a == after_a, "rejected plan applied nothing (atomic: no partial effects)");
-
-    // M16: generations + rollback. Re-derive a clean baseline, record it as
-    // generation 1, switch to a different topology as generation 2, then roll
-    // back to generation 1 and verify the state is exactly restored.
-    let mut g1 = Plan::empty();
-    g1.push(Grant::new(a, ObjKind::Endpoint(60), Rights::SEND));
-    g1.push(Grant::new(a, ObjKind::Endpoint(61), Rights::NONE)); // explicitly absent
-    let (_d, gen1) = topology::switch(&g1).expect("switch gen1");
-    let a60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
-
-    let mut g2 = Plan::empty();
-    g2.push(Grant::new(a, ObjKind::Endpoint(60), Rights::NONE)); // revoke ep60
-    g2.push(Grant::new(a, ObjKind::Endpoint(61), Rights::SEND)); // grant ep61
-    let (_d2, gen2) = topology::switch(&g2).expect("switch gen2");
-    let after_g2_60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
-    let after_g2_61 = sched::find_endpoint_cap(a, 61, Rights::SEND).is_some();
-
-    pass(gen1 >= 1 && gen2 == gen1 + 1, "each switch records a new generation");
-    pass(a60, "gen1 granted ep60");
-    pass(!after_g2_60 && after_g2_61, "gen2 revoked ep60 and granted ep61");
-
-    // One-step rollback to gen1.
-    let _dr = topology::rollback().expect("rollback to gen1");
-    let rb60 = sched::find_endpoint_cap(a, 60, Rights::SEND).is_some();
-    let rb61 = sched::find_endpoint_cap(a, 61, Rights::SEND).is_some();
-    pass(rb60 && !rb61, "rollback restored gen1 exactly (ep60 back, ep61 gone)");
-
-    // Clean up so later tests aren't affected.
-    let mut clean = Plan::empty();
-    clean.push(Grant::new(a, ObjKind::Endpoint(60), Rights::NONE));
-    clean.push(Grant::new(a, ObjKind::Endpoint(61), Rights::NONE));
-    let _ = topology::apply_atomic(&clean);
-}
 
 fn elf_err(e: elf::ElfError) -> &'static str {
     use elf::ElfError::*;

@@ -26,7 +26,6 @@ cp testprog/build/shmreader_elf.o "$OUT/shmreader_elf.o"
 cp testprog/build/fsserver_elf.o "$OUT/fsserver_elf.o"
 cp testprog/build/fsclient_elf.o "$OUT/fsclient_elf.o"
 cp testprog/build/shell_elf.o "$OUT/shell_elf.o"
-cp testprog/build/blockserver_elf.o "$OUT/blockserver_elf.o"
 cp testprog/build/blkclient_elf.o "$OUT/blkclient_elf.o"
 cp testprog/build/fsdisk_elf.o "$OUT/fsdisk_elf.o"
 cp testprog/build/fsdiskclient_elf.o "$OUT/fsdiskclient_elf.o"
@@ -38,7 +37,6 @@ cp testprog/build/blkwrite_elf.o "$OUT/blkwrite_elf.o"
 cp testprog/build/fswrite_elf.o "$OUT/fswrite_elf.o"
 cp testprog/build/fswriteclient_elf.o "$OUT/fswriteclient_elf.o"
 cp testprog/build/shell2_elf.o "$OUT/shell2_elf.o"
-cp testprog/build/netserver_elf.o "$OUT/netserver_elf.o"
 cp testprog/build/netclient_elf.o "$OUT/netclient_elf.o"
 cp testprog/build/netdriver_elf.o "$OUT/netdriver_elf.o"
 cp testprog/build/p1child_elf.o "$OUT/p1child_elf.o"
@@ -81,7 +79,6 @@ rustc \
   -C link-arg="$OUT/fsserver_elf.o" \
   -C link-arg="$OUT/fsclient_elf.o" \
   -C link-arg="$OUT/shell_elf.o" \
-  -C link-arg="$OUT/blockserver_elf.o" \
   -C link-arg="$OUT/blkclient_elf.o" \
   -C link-arg="$OUT/fsdisk_elf.o" \
   -C link-arg="$OUT/fsdiskclient_elf.o" \
@@ -93,7 +90,6 @@ rustc \
   -C link-arg="$OUT/fswrite_elf.o" \
   -C link-arg="$OUT/fswriteclient_elf.o" \
   -C link-arg="$OUT/shell2_elf.o" \
-  -C link-arg="$OUT/netserver_elf.o" \
   -C link-arg="$OUT/netclient_elf.o" \
   -C link-arg="$OUT/netdriver_elf.o" \
   -C link-arg="$OUT/p1child_elf.o" \

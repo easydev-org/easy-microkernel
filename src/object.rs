@@ -18,8 +18,6 @@ pub const MAX_OBJ: usize = 128;
 pub enum ObjType {
     Endpoint,
     SharedPage,
-    Block,
-    Net,
     /// A device-MMIO window (physical base+len) that can be mapped into the
     /// holder's address space so a ring-3 driver can program the device itself.
     Device,
