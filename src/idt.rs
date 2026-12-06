@@ -81,6 +81,9 @@ pub const SYS_EXIT: u64 = 2;
 pub const SYS_SEND: u64 = 10;
 pub const SYS_RECV: u64 = 11;
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
+pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
+pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
+pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
 
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
@@ -186,6 +189,56 @@ fn syscall(f: &mut TrapFrame) {
         SYS_GRANT => {
             // rdi = target tid, rsi = endpoint idx, rdx = rights bits
             0
+        }
+        SYS_OBJ_CREATE => {
+            // rdi = type (0 = endpoint, 1 = shared page), rsi = rights bits.
+            // Creates the object AND installs a capability to it in the caller's
+            // table, returning the cap slot (or u64::MAX on failure).
+            let ty = if f.rdi == 0 {
+                crate::object::ObjType::Endpoint
+            } else {
+                crate::object::ObjType::SharedPage
+            };
+            let rights = crate::cap::Rights(f.rsi as u8);
+            match crate::object::create(ty) {
+                Some(id) => {
+                    let kind = match ty {
+                        crate::object::ObjType::Endpoint => crate::cap::ObjKind::Endpoint(id),
+                        crate::object::ObjType::SharedPage => crate::cap::ObjKind::SharedPage(id),
+                    };
+                    match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
+                        Some(slot) => {
+                            unsafe { sched::TASKS[tid].last_obj = id };
+                            slot as u64
+                        }
+                        None => u64::MAX,
+                    }
+                }
+                None => u64::MAX,
+            }
+        }
+        SYS_OBJ_DESTROY => {
+            // rdi = object id, or 0 to mean "the object this task last created".
+            let by_last = f.rdi == 0;
+            let id = if by_last {
+                unsafe { sched::TASKS[tid].last_obj }
+            } else {
+                f.rdi
+            };
+            let n = crate::object::destroy(id);
+            if by_last && n >= 1 {
+                sched::USER_OBJ_OK.store(true, Ordering::SeqCst);
+            }
+            n as u64
+        }
+        SYS_CAP_COUNT => {
+            let mut n = 0u64;
+            for slot in 0..crate::cap::MAX_SLOTS {
+                if unsafe { sched::TASKS[tid].caps.get(slot) }.is_some() {
+                    n += 1;
+                }
+            }
+            n
         }
         n => {
             serial::write_str("[mk]   unknown syscall ");

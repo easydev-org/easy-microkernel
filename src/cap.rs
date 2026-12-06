@@ -45,6 +45,7 @@ pub enum ObjKind {
     Endpoint(u64),
     Frame(u64),
     ClockPage,
+    SharedPage(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +56,17 @@ pub struct Cap {
 }
 
 pub const EMPTY_CAP: Cap = Cap { kind: ObjKind::Empty, rights: Rights::NONE, badge: 0 };
+
+impl ObjKind {
+    /// Does this object reference the given object id?
+    pub fn references(self, id: u64) -> bool {
+        match self {
+            ObjKind::Endpoint(x) => x == id,
+            ObjKind::SharedPage(x) => x == id,
+            ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
+        }
+    }
+}
 
 pub struct CapTable {
     pub slots: [Cap; MAX_SLOTS],
@@ -107,5 +119,19 @@ impl CapTable {
         } else {
             Some(c)
         }
+    }
+
+    /// Revoke every capability in this table that references object `id`.
+    /// Returns how many were revoked. This is the per-table half of object
+    /// destruction (`object::destroy` calls it across all tasks).
+    pub fn revoke_object(&mut self, id: u64) -> usize {
+        let mut n = 0;
+        for i in 0..MAX_SLOTS {
+            if self.slots[i].kind.references(id) {
+                self.slots[i] = EMPTY_CAP;
+                n += 1;
+            }
+        }
+        n
     }
 }

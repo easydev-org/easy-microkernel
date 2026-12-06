@@ -39,12 +39,15 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000
     -o "$OUT/randomsrv.elf" randomsrv.c
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/randomcli.elf" randomcli.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
+    -o "$OUT/objectdemo.elf" objectdemo.c
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
 ld -r -b binary -o "$OUT/clockclient_elf.o" "$OUT/clockclient.elf"
 ld -r -b binary -o "$OUT/randomsrv_elf.o" "$OUT/randomsrv.elf"
 ld -r -b binary -o "$OUT/randomcli_elf.o" "$OUT/randomcli.elf"
+ld -r -b binary -o "$OUT/objectdemo_elf.o" "$OUT/objectdemo.elf"
 
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"

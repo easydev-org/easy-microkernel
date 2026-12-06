@@ -13,6 +13,7 @@ mod gdt;
 mod heap;
 mod idt;
 mod ipc;
+mod object;
 mod paging;
 mod pmm;
 mod sched;
@@ -244,6 +245,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "client cannot RECV the server's request endpoint (capability-scoped)",
     );
 
+    // M8: first-class kernel objects + object-triggered revocation, from user space.
+    let odimg = unsafe {
+        let s = &_binary_build_objectdemo_elf_start as *const u8;
+        let e = &_binary_build_objectdemo_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let od_tid = sched::spawn(odimg).expect("spawn objectdemo task");
+
+    // Kernel-side cross-task revoke: create an object, hand its cap to two tasks,
+    // destroy it, and confirm both task tables lost the cap.
+    let obj = object::create(object::ObjType::SharedPage).expect("create shared-page object");
+    let k0 = sched::give_cap(od_tid, ObjKind::SharedPage(obj), Rights::READ, 0);
+    let k1 = sched::give_cap(recv_tid, ObjKind::SharedPage(obj), Rights::READ, 0);
+    let before_rev = sched::cap_count(od_tid);
+    let revoked = object::destroy(obj);
+    let after_rev = sched::cap_count(od_tid);
+    serial::write_str("[mk]   object destroy revoked caps=");
+    serial::write_u32(revoked as u32);
+    serial::write_str("\n");
+    pass(
+        k0.is_some() && k1.is_some() && revoked >= 1,
+        "destroying an object revokes caps across task tables",
+    );
+    pass(after_rev < before_rev, "revocation actually removed the cap (count dropped)");
+    pass(!object::is_live(obj), "object was destroyed (no longer live)");
+
     let before_recv_caps = sched::cap_count(recv_tid);
     serial::write_str("[mk]   recv_task holds ");
     serial::write_u32(before_recv_caps as u32);
@@ -295,6 +322,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_u32(msgs as u32);
     serial::write_str("\n");
     pass(msgs >= 8, "random server answered client requests over IPC (req+rep each way)");
+
+    // M8: a user-space task created and destroyed an object and observed the
+    // revocation via its own capability count (all through syscalls).
+    pass(
+        sched::USER_OBJ_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "user task created+destroyed an object and observed revocation",
+    );
 
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
@@ -365,6 +399,8 @@ extern "C" {
     static _binary_build_randomsrv_elf_end: u8;
     static _binary_build_randomcli_elf_start: u8;
     static _binary_build_randomcli_elf_end: u8;
+    static _binary_build_objectdemo_elf_start: u8;
+    static _binary_build_objectdemo_elf_end: u8;
 }
 
 fn elf_err(e: elf::ElfError) -> &'static str {

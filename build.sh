@@ -19,6 +19,7 @@ cp testprog/build/spinner_elf.o "$OUT/spinner_elf.o"
 cp testprog/build/clockclient_elf.o "$OUT/clockclient_elf.o"
 cp testprog/build/randomsrv_elf.o "$OUT/randomsrv_elf.o"
 cp testprog/build/randomcli_elf.o "$OUT/randomcli_elf.o"
+cp testprog/build/objectdemo_elf.o "$OUT/objectdemo_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -44,6 +45,7 @@ rustc \
   -C link-arg="$OUT/clockclient_elf.o" \
   -C link-arg="$OUT/randomsrv_elf.o" \
   -C link-arg="$OUT/randomcli_elf.o" \
+  -C link-arg="$OUT/objectdemo_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 

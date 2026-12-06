@@ -42,6 +42,7 @@ pub struct Task {
     // pending delivered capability (sender -> receiver)
     pub has_cap: bool,
     pub pend_cap: Cap,
+    pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub kstack: [u8; KSTACK],
 }
 
@@ -60,6 +61,7 @@ impl Task {
             result: 0,
             has_cap: false,
             pend_cap: crate::cap::EMPTY_CAP,
+            last_obj: 0,
             kstack: [0; KSTACK],
         }
     }
@@ -75,6 +77,7 @@ pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::Atom
 /// Snapshot stats recorded at task death, before its table is reclaimed.
 pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -443,6 +446,16 @@ fn all_user_tasks_done() -> bool {
         }
     }
     true
+}
+
+/// Revoke every capability referencing `id` across all task tables. Returns the
+/// total number revoked. Called by `object::destroy`.
+pub fn revoke_object_everywhere(id: u64) -> usize {
+    let mut n = 0;
+    for i in 0..MAX_TASKS {
+        n += task_mut(i).caps.revoke_object(id);
+    }
+    n
 }
 
 /// True once no task is left in the transient DEAD state (all reclaimed).

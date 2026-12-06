@@ -18,7 +18,9 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M3** | Ring-3 user mode: GDT/TSS, IDT, per-process page tables, `int 0x80` syscall, page-fault isolation | ✅ |
 | **M4** | Cooperative scheduler (real context switch), blocking rendezvous IPC, capability transfer over IPC | ✅ |
 | **M5** | Preemptive scheduling: 8259 PIC remap + 8254 PIT @100Hz, IRQ0 time-slice preemption | ✅ |
-| **M6** | Shared read-only clock page (vDSO-style, no syscall), clock-page capability, task address-space + cap reclamation | ✅ 5/5 PASS |
+| **M6** | Shared read-only clock page (vDSO-style, no syscall), clock-page capability, task address-space + cap reclamation | ✅ |
+| **M7** | User-mode random resource server: client reaches it only via endpoint capabilities, over blocking IPC | ✅ |
+| **M8** | First-class kernel objects (endpoint/shared page): create/destroy, object-triggered revocation across all task tables | ✅ |
 
 ## Layout
 
@@ -41,6 +43,7 @@ src/sched.rs  Preemptive/cooperative scheduler, per-task kernel stacks +
               context switch, blocking rendezvous IPC with capability transfer.
 src/timer.rs  8259 PIC remap + 8254 PIT programming for IRQ0 preemption.
 src/clock.rs  Shared read-only clock page (vDSO-style) + mapping into tasks.
+src/object.rs First-class kernel objects + lifecycle (create/destroy/revoke).
 src/cap.rs    Capability table: Rights bitmask, Cap, mint/derive/revoke.
 src/ipc.rs    (legacy) endpoint mailbox demo used by the M1 self-test.
 testprog/     hello.elf (loader target), dynprog.elf (rejected), user.elf
@@ -153,6 +156,11 @@ RUST-MK-M1-OK
 - **Reclamation:** when a task exits, its address space (page-table frames +
   user image/stack frames, skipping the shared clock frame and kernel identity
   map) and its capability table are freed from the idle context, proving no leak.
+- **First-class objects (M8):** endpoints and shared pages are now real kernel
+  objects with a lifecycle (`object::create` / `object::destroy`). Destroying an
+  object revokes every capability that references it across *all* task tables —
+  the "object lifetime + revoke" half of the capability design, exercised from
+  user space via `SYS_OBJ_CREATE` / `SYS_OBJ_DESTROY`.
 - **Capability = authority.** Slots are per-object handles; `derive` only weakens
   rights (`GRANT` required, no amplification). `revoke` empties the slot.
 - **IPC is capability-gated.** Sending requires `SEND`; a read-only derived cap
@@ -170,7 +178,9 @@ RUST-MK-M1-OK
   preemption to avoid kernel re-entrancy).
 - ~~**M6**~~: ✅ shared read-only clock page (vDSO-style), clock-page capability,
   address-space + capability reclamation.
-- **M7**: `random` resource server over IPC; `fs`/`net` servers; endpoint
-  objects that can be minted/destroyed.
-- **M8**: declarative capability topology config → atomic switch
+- ~~**M7**~~: ✅ user-mode random resource server over capability IPC.
+- ~~**M8**~~: ✅ first-class kernel objects with create/destroy + object-triggered
+  revocation across task tables.
+- **M9**: declarative capability topology config → atomic switch
   (diff → mint/revoke, handoff for L1/L2 servers).
+- **Next**: `fs`/`net` resource servers; a POSIX-shaped cap-native shell.
