@@ -85,6 +85,7 @@ pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared p
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
 pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
 pub const SYS_TOPO_APPLY: u64 = 23; // declaratively reconcile capability topology
+pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` into self
 
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
@@ -162,6 +163,9 @@ fn syscall(f: &mut TrapFrame) {
             serial::write_str(" (rdi=");
             serial::write_u32(f.rdi as u32);
             serial::write_str(")\n");
+            if f.rdi == 0xB002 {
+                sched::SHM_READER_OK.store(true, Ordering::SeqCst);
+            }
             0
         }
         SYS_EXIT => {
@@ -240,6 +244,23 @@ fn syscall(f: &mut TrapFrame) {
                 }
             }
             n
+        }
+        SYS_SHARED_MAP => {
+            // rdi = cap slot. If that cap references a shared-page object, map its
+            // physical frame into the caller's address space; return the user VA.
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::SharedPage(id) => {
+                        match sched::map_shared_into(tid, id) {
+                            Some(va) => va,
+                            None => u64::MAX,
+                        }
+                    }
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
         }
         SYS_TOPO_APPLY => {
             // rdi = user pointer to an array of grants, rsi = grant count.

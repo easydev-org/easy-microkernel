@@ -24,6 +24,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M9** | Capability derivation tree + recursive revoke (seL4 `cteRevoke` semantics) | ✅ |
 | **M10** | Declarative capability topology + atomic switch: plan reconcile (mint/revoke/unchanged), idempotent re-apply | ✅ |
 | **M11** | Two-phase atomic apply (plan-first, reject-on-infeasible, no partial effects) + `SYS_TOPO_APPLY` user-space interface | ✅ |
+| **M12** | Shared-page objects bound to physical frames; zero-copy mapping into multiple tasks (`SYS_SHARED_MAP`) | ✅ |
 
 ## Layout
 
@@ -191,6 +192,11 @@ RUST-MK-M1-OK
   subtree (root + descendants, via fixed-point parent-link expansion) and clears
   it, matching seL4 `cteRevoke`. Revoking a mid-tree cap removes only its own
   subtree, leaving siblings and the root intact.
+- **Shared-page zero-copy (M12):** a `SharedPage` object owns one physical frame.
+  Any task holding a capability to it maps *that same frame* into its address
+  space via `SYS_SHARED_MAP`. Two tasks exchange data by writing/reading the
+  shared frame directly — IPC carries only the capability (authorization) and a
+  signal, never the data. Destroying the object frees the frame.
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -228,5 +234,7 @@ RUST-MK-M1-OK
   mint/revoke/unchanged, idempotent re-apply, only deltas move).
 - ~~**M11**~~: ✅ two-phase atomic apply (plan all actions first, reject on
   infeasible with zero partial effects) + `SYS_TOPO_APPLY` user-space interface.
-- **Next**: `fs`/`net` resource servers; general shared-page objects bound to
-  physical frames (zero-copy data plane); a POSIX-shaped cap-native shell.
+- ~~**M12**~~: ✅ shared-page objects bound to physical frames, mapped zero-copy
+  into multiple tasks (`SYS_SHARED_MAP`); data never crosses IPC.
+- **Next**: `fs`/`net` resource servers on top of the shared-page data plane;
+  a POSIX-shaped cap-native shell; topology generations + rollback.

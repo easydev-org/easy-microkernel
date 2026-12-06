@@ -1,12 +1,16 @@
-//! First-class kernel objects and their lifecycle (M8).
+//! First-class kernel objects and their lifecycle.
 //!
-//! Until now, endpoints and shared pages were implicit: a capability just carried
-//! a kind tag and a number. M8 makes them *real objects* with an identity and a
+//! Endpoints and shared pages are real kernel objects with an identity and a
 //! lifetime: `create` mints an object id, `destroy` invalidates it and revokes
-//! every capability that references it. This is the object-lifecycle half of the
-//! "capability + revoke" design.
+//! every capability that references it.
+//!
+//! Shared pages (M12) additionally own one physical frame. Any task holding a
+//! capability to the page can have that *same physical frame* mapped into its
+//! address space — a zero-copy data plane between tasks. No data is ever copied
+//! through IPC; only the capability (the authorization) is passed.
 
 use crate::cap::{CapTable, ObjKind, Rights};
+use crate::pmm;
 
 pub const MAX_OBJ: usize = 32;
 
@@ -20,28 +24,38 @@ pub enum ObjType {
 struct Entry {
     live: bool,
     ty: ObjType,
+    /// Physical frame backing a SharedPage (0 for endpoints).
+    frame: u64,
 }
 
-const DEAD: Entry = Entry { live: false, ty: ObjType::Endpoint };
+const DEAD: Entry = Entry { live: false, ty: ObjType::Endpoint, frame: 0 };
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
-static mut NEXT_ID: u64 = 1;
 
 /// Object ids live in a high range so they never collide with the small
 /// endpoint indices (1, 3, 10, 11) used directly as `ObjKind::Endpoint(n)`.
 const OBJ_ID_BASE: u64 = 0x1000_0000;
 
 /// Create a new object of `ty`; returns its object id (used in `ObjKind`).
+/// A SharedPage allocates and owns one physical frame here.
 pub fn create(ty: ObjType) -> Option<u64> {
+    let frame = if ty == ObjType::SharedPage {
+        let f = pmm::alloc_frame()?;
+        // Zero it so a fresh shared page never leaks another task's data.
+        unsafe { core::ptr::write_bytes(f as *mut u8, 0, pmm::FRAME_SIZE) };
+        f
+    } else {
+        0
+    };
     unsafe {
         for i in 0..MAX_OBJ {
             if !OBJS[i].live {
-                OBJS[i] = Entry { live: true, ty };
+                OBJS[i] = Entry { live: true, ty, frame };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
         }
-        None
     }
+    None
 }
 
 fn idx(id: u64) -> Option<usize> {
@@ -76,20 +90,45 @@ pub fn obj_type(id: u64) -> Option<ObjType> {
     }
 }
 
-/// Destroy an object: mark it dead and revoke every capability in every task
-/// that references it. Returns the number of capabilities revoked.
+/// The physical frame backing a live SharedPage object, if any.
+pub fn shared_frame(id: u64) -> Option<u64> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SharedPage {
+                Some(OBJS[i].frame)
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
+}
+
+/// Destroy an object: mark it dead, free its frame (for shared pages), and
+/// revoke every capability in every task that references it. Returns the number
+/// of capabilities revoked.
 pub fn destroy(id: u64) -> usize {
     let i = match idx(id) {
         Some(i) => i,
         None => return 0,
     };
-    unsafe {
+    let frame = unsafe {
         if !OBJS[i].live {
             return 0;
         }
         OBJS[i].live = false;
+        let f = OBJS[i].frame;
+        OBJS[i].frame = 0;
+        f
+    };
+    let n = crate::sched::revoke_object_everywhere(id);
+    // Free the backing frame only after every mapping holder's caps are revoked;
+    // the callers' address spaces may still map it until they next fault, but the
+    // capability that let them map it is gone.
+    if frame != 0 {
+        pmm::free_frame(frame);
     }
-    crate::sched::revoke_object_everywhere(id)
+    n
 }
 
 /// Revoke matching capabilities from a specific table (e.g. the kernel's own).

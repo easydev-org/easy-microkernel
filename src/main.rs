@@ -263,6 +263,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     };
     let _tc_tid = sched::spawn(tcimg).expect("spawn topoclient task");
 
+    // M12: shared-page object bound to a physical frame, mapped zero-copy into
+    // two tasks. The writer writes; the reader reads the SAME frame via IPC only
+    // for signalling (no data through IPC).
+    let shw_img = unsafe {
+        let s = &_binary_build_shmwriter_elf_start as *const u8;
+        let e = &_binary_build_shmwriter_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let shr_img = unsafe {
+        let s = &_binary_build_shmreader_elf_start as *const u8;
+        let e = &_binary_build_shmreader_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let shr_tid = sched::spawn(shr_img).expect("spawn shm reader");
+    let shw_tid = sched::spawn(shw_img).expect("spawn shm writer");
+    let shm_obj = object::create(object::ObjType::SharedPage).expect("create shared page object");
+    // Slot 0 is the clock cap; these land in slot 1 (the SHM_SLOT the programs use).
+    sched::give_cap(shr_tid, ObjKind::SharedPage(shm_obj), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(shw_tid, ObjKind::SharedPage(shm_obj), Rights::READ | Rights::WRITE, 0);
+    sched::give_cap(shw_tid, ObjKind::Endpoint(41), Rights::SEND, 0);
+    sched::give_cap(shr_tid, ObjKind::Endpoint(41), Rights::RECV, 0);
+    pass(
+        sched::holds_obj_cap(shr_tid, shm_obj) && sched::holds_obj_cap(shw_tid, shm_obj),
+        "both tasks hold a capability to the same shared-page object",
+    );
+    pass(
+        object::shared_frame(shm_obj).is_some(),
+        "shared-page object owns a physical frame",
+    );
+
     // Kernel-side cross-task revoke: create an object, hand its cap to two tasks,
     // destroy it, and confirm both task tables lost the cap.
     let obj = object::create(object::ObjType::SharedPage).expect("create shared-page object");
@@ -347,6 +377,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_u32(tapplies as u32);
     serial::write_str("\n");
     pass(tapplies >= 3, "user space drove SYS_TOPO_APPLY (declarative switch)");
+
+    // M12: the reader saw the writer's magic word in the shared physical frame.
+    pass(
+        sched::SHM_READER_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "writer and reader shared one physical frame zero-copy (no data via IPC)",
+    );
 
     // ---- M1 primitives: capability table + endpoint IPC ----
     serial::write_str("[mk] M1: capability table + endpoint IPC demo\n");
@@ -459,6 +495,10 @@ extern "C" {
     static _binary_build_objectdemo_elf_end: u8;
     static _binary_build_topoclient_elf_start: u8;
     static _binary_build_topoclient_elf_end: u8;
+    static _binary_build_shmwriter_elf_start: u8;
+    static _binary_build_shmwriter_elf_end: u8;
+    static _binary_build_shmreader_elf_start: u8;
+    static _binary_build_shmreader_elf_end: u8;
 }
 
 fn run_topology_demo() {

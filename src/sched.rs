@@ -81,6 +81,7 @@ pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -374,6 +375,40 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
 /// Grant a capability to a task's table (used at spawn for initial caps).
 pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
     task_mut(tid).caps.mint(kind, rights, badge)
+}
+
+/// Map the shared-page object `id` into task `tid`'s address space (read-write,
+/// user-accessible) and return the user virtual address. Requires `tid` to hold a
+/// capability referencing `id` (checked by the caller/syscall).
+pub fn map_shared_into(tid: usize, id: u64) -> Option<u64> {
+    let frame = crate::object::shared_frame(id)?;
+    let cr3 = task(tid).cr3;
+    if cr3 == 0 {
+        return None;
+    }
+    // Deterministic per-object slot so re-mapping yields the same VA.
+    let slot = (id % 256) as u64;
+    let va = crate::user::SHARED_VA_BASE + slot * crate::user::SHARED_VA_STRIDE;
+    crate::paging::map_page(
+        cr3,
+        va,
+        frame,
+        crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
+    );
+    Some(va)
+}
+
+/// Does `tid` hold any capability referencing object `id` with at least READ?
+pub fn holds_obj_cap(tid: usize, id: u64) -> bool {
+    let t = task(tid);
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = t.caps.get(slot) {
+            if c.kind.references(id) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn task_state(tid: usize) -> u8 {

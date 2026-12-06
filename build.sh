@@ -21,6 +21,8 @@ cp testprog/build/randomsrv_elf.o "$OUT/randomsrv_elf.o"
 cp testprog/build/randomcli_elf.o "$OUT/randomcli_elf.o"
 cp testprog/build/objectdemo_elf.o "$OUT/objectdemo_elf.o"
 cp testprog/build/topoclient_elf.o "$OUT/topoclient_elf.o"
+cp testprog/build/shmwriter_elf.o "$OUT/shmwriter_elf.o"
+cp testprog/build/shmreader_elf.o "$OUT/shmreader_elf.o"
 
 echo "[build] assembling boot.S and interrupts.S"
 as --64 -o "$OUT/boot.o" boot.S
@@ -48,6 +50,8 @@ rustc \
   -C link-arg="$OUT/randomcli_elf.o" \
   -C link-arg="$OUT/objectdemo_elf.o" \
   -C link-arg="$OUT/topoclient_elf.o" \
+  -C link-arg="$OUT/shmwriter_elf.o" \
+  -C link-arg="$OUT/shmreader_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs
 
