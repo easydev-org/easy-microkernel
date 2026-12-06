@@ -567,8 +567,10 @@ impl NetDev {
             let total_len = core::ptr::read_volatile(base.add(4) as *const u32) as usize;
             self.rx_last = self.rx_last.wrapping_add(1);
 
-            // Frame data follows the 12-byte virtio-net header.
-            let hdr = 12usize;
+            // Frame data follows the virtio-net header. Legacy virtio-net uses a
+            // 10-byte header (flags:u8, gso_type:u8, hdr_len:u16, gso_size:u16,
+            // csum_start:u16, csum_offset:u16). Modern uses 12.
+            let hdr = if rd(self.base, VERSION) == 1 { 10usize } else { 12usize };
             let flen = total_len.saturating_sub(hdr).min(out.len());
             let src = (self.rx_bufs[id.min(RX_BUFS - 1)] + hdr as u64) as *const u8;
             core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), flen);

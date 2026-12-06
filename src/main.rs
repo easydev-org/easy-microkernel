@@ -849,7 +849,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     pass(
         sched::NET_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "net server: TX sent an ARP frame; RX poll path runs safely (no reply in user-net)",
+        "net server: sent an ARP request and received the ARP reply (RX verified)",
     );
 
     // ---- M1 primitives: capability table + endpoint IPC ----

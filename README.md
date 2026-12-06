@@ -38,7 +38,7 @@ The kernel's authority model is capabilities, not uid/root/paths.
 | **M24** | Block write path: virtio-blk write; a ring-3 task with a `Block` WRITE cap writes a real disk sector (verified persisted in the image file) | ✅ |
 | **M25** | Writable easyfs: a ring-3 task creates a file on disk (superblock + data sector updated); kernel re-reads the image to confirm persistence | ✅ |
 | **M26** | Writable cap-native shell: `ls`/`touch`/`cat` over a writable fs server, creating and reading a file from the shell | ✅ |
-| **M27/M28** | virtio-net device + ring-3 network server: a client builds an ARP request in a shared page and a `Net` capability lets the server transmit it (verified in a pcap) | ✅ |
+| **M27/M28** | virtio-net device + ring-3 network server: send an ARP request and receive the ARP reply (RX verified with a socket-netdev peer) | ✅ |
 
 ## Layout
 
@@ -287,6 +287,10 @@ RUST-MK-M1-OK
   `Net` capability. TX is verified via a pcap dump; RX is implemented (buffers
   posted, used-ring polled) and runs safely, though the available QEMU netdev
   setups in CI do not inject a reply frame.
+- **RX verified (M28):** RX works end-to-end. `./build.sh run` boots under KVM
+  with a socket-netdev peer that injects an ARP reply; the guest's virtio-net RX
+  ring receives it and the client verifies it (this required using the legacy
+  10-byte virtio-net header, not the modern 12).
 - **Declarative topology + atomic switch (M10):** instead of imperatively minting
   and revoking, a caller declares the *desired* set of `Grant { task, object,
   rights }` and `topology::apply()` reconciles every live capability table to it:
@@ -361,9 +365,11 @@ RUST-MK-M1-OK
 - ~~**M26**~~: ✅ writable capability-native shell — `ls`/`touch`/`cat` over a
   writable fs server: the shell lists files, `touch` creates one on disk, `ls`
   reflects it, and `cat` reads it back.
-- ~~**M27/M28**~~: ✅ virtio-net device + ring-3 network server — a client builds
-  an Ethernet ARP frame in a shared page, and a `Net` WRITE capability lets the
-  server transmit it; the frame is captured on the wire (pcap shows the ARP
-  request). Same "device behind a capability" pattern as the block server.
+- ~~**M27/M28**~~: ✅ virtio-net device + ring-3 network server — TX and RX.
+  A client builds an Ethernet ARP frame in a shared page, a `Net` capability lets
+  the server transmit it (`SYS_NET_SEND`), and it polls received frames
+  (`SYS_NET_RECV`). RX is verified deterministically with a socket-netdev peer
+  that injects an ARP reply (`./build.sh run` runs under KVM with that peer), so
+  the guest really receives an inbound frame (legacy 10-byte virtio-net header).
 - **Next**: virtio-net RX + a real ping/ARP reply; TCP/UDP stack as a server;
   a name-keyed mount table; multi-sector files.

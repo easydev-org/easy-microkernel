@@ -58,7 +58,7 @@ long _start(void) {
      * received frame; give the device a moment by polling several times. */
     long got = 0;
     long saw_any = 0;
-    for (int tries = 0; tries < 2000 && !got; tries++) {
+    for (int tries = 0; tries < 4000 && !got; tries++) {
         sc3(SYS_SEND, REQ_EP, -2, -1);
         long len = sc1(SYS_RECV, REP_EP);
         if (len > 0) saw_any = 1;

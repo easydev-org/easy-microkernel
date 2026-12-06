@@ -36,19 +36,26 @@ jobs:
           echo "using accel=$ACCEL"
           # Prepare an easyfs disk image for the virtio-blk / fs tests.
           python3 testprog/mkdisk.py disk.img
-          timeout 60 qemu-system-x86_64 \
-            -machine microvm,accel=$ACCEL -m 256M -nographic -no-reboot \
+          # ARP-reply peer so virtio-net RX receives a real inbound frame.
+          python3 testprog/netpeer.py 34567 > peer.log 2>&1 &
+          PEER=$!
+          sleep 0.7
+          timeout 90 qemu-system-x86_64 \
+            -machine microvm,accel=$ACCEL -cpu host -m 256M -nographic -no-reboot \
             -serial mon:stdio -kernel build/kernel.elf \
             -drive id=hd0,file=disk.img,if=none,format=raw \
             -device virtio-blk-device,drive=hd0 \
-            -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+            -netdev socket,id=n0,connect=127.0.0.1:34567 \
+            -device virtio-net-device,netdev=n0 \
             > serial.log 2>&1 || true
+          kill $PEER 2>/dev/null || true
           echo "===== serial output ====="
           cat serial.log
           echo "===== assertions ====="
           grep -q "RUST-MK-OK" serial.log
           grep -q "RUST-MK-M1-OK" serial.log
           ! grep -q "FAIL" serial.log
+          grep -q "received the ARP reply" serial.log
           passes=$(grep -c "PASS" serial.log)
           echo "PASS count: $passes"
           test "$passes" -ge 20

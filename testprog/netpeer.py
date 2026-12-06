@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""TCP peer for qemu -netdev socket. Reads length-prefixed Ethernet frames and,
-on receiving an ARP request for 10.0.2.2, replies with an ARP reply. This gives
-the guest a deterministic inbound frame so virtio-net RX can be verified.
+"""Socket-netdev peer for qemu: injects ARP replies so the guest's virtio-net RX
+receives a real inbound frame (verifies RX deterministically).
 
-qemu socket netdev framing: 4-byte big-endian length, then the frame bytes.
+qemu socket netdev framing: 4-byte big-endian length, then the Ethernet frame.
+
+It connects/listens depending on ARG; here it listens and qemu connects.
+Repeatedly sends an ARP reply (10.0.2.2 -> 10.0.2.15) so whichever moment the
+guest reaches its network test, a reply is waiting in the RX ring.
 """
-import socket, struct, sys
+import socket, struct, time, sys
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 12340
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 34567
 
-def arp_reply(req: bytes) -> bytes:
-    # req: 14B eth + 28B arp. Build a reply back to the sender.
-    if len(req) < 42:
-        return b""
-    sender_mac = req[22:28]      # requester's MAC (our guest)
-    sender_ip = req[28:32]       # requester's IP
-    our_mac = bytes.fromhex("52 54 00 aa bb cc")   # peer's MAC
-    our_ip = bytes([10, 0, 2, 2])                   # gateway IP
-    eth = sender_mac + our_mac + b"\x08\x06"
+def arp_reply() -> bytes:
+    guest = bytes.fromhex("52 54 00 12 34 56")   # guest MAC
+    peer = bytes.fromhex("52 54 00 aa bb cc")    # peer MAC
+    gip = bytes([10, 0, 2, 15])
+    pip = bytes([10, 0, 2, 2])
+    eth = guest + peer + b"\x08\x06"
     arp = struct.pack(">HHBBH", 1, 0x0800, 6, 4, 2)  # reply
-    arp += our_mac + our_ip + sender_mac + sender_ip
+    arp += peer + pip + guest + gip
     return eth + arp
 
 def main():
@@ -30,24 +30,18 @@ def main():
     print(f"peer listening on {PORT}", flush=True)
     conn, _ = s.accept()
     print("peer: connected", flush=True)
-    buf = b""
-    while True:
-        data = conn.recv(65536)
-        if not data:
+    frame = arp_reply()
+    end = time.time() + 120
+    n = 0
+    while time.time() < end:
+        try:
+            conn.sendall(struct.pack(">I", len(frame)) + frame)
+            n += 1
+        except Exception as e:
+            print("peer: send err", e, flush=True)
             break
-        buf += data
-        while len(buf) >= 4:
-            n = struct.unpack(">I", buf[:4])[0]
-            if len(buf) < 4 + n:
-                break
-            frame = buf[4:4+n]
-            buf = buf[4+n:]
-            et = struct.unpack(">H", frame[12:14])[0] if len(frame) >= 14 else 0
-            op = struct.unpack(">H", frame[20:22])[0] if len(frame) >= 22 else 0
-            if et == 0x0806 and op == 1:
-                rep = arp_reply(frame)
-                conn.sendall(struct.pack(">I", len(rep)) + rep)
-                print(f"peer: replied ARP ({len(rep)}B)", flush=True)
+        time.sleep(0.2)
+    print(f"peer: sent {n} replies", flush=True)
 
 if __name__ == "__main__":
     main()

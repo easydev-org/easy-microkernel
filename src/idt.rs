@@ -230,7 +230,7 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xE203 {
                 sched::SHELL2_OK.store(true, Ordering::SeqCst);
             }
-            if f.rdi == 0xC103 || f.rdi == 0xC106 {
+            if f.rdi == 0xC103 {
                 sched::NET_OK.store(true, Ordering::SeqCst);
             }
             0
