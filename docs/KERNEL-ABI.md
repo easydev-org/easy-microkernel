@@ -102,10 +102,11 @@ very first user process.
 
 ## SMP / multi-core (stage 0 + 1)
 
-- **Per-CPU state.** The kernel keeps a per-core current-task slot, idle context,
-  and per-core TSS descriptor in the GDT, plus helpers to load a core's TSS and
-  `rsp0`. Tasks carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its
-  core. (The BSP remains the primary scheduler.)
+- **Per-CPU state (real).** `this_cpu()` reads the core id from `IA32_GS_BASE`
+  (set per core by `set_gs_core`), the standard x86_64 per-CPU mechanism — the
+  same `%gs`-based approach Linux and seL4 use. The kernel keeps a per-core
+  current-task slot, idle context, and per-core TSS descriptor (with `rsp0`).
+  Tasks carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
 - **AP bring-up (verified, CI + kvmdev).** `smp::bring_up` INIT-SIPI-SIPIs each
   AP; APs reach long mode, run `ap_main`, and bump a per-core work counter.
   `APs launched=3 online=3 work=1,1,1` — the BSP plus APs execute kernel code in
@@ -124,12 +125,15 @@ very first user process.
 - **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
   shared object/capability state (`object::create_full`, `object::destroy`); the
   PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
-- **Deadlock guard.** `sched::run()` detects a round where no task is runnable and
-  some task is blocked specifically on `send`/`recv` (a lost IPC wakeup) and
-  aborts that round with a diagnostic instead of hanging forever. Sleepers,
-  notification waiters, and `wait` (woken by the timer/child) are exempt. This
-  surfaced and fixed a real deadlock: the writable-fs client exited on an early
-  error without stopping its fs server; it now always sends the `-1` stop.
+- **Stall analysis (round-complete vs deadlock).** When no task is runnable,
+  `sched::run()` distinguishes: (a) *round complete* — only recv-blocked servers
+  remain with no pending sender and no sleeper, so no further request can arrive →
+  the round ends (stale servers cleared); (b) *real stall* — a blocked sender with
+  no receiver, or a sleeper/notifier that never wakes → a diagnostic is printed
+  and the round is aborted so it fails visibly rather than hanging. A short
+  `pause` grace covers transient reply windows. (This also fixed a real bug: the
+  writable-fs client exited on an early error without stopping its server; it now
+  always sends the `-1` stop.)
 
 ## Known follow-ups (additive, non-breaking)
 
