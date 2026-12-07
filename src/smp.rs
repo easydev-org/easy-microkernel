@@ -215,7 +215,17 @@ unsafe fn send_ipi(apic_id: u8, cmd: u32) {
 }
 
 unsafe fn delay() {
-    for _ in 0..5_000_000 { core::hint::spin_loop(); }
+    // Intel MP spec: wait >= 10 ms after INIT-deassert before the SIPI, else an
+    // AP may miss the start (causing intermittent boot failures). Busy-wait on
+    // TSC for a generous ~20 ms (≈40M cycles at 2 GHz; more on faster hosts).
+    let mut lo: u32; let mut hi: u32;
+    core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack));
+    let start = ((hi as u64) << 32) | lo as u64;
+    loop {
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack));
+        let now = ((hi as u64) << 32) | lo as u64;
+        if now.wrapping_sub(start) > 60_000_000 { break; } // ~30ms @2GHz
+    }
 }
 
 /// Bring up all APs in `ids` except `bsp_id`. Each AP gets its own stack.
