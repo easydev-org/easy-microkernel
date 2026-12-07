@@ -100,33 +100,41 @@ very first user process.
 - ACPI table parsing / SMP INIT-SIPI — boot-time CPU bring-up (platform, like
   firmware).
 
-## SMP / multi-core (stage 0 + 1 done)
+## SMP / multi-core (stage 0 + 1)
 
 - **Per-CPU state.** The kernel keeps a per-core current-task slot, idle context,
-  and a per-core TSS in the GDT (each core loads its own TSS and `rsp0`). Tasks
-  carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
-- **AP bring-up.** `smp::bring_up` INIT-SIPI-SIPIs each AP; APs reach long mode,
-  run `ap_main`, adopt the kernel GDT/IDT, load their own TSS, set a GS-based
-  per-CPU identity, and bump a per-core work counter.
-- **Ring-3 user task on an AP (verified).** The BSP hands a spawned task to an AP
-  before bring-up (`offer_boot_task`); the AP takes it atomically, sets its
-  `TSS.rsp0`, loads the task CR3, and enters ring-3. The task runs `int 0x80`
-  (SYS_EXIT 0xE0A1); the AP services the trap, `exit_with` runs on the AP core,
-  and the kernel records `AP_USER_OK`. Verified under KVM `-smp 4`:
-  `PASS ring-3 user task executed on an application processor core`
-  (`work=1,0,0,1` → BSP + an AP both executing). A debug-port (`0xE9`) I/O
-  access (`serial::io_seq`) orders per-CPU setup before the ring-3 handoff.
+  and per-core TSS descriptor in the GDT, plus helpers to load a core's TSS and
+  `rsp0`. Tasks carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its
+  core. (The BSP remains the primary scheduler.)
+- **AP bring-up (verified, CI + kvmdev).** `smp::bring_up` INIT-SIPI-SIPIs each
+  AP; APs reach long mode, run `ap_main`, and bump a per-core work counter.
+  `APs launched=3 online=3 work=1,1,1` — the BSP plus APs execute kernel code in
+  parallel. `PASS multiple cores executing in parallel (per-core work counters)`.
+- **Ring-3 user task on an AP (verified on the primary KVM dev host; not yet
+  portable to all CI CPUs).** A spawned task is handed to an AP at boot
+  (`offer_boot_task`); the AP takes it atomically, sets `TSS.rsp0`, loads the
+  task CR3, and enters ring-3; the task's `int 0x80` (SYS_EXIT 0xE0A1) is
+  serviced on the AP core and `AP_USER_OK` is set (`work=1,0,0,1`). A debugcon
+  trace confirmed the full path: `[ap3:start][gs=3][task][enter new=0x8000001000]
+  [sys-ap][exit-ap]`. **Caveat:** getting an AP onto the kernel GDT requires a
+  32→64-bit far jump into a kernel-compatible code descriptor; a variant of that
+  is not uniformly reliable across CI runner CPUs (some crash at AP start), so
+  this is *not* a hard CI gate. On CI, APs execute kernel code in parallel and
+  park (the durable, portable guarantee).
 - **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
   shared object/capability state (`object::create_full`, `object::destroy`); the
   PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
 
 ## Known follow-ups (additive, non-breaking)
 
-- Stage 2: a per-AP *idle scheduler loop* with per-CPU timer preemption and
-  cross-core IPI wake so APs keep picking tasks after the boot-time handoff
-  (today APs run one handed-off ring-3 task, then park). Current blocker: a
-  ring-3-entered AP that parks needs a wake path; the boot-time handoff is the
-  verified path.
+- **Portable AP ring-3.** Get an AP onto the kernel GDT (with user selectors +
+  its TSS) and into ring-3 *reliably on every CI CPU*. Today two approaches are
+  proven but not universally portable: entering 64-bit directly on selector 0x08
+  with kernel-compatible descriptors works on the dev host but crashes AP startup
+  on some CI runner CPUs; reloading CS via a far return (`retfq`) also triple-
+  faults on some CPUs. A portable CS-reload (or a GDT arranged so the trampoline's
+  cached CS stays valid) is the remaining work. Once solved, re-add the
+  ring-3-on-AP line as a hard CI gate and give each AP a real idle scheduler loop.
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
