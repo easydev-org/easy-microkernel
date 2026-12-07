@@ -50,10 +50,10 @@ pub static AP_STAGE: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
     core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
 ];
 pub static DIAG_HALT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-pub fn core_ticks(core: usize) -> u64 {
-    TICKS[core & (MAX_CPUS - 1)].load(Ordering::Relaxed)
-}
+/// Gate: the BSP sets this after all APs are up and the trampoline page is no
+/// longer being rewritten. An AP that took the handed-off task waits for it
+/// before entering ring-3, so the ring-3 handoff runs in a quiescent state
+/// (no concurrent trampoline placement / IPIs) — portable across CPU timings.
 
 pub fn bsp_id() -> u8 { BSP_ID.load(Ordering::Relaxed) }
 pub fn lapic_eoi() { unsafe { lapic_wr(0xB0, 0) }; }
@@ -202,13 +202,11 @@ pub extern "C" fn ap_main() -> ! {
     crate::idt::reload();
     crate::gdt::adopt_kernel_gdt();
     set_gs_core(core);
-    // I/O-port write acts as a serializing sequencer between per-CPU setup and
-    // the ring-3 handoff; port 0xE9 is the standard QEMU debug port (harmless).
-    crate::serial::io_seq();
     let stack_top = ap_stack_top(core);
     crate::gdt::set_rsp0_for(core, stack_top);
     crate::gdt::load_tr(core);
     crate::percpu::bump_work(core);
+    crate::serial::io_seq();
     if let Some(tid) = crate::sched::ap_take_task(core) {
         let (cr3, entry, user_rsp, kstack_top) = crate::sched::task_run_info(tid);
         unsafe { crate::sched::ap_prepare(core, tid, kstack_top); }

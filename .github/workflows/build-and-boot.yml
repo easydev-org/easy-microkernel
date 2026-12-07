@@ -38,6 +38,7 @@ jobs:
 
       - name: Boot on qemu -machine microvm (KVM) and collect serial output
         run: |
+          set -eu
           ACCEL=kvm
           echo "using accel=$ACCEL"
           # Prepare an easyfs disk image for the virtio-blk / fs tests.

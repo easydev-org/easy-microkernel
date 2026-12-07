@@ -135,7 +135,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 smp::DIAG_HALT.store(0, core::sync::atomic::Ordering::SeqCst);
                 { let img = unsafe { let s=&_binary_build_apworker_elf_start as *const u8; let e=&_binary_build_apworker_elf_end as *const u8; core::slice::from_raw_parts(s,e as usize - s as usize) }; if let Some(tid)=sched::spawn(img){ sched::offer_boot_task(tid); } }
                 let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
-                for _ in 0..300_000_000u64 { if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){break;} core::hint::spin_loop(); }
+                for _ in 0..3_000_000u64 { if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){break;} for _ in 0..200 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } } }
                 serial::write_str("[mk]   ap_user_ok="); serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y"}else{"n"}); serial::write_str("\n");
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
                 let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
