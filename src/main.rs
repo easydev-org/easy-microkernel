@@ -135,6 +135,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 smp::DIAG_HALT.store(0, core::sync::atomic::Ordering::SeqCst);
                 { let img = unsafe { let s=&_binary_build_apworker_elf_start as *const u8; let e=&_binary_build_apworker_elf_end as *const u8; core::slice::from_raw_parts(s,e as usize - s as usize) }; if let Some(tid)=sched::spawn(img){ sched::offer_boot_task(tid); } }
                 let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
+                for _ in 0..300_000_000u64 { if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){break;} core::hint::spin_loop(); }
+                serial::write_str("[mk]   ap_user_ok="); serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y"}else{"n"}); serial::write_str("\n");
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
                 let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
                 smp::bump_core_work(0);
@@ -157,6 +159,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 let ap_reached_sched = smp::cores_active() >= 2 || sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst);
                 pass(ap_reached_sched, "APs set up per-CPU GDT/TSS/IDT and entered the scheduler");
                 pass(smp::cores_active() >= 2, "multiple cores executing in parallel (per-core work counters)");
+                pass(sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst), "ring-3 user task executed on an application processor core");
             }
             None => pass(false, "ACPI MADT parsed"),
         }
@@ -1053,13 +1056,6 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // service composes the capability primitives (SYS_CAP_DERIVE/REVOKE/COPY)
     // into plan/diff/switch/rollback. The kernel only provides those primitives.
     serial::write_str("[mk] M10: declarative topology is a user-space library (see P4)\n");
-
-    // The AP ring-3 task was handed off at bring-up; by now (after all demos ran
-    // on the BSP, giving the AP core ample real time) it should have completed.
-    serial::write_str("[mk]   ap_user_ok=");
-    serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y\n"}else{"n\n"});
-    pass(sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst),
-        "ring-3 user task executed on an application processor core");
 
     serial::write_str("\nRUST-MK-M1-OK\n");
 
