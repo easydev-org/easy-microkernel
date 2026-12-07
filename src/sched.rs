@@ -238,27 +238,36 @@ fn pick_next(from: usize) -> usize {
 }
 
 /// Save the current task's context and switch to the next runnable one on THIS
-/// core. Per-CPU `current` + pinned runnable set means cores never race on a
-/// single global current/runqueue.
+/// core. The scheduler lock protects the shared task table for the pick/update
+/// critical section only — it is RELEASED before switch_context, because after
+/// the switch the outgoing context is suspended and must not hold the lock (that
+/// would deadlock every other core). Each core writes only its OWN task's kctx
+/// and its own per-core current slot, so the brief unlocked tail is safe.
 pub fn schedule() {
     let me = crate::smp::this_cpu();
-    let prev = cur();
-    let next = pick_next(prev);
-    if next == prev {
-        return;
+    let mut switch: Option<(*mut u64, u64)> = None;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let prev = cur();
+        let next = pick_next(prev);
+        if next != prev {
+            unsafe {
+                CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
+                let n = task(next);
+                gdt::set_rsp0(n.kstack_top);
+                paging::load_cr3(n.cr3);
+                let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
+                let old_slot = if prev == 0 {
+                    &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
+                } else {
+                    &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
+                };
+                switch = Some((old_slot, new_rsp));
+            }
+        }
     }
-    unsafe {
-        CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
-        let n = task(next);
-        gdt::set_rsp0(n.kstack_top);
-        paging::load_cr3(n.cr3);
-        let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
-        let old_slot = if prev == 0 {
-            &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
-        } else {
-            &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
-        };
-        switch_context(old_slot, new_rsp);
+    if let Some((old_slot, new_rsp)) = switch {
+        unsafe { switch_context(old_slot, new_rsp) };
     }
 }
 
@@ -280,11 +289,14 @@ pub fn preempt(from_user: bool) {
 
 /// Kill the current task and reschedule away (never returns to it).
 pub fn kill_current() -> ! {
-    let c = cur();
-    if c != 0 {
-        TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+    {
+        let _l = crate::sync::SCHED.lock();
+        let c = cur();
+        if c != 0 {
+            TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+            task_mut(c).state = ST_DEAD;
+        }
     }
-    task_mut(c).state = ST_DEAD;
     schedule();
     loop {
         unsafe { asm!("hlt", options(nomem, nostack)) }
@@ -307,6 +319,7 @@ pub fn reclaim_dead() {
     }
 }
 
+/// Mark the current task blocked. Caller MUST hold `sync::SCHED`.
 fn block_current(ep: u64, kind: u8) {
     let c = cur();
     task_mut(c).state = ST_BLOCKED;
@@ -314,6 +327,7 @@ fn block_current(ep: u64, kind: u8) {
     task_mut(c).blk_kind = kind;
 }
 
+/// Wake a blocked task. Caller MUST hold `sync::SCHED`.
 fn wake(tid: usize) {
     let t = task_mut(tid);
     if t.state == ST_BLOCKED {
@@ -415,22 +429,25 @@ pub fn send_multi(tid: usize, idx: u64, word: u64, xfer: CapXfer) {
         serial::write_str("\n");
         kill_current();
     }
-    let e = ep(idx);
-    if e.receiver >= 0 {
-        let rid = e.receiver as usize;
-        e.receiver = -1;
-        task_mut(rid).result = word;
-        if xfer.n > 0 {
-            install_xfer(rid, &xfer, tid);
+    {
+        let _l = crate::sync::SCHED.lock();
+        let e = ep(idx);
+        if e.receiver >= 0 {
+            let rid = e.receiver as usize;
+            e.receiver = -1;
+            task_mut(rid).result = word;
+            if xfer.n > 0 {
+                install_xfer(rid, &xfer, tid);
+            }
+            wake(rid);
+            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+            return;
         }
-        wake(rid);
-        IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-        return;
+        e.sender = tid as isize;
+        e.msg = word;
+        e.xfer = xfer;
+        block_current(idx, 1);
     }
-    e.sender = tid as isize;
-    e.msg = word;
-    e.xfer = xfer;
-    block_current(idx, 1);
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
 }
@@ -443,22 +460,25 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
         serial::write_str("\n");
         kill_current();
     }
-    let e = ep(idx);
-    if e.sender >= 0 {
-        let sid = e.sender as usize;
-        e.sender = -1;
-        let word = e.msg;
-        if e.xfer.n > 0 {
-            let x = e.xfer;
-            install_xfer(tid, &x, sid);
-            e.xfer = EMPTY_XFER;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let e = ep(idx);
+        if e.sender >= 0 {
+            let sid = e.sender as usize;
+            e.sender = -1;
+            let word = e.msg;
+            if e.xfer.n > 0 {
+                let x = e.xfer;
+                install_xfer(tid, &x, sid);
+                e.xfer = EMPTY_XFER;
+            }
+            wake(sid);
+            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+            return word;
         }
-        wake(sid);
-        IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-        return word;
+        e.receiver = tid as isize;
+        block_current(idx, 2);
     }
-    e.receiver = tid as isize;
-    block_current(idx, 2);
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
     let t = task(tid);
@@ -472,6 +492,7 @@ pub fn exit_current() -> ! {
 /// Signal notification `id`: wake the waiter if any. Returns true if consumed a
 /// waiting task.
 pub fn notify(id: u64) -> bool {
+    let _l = crate::sync::SCHED.lock();
     match crate::object::notify(id) {
         Some(w) => {
             let t = task_mut(w);
@@ -486,15 +507,17 @@ pub fn notify(id: u64) -> bool {
 
 /// Block until notification `id` is signaled. Returns after waking.
 pub fn wait_notification(id: u64) {
-    // consume an already-pending signal immediately
-    if crate::object::try_consume(id) {
-        return;
+    {
+        let _l = crate::sync::SCHED.lock();
+        if crate::object::try_consume(id) {
+            return;
+        }
+        let me = cur();
+        crate::object::set_waiter(id, me as i16);
+        let t = task_mut(me);
+        t.blk_kind = BLK_NOTIFY;
+        t.state = ST_BLOCKED;
     }
-    let me = cur();
-    crate::object::set_waiter(id, me as i16);
-    let t = task_mut(me);
-    t.blk_kind = BLK_NOTIFY;
-    t.state = ST_BLOCKED;
     schedule();
 }
 
@@ -510,27 +533,25 @@ pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
 /// Exit the current task with `code`, wake a waiting parent, reschedule.
 pub fn exit_with(code: i64) -> ! {
     let c = cur_tid();
-    // A ring-3 task exiting with our magic code proves it ran (possibly on an AP).
     if code == 0xE0A1 {
         AP_USER_OK.store(true, Ordering::SeqCst);
     }
-    if c != 0 {
-        TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
-        task_mut(c).exit_code = code;
-        task_mut(c).state = ST_DEAD;
-        // wake the parent if it's waiting on this child
-        let p = task(c).parent;
-        if p >= 0 {
-            let pt = task_mut(p as usize);
-            if pt.state == ST_BLOCKED && pt.blk_kind == BLK_WAIT {
-                pt.result = code as u64;
-                pt.state = ST_RUNNABLE;
+    {
+        let _l = crate::sync::SCHED.lock();
+        if c != 0 {
+            TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+            task_mut(c).exit_code = code;
+            task_mut(c).state = ST_DEAD;
+            let p = task(c).parent;
+            if p >= 0 {
+                let pt = task_mut(p as usize);
+                if pt.state == ST_BLOCKED && pt.blk_kind == BLK_WAIT {
+                    pt.result = code as u64;
+                    pt.state = ST_RUNNABLE;
+                }
             }
         }
     }
-    // On an AP (one-shot demo handoff) there is no BSP scheduler loop to return
-    // to; park this core. The BSP observes the task's exit via AP_USER_OK.
-    if crate::smp::this_cpu_ap() != 0 { loop { unsafe { asm!("hlt", options(nomem, nostack)) } } }
     schedule();
     loop {
         unsafe { asm!("hlt", options(nomem, nostack)) }
@@ -574,6 +595,7 @@ pub fn sleep(ticks: u64) {
 
 /// Called from the timer tick: wake any sleeping tasks whose deadline passed.
 pub fn wake_sleepers() {
+    let _l = crate::sync::SCHED.lock();
     let now = crate::clock::now();
     for i in 1..MAX_TASKS {
         let t = task_mut(i);
@@ -599,6 +621,7 @@ pub struct Seg {
 /// kernel does NOT know about ELF; a user-space loader builds `segs`).
 pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Seg]) -> Option<usize> {
     let (pml4) = crate::user::build_from_segments(segs, stack_top)?;
+    let _l = crate::sync::SCHED.lock();
     let tid = unsafe {
         let mut found = None;
         for i in 1..MAX_TASKS {
@@ -634,6 +657,7 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
 /// Spawn a ring-3 task from a static ELF image. Returns its tid.
 pub fn spawn(image: &[u8]) -> Option<usize> {
     let (pml4, entry) = user::build(image)?;
+    let _l = crate::sync::SCHED.lock();
     let tid = unsafe {
         let mut found = None;
         for i in 1..MAX_TASKS {

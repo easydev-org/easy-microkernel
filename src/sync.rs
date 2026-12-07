@@ -49,3 +49,9 @@ impl Drop for Guard {
 /// span tasks). Coarse by design (seL4-style): correctness first; hot per-CPU
 /// paths and the PMM's own spinlock don't take it.
 pub static BKL: SpinLock = SpinLock::new();
+
+/// The scheduler lock: serializes access to the shared task table (`TASKS`) and
+/// per-core scheduling state during pick/update. Held only for the short
+/// critical section in `schedule()` / state transitions — NEVER across a
+/// context switch or an IPC block, so it cannot deadlock.
+pub static SCHED: SpinLock = SpinLock::new();
