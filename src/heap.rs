@@ -13,13 +13,18 @@ struct Bump {
 
 static mut BUMP: Bump = Bump { next: 0, end: 0 };
 
+/// Kernel heap spinlock. Disables local interrupts while held so a timer IRQ on
+/// the SAME core can never re-enter the allocator (which would deadlock on a
+/// non-recursive spinlock) — required now that APs can allocate concurrently.
 struct HeapLock(core::sync::atomic::AtomicBool);
 impl HeapLock {
     const fn new() -> Self {
         HeapLock(core::sync::atomic::AtomicBool::new(false))
     }
-    fn lock(&self) {
+    fn lock(&self) -> bool {
         use core::sync::atomic::Ordering;
+        let if_was = crate::cpu::interrupts_enabled();
+        crate::cpu::disable_interrupts();
         while self
             .0
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -27,9 +32,13 @@ impl HeapLock {
         {
             core::hint::spin_loop();
         }
+        if_was
     }
-    fn unlock(&self) {
+    fn unlock(&self, if_was: bool) {
         self.0.store(false, core::sync::atomic::Ordering::Release);
+        if if_was {
+            crate::cpu::enable_interrupts();
+        }
     }
 }
 static HEAP_LOCK: HeapLock = HeapLock::new();
@@ -38,7 +47,7 @@ pub struct BumpAlloc;
 
 unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        HEAP_LOCK.lock();
+        let _if_was = HEAP_LOCK.lock();
         let align = layout.align().max(16);
         let size = layout.size().max(1);
 
@@ -53,7 +62,7 @@ unsafe impl GlobalAlloc for BumpAlloc {
             let base = match pmm::alloc_contiguous(frames) {
                 Some(a) => a,
                 None => {
-                    HEAP_LOCK.unlock();
+                    HEAP_LOCK.unlock(_if_was);
                     return core::ptr::null_mut();
                 }
             };
@@ -62,12 +71,12 @@ unsafe impl GlobalAlloc for BumpAlloc {
             let aligned = (next + align - 1) & !(align - 1);
             BUMP.next = aligned + size;
             BUMP.end = end;
-            HEAP_LOCK.unlock();
+            HEAP_LOCK.unlock(_if_was);
             return aligned as *mut u8;
         }
 
         BUMP.next = aligned + size;
-        HEAP_LOCK.unlock();
+        HEAP_LOCK.unlock(_if_was);
         aligned as *mut u8
     }
 
