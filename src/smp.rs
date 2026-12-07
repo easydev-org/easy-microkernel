@@ -191,9 +191,11 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
 #[no_mangle]
 pub extern "C" fn ap_main() -> ! {
     crate::cpu::disable_interrupts();
-    // Portable AP entry (trampoline passes no args). Dedup by APIC id (CPUID).
-    let id = cpu::lapic_id();
-    let bit = 1u32 << (id & 31);
+    // Dedup by the hardware LAPIC ID register (MMIO, per-core, reliable) — a
+    // duplicate SIPI re-enters here; CPUID is unreliable on APs and would let a
+    // re-entry double-count AP_COUNT and mint phantom core indices.
+    let apic = unsafe { ((lapic_rd(0x20) >> 24) & 0xff) as u8 };
+    let bit = 1u32 << (apic & 31);
     if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
         loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
