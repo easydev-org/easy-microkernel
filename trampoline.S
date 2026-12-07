@@ -71,18 +71,19 @@ gdt:
     .quad 0x00CF92000000FFFF
 gdt_end:
 
-    /* Mini-GDT for the 64-bit transition. Index 1 (0x08) is a 64-bit kernel code
-     * descriptor BYTE-IDENTICAL to the kernel GDT's 0x08, and index 2 (0x10) the
-     * kernel data descriptor. So after ap_main swaps in the full kernel GDT, the
-     * live CS=0x08 / DS,SS=0x10 remain valid with NO CS reload (portable). */
+    /* Mini-GDT for the 64-bit transition, entered on selector 0x08. The CPU
+     * CACHES CS/DS descriptors across `lgdt`, so aked after ap_main loads the
+     * full kernel GDT, the cached 0x08 (code64) / 0x10 (data) descriptors stay
+     * valid — no CS reload needed. Descriptor values 0x00209A/0x000092 are the
+     * exact ones proven portable for this 32->64 transition. */
     .align 16
 gdt64_desc:
     .word gdt64_end - gdt64 - 1
     .long (TBASE + gdt64 - trampoline_start)
 gdt64:
     .quad 0x0000000000000000
-    .quad 0x00AF9A000000FFFF          /* 0x08 64-bit kernel code (== kernel GDT[1]) */
-    .quad 0x00CF92000000FFFF          /* 0x10 kernel data (== kernel GDT[2]) */
+    .quad 0x00209A0000000000          /* 0x08 code64 (L=1,D=0) */
+    .quad 0x0000920000000000          /* 0x10 data */
 gdt64_end:
 
     .global trampoline_end
