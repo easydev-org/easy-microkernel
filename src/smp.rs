@@ -191,18 +191,16 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
 #[no_mangle]
 pub extern "C" fn ap_main() -> ! {
     crate::cpu::disable_interrupts();
-    // Dedup by the hardware LAPIC ID register (MMIO, per-core, reliable) — a
-    // duplicate SIPI re-enters here; CPUID is unreliable on APs and would let a
-    // re-entry double-count AP_COUNT and mint phantom core indices.
-    let apic = unsafe { ((lapic_rd(0x20) >> 24) & 0xff) as u8 };
-    let bit = 1u32 << (apic & 31);
-    if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
-        loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
+    // Dedup by CPUID APIC id so a duplicate SIPI doesn't double-count AP_COUNT.
+    let id = crate::cpu::lapic_id();
+    let bit = 1u32 << (id & 31);
+    if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit == 0 {
+        let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        if core < MAX_CPUS {
+            crate::percpu::bump_work(core);
+            crate::smp::AP_STAGE[core].store(6, Ordering::SeqCst);
+        }
     }
-    let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
-    // This core executes kernel code in parallel with the BSP.
-    crate::percpu::bump_work(core);
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }
 

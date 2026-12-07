@@ -1,9 +1,8 @@
-/* AP trampoline, executed at physical 0x8000. All addresses are written as
- * (0x8000 + label - trampoline_start) so they are link-independent constants,
- * avoiding high-address relocations.
+/* AP trampoline, always executed at physical 0x8000. All addresses are written
+ * as (0x8000 + label - trampoline_start) so they are link-independent constants
+ * (differences of labels in the same section), avoiding high-address relocations.
  *
- * BSP writes (absolute, before SIPI), only ONE AP is started at a time and the
- * BSP waits for it to leave the trampoline before rewriting:
+ * BSP writes (absolute, before SIPI):
  *   0x81F0 = CR3,  0x81F8 = 64-bit entry (ap_main),  0x81E0 = stack top.
  */
 
@@ -46,11 +45,11 @@ tramp32:
     movl %eax, %cr0
 
     lgdt (TBASE + gdt64_desc - trampoline_start)
-    ljmpl $0x08, $(TBASE + tramp64 - trampoline_start)
+    ljmpl $0x18, $(TBASE + tramp64 - trampoline_start)
 
     .code64
 tramp64:
-    movw $0x10, %ax
+    movw $0x20, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -72,17 +71,14 @@ gdt:
     .quad 0x00CF92000000FFFF
 gdt_end:
 
-    /* gdt64: 0x08 and 0x18 are 64-bit kernel code, 0x10/0x20 data. Entering on
-     * 0x08 means CS stays valid after ap_main lgdt's the full kernel GDT (whose
-     * 0x08 is KCODE), so no CS reload is needed. */
     .align 16
 gdt64_desc:
     .word gdt64_end - gdt64 - 1
     .long (TBASE + gdt64 - trampoline_start)
 gdt64:
     .quad 0x0000000000000000
-    .quad 0x00209A0000000000
-    .quad 0x0000920000000000
+    .quad 0x0000000000000000
+    .quad 0x0000000000000000
     .quad 0x00209A0000000000
     .quad 0x0000920000000000
 gdt64_end:
