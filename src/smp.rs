@@ -155,8 +155,20 @@ pub fn wake_core(core: usize) {
 
 /// Read THIS core's APIC id from its own LAPIC ID register (per-core, reliable
 /// on APs too since the LAPIC page is in the shared kernel page tables).
-pub fn this_cpu_id() -> u8 {
-    unsafe { ((lapic_rd(0x20) >> 24) & 0xff) as u8 }
+static mut GS_CORE: [u64; MAX_CPUS] = [0, 1, 2, 3, 4, 5, 6, 7];
+pub fn set_gs_core(core: usize) {
+    let slot = unsafe { (&raw const GS_CORE[core & (MAX_CPUS - 1)] as *const u64) as u64 };
+    let (lo, hi) = (slot as u32, (slot >> 32) as u32);
+    unsafe {
+        core::arch::asm!("mov ax, 0x10", "mov gs, ax", out("ax") _, options(nostack));
+        core::arch::asm!("wrmsr", in("ecx") 0xC0000101u32, in("eax") lo, in("edx") hi, options(nostack));
+    }
+}
+#[inline(never)]
+pub fn this_cpu_ap() -> usize {
+    let core: u64;
+    unsafe { core::arch::asm!("mov {0}, gs:[0]", out(reg) core, options(nostack, readonly, preserves_flags)) };
+    (core as usize) & (MAX_CPUS - 1)
 }
 
 /// Copy the trampoline to 0x8000 and write its fixed data slots.
@@ -186,12 +198,22 @@ pub extern "C" fn ap_main() -> ! {
         loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
     let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    if core < MAX_CPUS {
-        AP_STAGE[core].store(6, Ordering::SeqCst);
-        // This core is executing kernel code in parallel with the BSP. Distinct
-        // per-core work counters prove multi-core execution.
-        crate::percpu::bump_work(core);
-        AP_STAGE[core].store(10, Ordering::SeqCst);
+    if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
+    crate::gdt::adopt_kernel_gdt();
+    crate::idt::reload();
+    set_gs_core(core);
+    // I/O-port write acts as a serializing sequencer between per-CPU setup and
+    // the ring-3 handoff; port 0xE9 is the standard QEMU debug port (harmless).
+    crate::serial::io_seq();
+    let stack_top = ap_stack_top(core);
+    crate::gdt::set_rsp0_for(core, stack_top);
+    crate::gdt::load_tr(core);
+    crate::percpu::bump_work(core);
+    if let Some(tid) = crate::sched::ap_take_task(core) {
+        let (cr3, entry, user_rsp, kstack_top) = crate::sched::task_run_info(tid);
+        unsafe { crate::sched::ap_prepare(core, tid, kstack_top); }
+        crate::serial::io_seq();
+        unsafe { crate::sched::ap_enter(cr3, entry, user_rsp) }
     }
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }

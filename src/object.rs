@@ -206,6 +206,7 @@ pub fn is_region_frame(frame: u64) -> bool {
 
 /// Create an object; for Device, pass the MMIO phys base+len.
 pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
+    let _bkl = crate::sync::BKL.lock();
     let frame = if ty == ObjType::SharedPage {
         let f = pmm::alloc_frame()?;
         unsafe { core::ptr::write_bytes(f as *mut u8, 0, pmm::FRAME_SIZE) };
@@ -288,6 +289,7 @@ pub fn shared_frame(id: u64) -> Option<u64> {
 /// revoke every capability in every task that references it. Returns the number
 /// of capabilities revoked.
 pub fn destroy(id: u64) -> usize {
+    let _bkl = crate::sync::BKL.lock();
     let i = match idx(id) {
         Some(i) => i,
         None => return 0,

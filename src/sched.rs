@@ -195,6 +195,7 @@ fn cur() -> usize {
 
 /// This core's current task id (public accessor for syscall dispatch).
 pub fn cur_tid() -> usize {
+    if crate::smp::this_cpu_ap() != 0 { return unsafe { AP_LAST_TID.load(Ordering::Relaxed) as usize }; }
     cur()
 }
 
@@ -507,7 +508,7 @@ pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
 
 /// Exit the current task with `code`, wake a waiting parent, reschedule.
 pub fn exit_with(code: i64) -> ! {
-    let c = cur();
+    let c = cur_tid();
     // A ring-3 task exiting with our magic code proves it ran (possibly on an AP).
     if code == 0xE0A1 {
         AP_USER_OK.store(true, Ordering::SeqCst);
@@ -528,9 +529,7 @@ pub fn exit_with(code: i64) -> ! {
     }
     // On an AP (one-shot demo handoff) there is no BSP scheduler loop to return
     // to; park this core. The BSP observes the task's exit via AP_USER_OK.
-    if crate::smp::this_cpu() != 0 {
-        loop { unsafe { asm!("hlt", options(nomem, nostack)) } }
-    }
+    if crate::smp::this_cpu_ap() != 0 { loop { unsafe { asm!("hlt", options(nomem, nostack)) } } }
     schedule();
     loop {
         unsafe { asm!("hlt", options(nomem, nostack)) }
@@ -907,6 +906,13 @@ pub fn ap_take_task(_core: usize) -> Option<usize> {
 
 /// Run a single user task on this core (exclusive handoff) using the normal
 /// switch_context path, so SYS_EXIT returns cleanly to this core's idle context.
+pub fn task_run_info(tid: usize) -> (u64,u64,u64,u64) { let n = task(tid); (n.cr3, n.entry, n.user_rsp, n.kstack_top) }
+pub unsafe fn ap_prepare(core: usize, tid: usize, kstack_top: u64) {
+    CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
+    gdt::set_rsp0_for(core, kstack_top);
+    AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
+}
+pub unsafe fn ap_enter(cr3: u64, entry: u64, user_rsp: u64) -> ! { paging::load_cr3(cr3); user::enter_user_iretq(cr3, entry, user_rsp) }
 pub fn run_task_on_core(core: usize, tid: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
     let (cr3, entry, user_rsp, kstack_top) = {

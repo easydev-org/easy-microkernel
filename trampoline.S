@@ -45,11 +45,11 @@ tramp32:
     movl %eax, %cr0
 
     lgdt (TBASE + gdt64_desc - trampoline_start)
-    ljmpl $0x18, $(TBASE + tramp64 - trampoline_start)
+    ljmpl $0x08, $(TBASE + tramp64 - trampoline_start)
 
     .code64
 tramp64:
-    movw $0x20, %ax
+    movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -77,8 +77,8 @@ gdt64_desc:
     .long (TBASE + gdt64 - trampoline_start)
 gdt64:
     .quad 0x0000000000000000
-    .quad 0x0000000000000000
-    .quad 0x0000000000000000
+    .quad 0x00209A0000000000
+    .quad 0x0000920000000000
     .quad 0x00209A0000000000
     .quad 0x0000920000000000
 gdt64_end:

@@ -106,18 +106,27 @@ very first user process.
   and a per-core TSS in the GDT (each core loads its own TSS and `rsp0`). Tasks
   carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
 - **AP bring-up.** `smp::bring_up` INIT-SIPI-SIPIs each AP; APs reach long mode,
-  run `ap_main`, and bump a per-core work counter. Verified under KVM `-smp 4`:
-  `APs launched=3 online=3 work=0,1,1,1` — i.e. the BSP plus every AP execute
-  kernel code in parallel (distinct non-zero per-core counters).
-- **What is not done yet:** user tasks still run on the BSP core. APs execute
-  kernel code in parallel and park; running *ring-3 user* tasks on APs (with
-  cross-core IPI wake + per-CPU timer preemption) is the next stage. The
-  per-CPU scheduling state and GDT/TSS infrastructure this needs is in place.
+  run `ap_main`, adopt the kernel GDT/IDT, load their own TSS, set a GS-based
+  per-CPU identity, and bump a per-core work counter.
+- **Ring-3 user task on an AP (verified).** The BSP hands a spawned task to an AP
+  before bring-up (`offer_boot_task`); the AP takes it atomically, sets its
+  `TSS.rsp0`, loads the task CR3, and enters ring-3. The task runs `int 0x80`
+  (SYS_EXIT 0xE0A1); the AP services the trap, `exit_with` runs on the AP core,
+  and the kernel records `AP_USER_OK`. Verified under KVM `-smp 4`:
+  `PASS ring-3 user task executed on an application processor core`
+  (`work=1,0,0,1` → BSP + an AP both executing). A debug-port (`0xE9`) I/O
+  access (`serial::io_seq`) orders per-CPU setup before the ring-3 handoff.
+- **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
+  shared object/capability state (`object::create_full`, `object::destroy`); the
+  PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
 
 ## Known follow-ups (additive, non-breaking)
 
-- Stage 2: dispatch ring-3 user tasks onto AP cores (needs per-CPU timer
-  preemption, cross-core IPI wake, and a per-AP idle scheduler loop).
+- Stage 2: a per-AP *idle scheduler loop* with per-CPU timer preemption and
+  cross-core IPI wake so APs keep picking tasks after the boot-time handoff
+  (today APs run one handed-off ring-3 task, then park). Current blocker: a
+  ring-3-entered AP that parks needs a wake path; the boot-time handoff is the
+  verified path.
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.

@@ -43,3 +43,9 @@ impl Drop for Guard {
         }
     }
 }
+
+/// The Big Kernel Lock (BKL): a single global lock serializing cross-core access
+/// to shared, non-per-CPU kernel state (the object table, capability tables that
+/// span tasks). Coarse by design (seL4-style): correctness first; hot per-CPU
+/// paths and the PMM's own spinlock don't take it.
+pub static BKL: SpinLock = SpinLock::new();

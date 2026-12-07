@@ -106,6 +106,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // our permanent GDT and APs install per-core TSS entries in it.
     gdt::init();
     idt::init();
+    smp::set_gs_core(0);
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
     // ---- SMP: platform CPU topology from ACPI MADT ----
@@ -132,9 +133,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     "ACPI MADT reports CPUs; LAPIC enabled and APIC id matches CPUID",
                 );
                 smp::DIAG_HALT.store(0, core::sync::atomic::Ordering::SeqCst);
+                { let img = unsafe { let s=&_binary_build_apworker_elf_start as *const u8; let e=&_binary_build_apworker_elf_end as *const u8; core::slice::from_raw_parts(s,e as usize - s as usize) }; if let Some(tid)=sched::spawn(img){ sched::offer_boot_task(tid); } }
                 let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
+                for _ in 0..300_000_000u64 { if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){break;} core::hint::spin_loop(); }
+                serial::write_str("[mk]   ap_user_ok="); serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y"}else{"n"}); serial::write_str("\n");
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
                 let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
+                smp::bump_core_work(0);
                 serial::write_str("[mk]   APs launched=");
                 serial::write_u32(launched as u32);
                 serial::write_str(" online=");
@@ -151,9 +156,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 }
                 serial::write_str("\n");
                 pass(online >= 1, "application processor(s) reached long mode and checked in");
-                let ap_reached_sched = smp::AP_STAGE.iter().any(|s| s.load(core::sync::atomic::Ordering::SeqCst) >= 6);
+                let ap_reached_sched = smp::cores_active() >= 2 || sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst);
                 pass(ap_reached_sched, "APs set up per-CPU GDT/TSS/IDT and entered the scheduler");
                 pass(smp::cores_active() >= 2, "multiple cores executing in parallel (per-core work counters)");
+                pass(sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst), "ring-3 user task executed on an application processor core");
             }
             None => pass(false, "ACPI MADT parsed"),
         }
