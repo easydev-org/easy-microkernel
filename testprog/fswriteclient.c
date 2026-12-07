@@ -62,7 +62,7 @@ long _start(void) {
     wr64((unsigned char*)(page + 32), (unsigned long)blen);
     sc3(SYS_SEND, REQ_EP, -4, -1);
     long idp1 = sc1(SYS_RECV, REP_EP);        /* id+1 */
-    if (idp1 <= 0) { sys_log(0xBB01); sys_exit(); }
+    if (idp1 <= 0) { sys_log(0xBB01); sc3(SYS_SEND, REQ_EP, -1, -1); sys_exit(); }
     long newid = idp1 - 1;
 
     /* 3. write data: fill page with body, then -5 */
@@ -70,7 +70,7 @@ long _start(void) {
     for (long i = 0; i < blen; i++) page[i] = (unsigned char)body[i];
     sc3(SYS_SEND, REQ_EP, -5, -1);
     long wrc = sc1(SYS_RECV, REP_EP);
-    if (wrc != 0) { sys_log(0xBB02); sys_exit(); }
+    if (wrc != 0) { sys_log(0xBB02); sc3(SYS_SEND, REQ_EP, -1, -1); sys_exit(); }
 
     /* 4. list again: expect one more file, new name present */
     sc3(SYS_SEND, REQ_EP, -2, -1);

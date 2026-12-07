@@ -146,7 +146,7 @@ static int read_sector(unsigned long sector, unsigned long dst_va) {
 
     volatile unsigned short *used = (volatile unsigned short *)g_used;
     unsigned long spins = 0;
-    while (used[1] == g_last_used) { if (++spins > 20000000UL) return -1; }
+    while (used[1] == g_last_used) { if (++spins > 200000000UL) return -1; }
     g_last_used = used[1];
     unsigned isr = rd(g_base, R_ISTATUS);
     wr(g_base, R_IACK, isr);
@@ -186,7 +186,7 @@ static int write_sector(unsigned long sector, unsigned long src_va) {
 
     volatile unsigned short *used = (volatile unsigned short *)g_used;
     unsigned long spins = 0;
-    while (used[1] == g_last_used) { if (++spins > 20000000UL) return -1; }
+    while (used[1] == g_last_used) { if (++spins > 200000000UL) return -1; }
     g_last_used = used[1];
     unsigned isr = rd(g_base, R_ISTATUS);
     wr(g_base, R_IACK, isr);
