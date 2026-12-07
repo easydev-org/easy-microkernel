@@ -107,7 +107,14 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     gdt::init();
     idt::init();
     smp::set_gs_core(0);
-    serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
+    // Bring up the PIT + interrupts BEFORE SMP so the BSP can `hlt` (yield its
+    // vCPU, waking on timer ticks) while waiting for an AP to run its ring-3
+    // task — essential on hosts where vCPUs outnumber physical cores.
+    timer::init(100);
+    clock::init(100);
+    timer::unmask_timer();
+    timer::enable_interrupts();
+    serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP), timer+irq on\n");
 
     // ---- SMP: platform CPU topology from ACPI MADT ----
     serial::write_str("[mk] SMP: ACPI CPU topology\n");
@@ -138,9 +145,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Wait for the AP to finish its ring-3 task. Use `pause` (not a
                 // tight spin) so the BSP vCPU yields and the AP vCPU gets scheduled
                 // on hosts with few physical cores. Bounded (generous).
-                for _ in 0..40_000_000u64 {
+                for _ in 0..10_000_000u64 {
                     if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst) { break; }
-                    for _ in 0..50 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+                    unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
                 }
                 serial::write_str("[mk]   ap_user_ok="); serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y"}else{"n"}); serial::write_str("\n");
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
