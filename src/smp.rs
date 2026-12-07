@@ -253,21 +253,13 @@ pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
             delay();
             send_ipi(id, 0x000C_0500); // INIT deassert
             delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // SIPI
+            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // single SIPI
         }
-        // Wait (bounded) for this AP to check in. If it didn't, retry the SIPI a
-        // few times (a SIPI is occasionally not taken on a fresh AP).
+        // Wait (bounded) for this AP to check in before reusing the trampoline.
         let mut spins = 0u64;
-        let mut retries = 0u32;
-        while AP_COUNT.load(Ordering::SeqCst) < want {
+        while AP_COUNT.load(Ordering::SeqCst) < want && spins < 2_000_000 {
             core::hint::spin_loop();
             spins += 1;
-            if spins > 2_000_000 {
-                if retries >= 8 { break; }
-                retries += 1;
-                spins = 0;
-                unsafe { send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); }
-            }
         }
         sent += 1;
     }
