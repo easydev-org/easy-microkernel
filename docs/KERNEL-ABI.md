@@ -107,21 +107,22 @@ very first user process.
   same `%gs`-based approach Linux and seL4 use. The kernel keeps a per-core
   current-task slot, idle context, and per-core TSS descriptor (with `rsp0`).
   Tasks carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
-- **AP bring-up (verified, CI + kvmdev).** `smp::bring_up` INIT-SIPI-SIPIs each
-  AP; APs reach long mode, run `ap_main`, and bump a per-core work counter.
-  `APs launched=3 online=3 work=1,1,1` — the BSP plus APs execute kernel code in
-  parallel. `PASS multiple cores executing in parallel (per-core work counters)`.
-- **Ring-3 user task on an AP (verified on the primary KVM dev host; not yet
-  portable to all CI CPUs).** A spawned task is handed to an AP at boot
-  (`offer_boot_task`); the AP takes it atomically, sets `TSS.rsp0`, loads the
-  task CR3, and enters ring-3; the task's `int 0x80` (SYS_EXIT 0xE0A1) is
-  serviced on the AP core and `AP_USER_OK` is set (`work=1,0,0,1`). A debugcon
-  trace confirmed the full path: `[ap3:start][gs=3][task][enter new=0x8000001000]
-  [sys-ap][exit-ap]`. **Caveat:** getting an AP onto the kernel GDT requires a
-  32→64-bit far jump into a kernel-compatible code descriptor; a variant of that
-  is not uniformly reliable across CI runner CPUs (some crash at AP start), so
-  this is *not* a hard CI gate. On CI, APs execute kernel code in parallel and
-  park (the durable, portable guarantee).
+- **AP bring-up (verified, CI + kvmdev).** `smp::bring_up` starts each AP with
+  INIT then a SIPI after a spec-compliant ~30 ms wait (Intel MP spec requires
+  ≥10 ms between INIT-deassert and SIPI; a shorter wait caused intermittent AP
+  start-up failures that made CI flaky). Each AP reaches long mode, runs
+  `ap_main` (dedup by CPUID APIC id so a duplicate SIPI can't double-count), and
+  bumps a per-core work counter. `APs launched=3 online=3 work=1,1,1` — the BSP
+  plus APs execute kernel code in parallel.
+  `PASS multiple cores executing in parallel (per-core work counters)`.
+- **Ring-3 user task on an AP is NOT enabled (deliberately).** A per-CPU AP
+  scheduler loop, task claiming, and the ring-3 handoff were prototyped and the
+  full path was observed (debugcon: `[ap3…][enter 0x8000001000][sys-ap][exit-ap]`),
+  but running the general scheduler on an AP concurrently with the BSP requires a
+  kernel-wide synchronization rework and the AP GDT/ring-3 transition was not
+  uniformly reliable across CI runner CPUs. So today APs execute kernel code in
+  parallel and then park; all user work runs on the BSP. This is the honest,
+  stable boundary — see the follow-ups below.
 - **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
   shared object/capability state (`object::create_full`, `object::destroy`); the
   PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
@@ -137,14 +138,15 @@ very first user process.
 
 ## Known follow-ups (additive, non-breaking)
 
-- **Portable AP ring-3.** Get an AP onto the kernel GDT (with user selectors +
-  its TSS) and into ring-3 *reliably on every CI CPU*. Today two approaches are
-  proven but not universally portable: entering 64-bit directly on selector 0x08
-  with kernel-compatible descriptors works on the dev host but crashes AP startup
-  on some CI runner CPUs; reloading CS via a far return (`retfq`) also triple-
-  faults on some CPUs. A portable CS-reload (or a GDT arranged so the trampoline's
-  cached CS stays valid) is the remaining work. Once solved, re-add the
-  ring-3-on-AP line as a hard CI gate and give each AP a real idle scheduler loop.
+- **AP ring-3 + AP scheduling.** To run user tasks on APs: (1) get an AP onto the
+  kernel GDT reliably on every CI CPU (the 0x08 far-jump entry and `retfq`
+  CS-reload both worked on the dev host but crashed AP startup on some CI CPUs);
+  (2) let APs run the general scheduler concurrently with the BSP, which needs a
+  kernel-wide synchronization rework (the scheduler currently mutates shared
+  `TASKS` with only per-core current slots + an object-layer BKL; a full
+  scheduler BKL / per-CPU run-queue + task-claim protocol is required). Both are
+  prototyped in the git stash history. Until then APs execute kernel code and
+  park (stable, verified on KVM + CI).
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
