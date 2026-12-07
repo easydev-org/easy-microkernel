@@ -124,6 +124,12 @@ very first user process.
 - **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
   shared object/capability state (`object::create_full`, `object::destroy`); the
   PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
+- **Deadlock guard.** `sched::run()` detects a round where no task is runnable and
+  some task is blocked specifically on `send`/`recv` (a lost IPC wakeup) and
+  aborts that round with a diagnostic instead of hanging forever. Sleepers,
+  notification waiters, and `wait` (woken by the timer/child) are exempt. This
+  surfaced and fixed a real deadlock: the writable-fs client exited on an early
+  error without stopping its fs server; it now always sends the `-1` stop.
 
 ## Known follow-ups (additive, non-breaking)
 
