@@ -199,8 +199,8 @@ pub extern "C" fn ap_main() -> ! {
     }
     let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
     if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
-    crate::gdt::adopt_kernel_gdt();
     crate::idt::reload();
+    crate::gdt::adopt_kernel_gdt();
     set_gs_core(core);
     // I/O-port write acts as a serializing sequencer between per-CPU setup and
     // the ring-3 handoff; port 0xE9 is the standard QEMU debug port (harmless).

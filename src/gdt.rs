@@ -145,8 +145,9 @@ pub fn adopt_kernel_gdt() {
         ptr.limit = (core::mem::size_of::<Gdt>() - 1) as u16;
         ptr.base = &raw const GDT as u64;
         asm!("lgdt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
-        // CS is already 0x08 (valid 64-bit code in the kernel GDT too), and DS/ES/
-        // SS are already 0x10. No reload needed — just the table pointer swaps.
+        // The trampoline entered 64-bit on 0x08/0x10 with descriptors byte-identical
+        // to the kernel GDT's 0x08/0x10, so CS/DS/SS stay valid after this swap —
+        // no far return / CS reload needed (portable across CPUs).
     }
 }
 
