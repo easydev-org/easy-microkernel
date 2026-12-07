@@ -50,10 +50,10 @@ pub static AP_STAGE: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
     core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
 ];
 pub static DIAG_HALT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-/// Gate: the BSP sets this after all APs are up and the trampoline page is no
-/// longer being rewritten. An AP that took the handed-off task waits for it
-/// before entering ring-3, so the ring-3 handoff runs in a quiescent state
-/// (no concurrent trampoline placement / IPIs) — portable across CPU timings.
+/// Gate the BSP sets after `bring_up` completes (trampoline page no longer being
+/// rewritten, all APs checked in). APs must not touch shared scheduler state
+/// (TASKS) or take the trampoline before this — doing so races the BSP.
+pub static AP_GO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 pub fn bsp_id() -> u8 { BSP_ID.load(Ordering::Relaxed) }
 pub fn lapic_eoi() { unsafe { lapic_wr(0xB0, 0) }; }
@@ -201,8 +201,22 @@ pub extern "C" fn ap_main() -> ! {
     }
     let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
     if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
-    // This core executes kernel code in parallel with the BSP.
+    // Per-CPU setup (this is where an intermittent #GP is suspected). Record
+    // progress in AP_STAGE so the BSP can see exactly which step each AP reached.
+    crate::smp::AP_STAGE[core].store(1, Ordering::SeqCst);
+    crate::gdt::adopt_kernel_gdt();
+    crate::smp::AP_STAGE[core].store(2, Ordering::SeqCst);
+    crate::idt::reload();
+    crate::smp::AP_STAGE[core].store(3, Ordering::SeqCst);
+    set_gs_core(core);
+    let stack_top = ap_stack_top(core);
+    crate::smp::AP_STAGE[core].store(4, Ordering::SeqCst);
+    crate::gdt::reload_for_cpu(core, stack_top); // sets TSS rsp0 + ltr
+    crate::smp::AP_STAGE[core].store(5, Ordering::SeqCst);
     crate::percpu::bump_work(core);
+    crate::smp::AP_STAGE[core].store(6, Ordering::SeqCst);
+    // Park (AP scheduler loop is experimental; see docs). APs execute kernel
+    // code during setup and then idle — the durable, stable multi-core behavior.
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }
 

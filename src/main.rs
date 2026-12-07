@@ -152,6 +152,17 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     serial::write_str(",");
                 }
                 serial::write_str("\n");
+                if crate::idt::GPAULTS.load(core::sync::atomic::Ordering::SeqCst) > 0 {
+                    serial::write_str("[mk]   #GP core=");
+                    serial::write_u32(crate::idt::GP_CORE.load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_str(" rip=");
+                    serial::write_u32(crate::idt::GP_RIP.load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_str(" err=");
+                    serial::write_u32(crate::idt::GP_ERR.load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_str(" cs=");
+                    serial::write_u32(crate::idt::GP_CS.load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_str("\n");
+                }
                 pass(online >= 1, "application processor(s) reached long mode and checked in");
                 pass(smp::cores_active() >= 2, "multiple cores executing in parallel (per-core work counters)");
             }

@@ -1006,6 +1006,37 @@ pub fn ap_sched_init(core: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
 }
 
+/// Per-CPU scheduler loop for an AP. Claims a runnable task (pinned to this core
+/// or pooled for "any AP" via pref_cpu==0xFF) and switches to it; when the task
+/// exits/blocks, `schedule()` returns to this core's idle context and we pick
+/// again (same switch_context path as the BSP).
+pub fn ap_scheduler_loop(core: usize) -> ! {
+    let core = core & (MAX_CORES - 1);
+    ap_sched_init(core);
+    crate::smp::AP_STAGE[core].store(10, Ordering::SeqCst);
+    // Wait until the BSP has finished bring_up before touching shared TASKS — an
+    // AP scanning/writing TASKS concurrently with the BSP's bring_up is a race.
+    while !crate::smp::AP_GO.load(Ordering::SeqCst) {
+        for _ in 0..1024 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+    }
+    crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
+    loop {
+        let mut next: usize = 0;
+        for i in 1..MAX_TASKS {
+            let t = task_mut(i);
+            if t.state != ST_RUNNABLE { continue; }
+            if t.pref_cpu as usize == core { next = i; break; }
+            if t.pref_cpu == 0xFF { t.pref_cpu = core as u8; next = i; break; }
+        }
+        if next != 0 {
+            crate::smp::AP_STAGE[core].store(12, Ordering::SeqCst);
+            schedule();
+        } else {
+            for _ in 0..8192 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+        }
+    }
+}
+
 pub fn run_ap(core: usize) {
     ap_sched_init(core);
     loop {

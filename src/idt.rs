@@ -74,6 +74,11 @@ pub static PAGE_FAULTS: AtomicU64 = AtomicU64::new(0);
 pub static GPAULTS: AtomicU64 = AtomicU64::new(0);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
+/// Last #GP seen: faulting RIP, error code, CS, and the core (GS id) that took it.
+pub static GP_RIP: AtomicU64 = AtomicU64::new(0);
+pub static GP_ERR: AtomicU64 = AtomicU64::new(0);
+pub static GP_CS: AtomicU64 = AtomicU64::new(0);
+pub static GP_CORE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 // Syscall numbers.
 pub const SYS_LOG: u64 = 1;
@@ -180,11 +185,19 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
         14 => page_fault(f),
         13 => {
             GPAULTS.fetch_add(1, Ordering::SeqCst);
-            serial::write_str("[mk]   #GP rip=");
-            serial::write_hex(f.rip);
-            serial::write_str(" err=");
-            serial::write_hex(f.error);
-            serial::write_str("\n");
+            // Record fault details atomically (safe from an AP); only the BSP
+            // prints, to avoid console contention/corruption.
+            GP_RIP.store(f.rip, Ordering::SeqCst);
+            GP_ERR.store(f.error, Ordering::SeqCst);
+            GP_CS.store(f.cs, Ordering::SeqCst);
+            GP_CORE.store(crate::smp::this_cpu_ap() as u64, Ordering::SeqCst);
+            if crate::smp::this_cpu_ap() == 0 {
+                serial::write_str("[mk]   #GP rip=");
+                serial::write_hex(f.rip);
+                serial::write_str(" err=");
+                serial::write_hex(f.error);
+                serial::write_str("\n");
+            }
             halt();
         }
         8 => {
