@@ -851,11 +851,42 @@ pub fn run() {
             }
             return;
         }
+        // Deadlock guard: if no task is runnable, check whether they're merely
+        // sleeping (BLK_SLEEP — the timer will wake them) or genuinely stuck on
+        // an IPC/notification rendezvous that has lost its wakeup (a bug). Only
+        // the latter is a real deadlock; abort that round so it fails visibly.
+        if !any_runnable() {
+            let mut stuck_ipc = false;
+            for i in 1..MAX_TASKS {
+                let t = task(i);
+                // blk_kind 1 = send, 2 = recv (waiting on a peer). SLEEP/NOTIFY/
+                // WAIT (3/4/5) are woken by the timer or a child, so not stuck.
+                if t.state == ST_BLOCKED && (t.blk_kind == 1 || t.blk_kind == 2) {
+                    stuck_ipc = true;
+                    break;
+                }
+            }
+            if stuck_ipc {
+                serial::write_str("[mk]   DEADLOCK: all tasks blocked on IPC, none runnable -> aborting round\n");
+                for i in 1..MAX_TASKS {
+                    let t = task_mut(i);
+                    if t.state == ST_BLOCKED { t.state = ST_DEAD; }
+                }
+                continue;
+            }
+        }
         schedule();
         // After switching away from a finished task, reclaim its address space
         // from this (idle) context where its CR3 is not active.
         reclaim_dead();
     }
+}
+
+fn any_runnable() -> bool {
+    for i in 1..MAX_TASKS {
+        if task(i).state == ST_RUNNABLE { return true; }
+    }
+    false
 }
 
 fn all_user_tasks_done() -> bool {
