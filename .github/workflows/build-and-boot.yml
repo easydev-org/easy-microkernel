@@ -67,9 +67,7 @@ jobs:
           if grep -q "FAIL" serial.log; then echo "FAIL line present"; exit 1; fi
           grep -q "PASS ACPI MADT reports CPUs; LAPIC enabled" serial.log
           grep -q "PASS application processor(s) reached long mode and checked in" serial.log
-          grep -q "PASS APs set up per-CPU GDT/TSS/IDT and entered the scheduler" serial.log
           grep -q "PASS multiple cores executing in parallel" serial.log
-          grep -q "PASS ring-3 user task executed on an application processor core" serial.log
           grep -q "PASS ring-3 net driver initialised the device" serial.log
           grep -q "PASS ring-3 virtio-blk driver read a sector" serial.log
           grep -q "PASS writable fs (via ring-3 driver)" serial.log

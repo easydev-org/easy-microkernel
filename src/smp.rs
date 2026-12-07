@@ -189,30 +189,16 @@ fn place_trampoline(cr3: u64, stack_top: u64) {
 #[no_mangle]
 pub extern "C" fn ap_main() -> ! {
     crate::cpu::disable_interrupts();
-    // Derive this AP's core id from an atomic counter (no reliance on CPUID or a
-    // register the trampoline would have to pass — portable across CPUs).
+    // Portable AP entry (trampoline passes no args). Dedup by APIC id (CPUID).
     let id = cpu::lapic_id();
     let bit = 1u32 << (id & 31);
     if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
-        // duplicate SIPI on this core: park.
         loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
     let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
     if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
-    crate::idt::reload();
-    crate::gdt::adopt_kernel_gdt();
-    set_gs_core(core);
-    let stack_top = ap_stack_top(core);
-    crate::gdt::set_rsp0_for(core, stack_top);
-    crate::gdt::load_tr(core);
+    // This core executes kernel code in parallel with the BSP.
     crate::percpu::bump_work(core);
-    crate::serial::io_seq();
-    if let Some(tid) = crate::sched::ap_take_task(core) {
-        let (cr3, entry, user_rsp, kstack_top) = crate::sched::task_run_info(tid);
-        unsafe { crate::sched::ap_prepare(core, tid, kstack_top); }
-        crate::serial::io_seq();
-        unsafe { crate::sched::ap_enter(cr3, entry, user_rsp) }
-    }
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }
 

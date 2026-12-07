@@ -45,11 +45,11 @@ tramp32:
     movl %eax, %cr0
 
     lgdt (TBASE + gdt64_desc - trampoline_start)
-    ljmpl $0x08, $(TBASE + tramp64 - trampoline_start)
+    ljmpl $0x18, $(TBASE + tramp64 - trampoline_start)
 
     .code64
 tramp64:
-    movw $0x10, %ax
+    movw $0x20, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -71,19 +71,16 @@ gdt:
     .quad 0x00CF92000000FFFF
 gdt_end:
 
-    /* Mini-GDT for the 64-bit transition, entered on selector 0x08. The CPU
-     * CACHES CS/DS descriptors across `lgdt`, so aked after ap_main loads the
-     * full kernel GDT, the cached 0x08 (code64) / 0x10 (data) descriptors stay
-     * valid — no CS reload needed. Descriptor values 0x00209A/0x000092 are the
-     * exact ones proven portable for this 32->64 transition. */
     .align 16
 gdt64_desc:
     .word gdt64_end - gdt64 - 1
     .long (TBASE + gdt64 - trampoline_start)
 gdt64:
     .quad 0x0000000000000000
-    .quad 0x00209A0000000000          /* 0x08 code64 (L=1,D=0) */
-    .quad 0x0000920000000000          /* 0x10 data */
+    .quad 0x0000000000000000
+    .quad 0x0000000000000000
+    .quad 0x00209A0000000000
+    .quad 0x0000920000000000
 gdt64_end:
 
     .global trampoline_end
