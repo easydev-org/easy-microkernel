@@ -837,6 +837,7 @@ pub fn run() {
         CURRENT = 0;
     }
     SCHED_ACTIVE.store(true, Ordering::Relaxed);
+    let mut no_progress_spins: u64 = 0;
 
     loop {
         if all_user_tasks_done() {
@@ -851,43 +852,65 @@ pub fn run() {
             }
             return;
         }
-        // Deadlock guard: if no task is runnable, check whether they're merely
-        // sleeping (BLK_SLEEP — the timer will wake them) or genuinely stuck on
-        // an IPC/notification rendezvous that has lost its wakeup (a bug). Only
-        // the latter is a real deadlock; abort that round so it fails visibly.
+        // Stall analysis: when nothing is runnable, decide between (a) round
+        // complete — only recv-blocked servers remain and no sender exists, so no
+        // further request will ever come; (b) real deadlock — a sender is blocked
+        // with no matching receiver, or a notify/wait whose source is gone.
         if !any_runnable() {
-            let mut stuck_ipc = false;
+            let mut has_sender = false;   // kind 1: blocked trying to send
+            let mut has_recv = false;     // kind 2: blocked receiving
+            let mut has_other = false;    // sleep/notify/wait (timer/child driven)
             for i in 1..MAX_TASKS {
                 let t = task(i);
-                // blk_kind 1 = send, 2 = recv (waiting on a peer). SLEEP/NOTIFY/
-                // WAIT (3/4/5) are woken by the timer or a child, so not stuck.
-                if t.state == ST_BLOCKED && (t.blk_kind == 1 || t.blk_kind == 2) {
-                    stuck_ipc = true;
-                    break;
+                if t.state != ST_BLOCKED { continue; }
+                match t.blk_kind {
+                    1 => has_sender = true,
+                    2 => has_recv = true,
+                    _ => has_other = true,
                 }
             }
-            if stuck_ipc {
-                serial::write_str("[mk]   DEADLOCK: all tasks blocked on IPC, none runnable: ");
-                for i in 1..MAX_TASKS {
-                    let t = task(i);
-                    if t.state == ST_BLOCKED {
-                        serial::write_str("t");
-                        serial::write_u32(i as u32);
-                        serial::write_str("(");
-                        serial::write_u32(t.blk_kind as u32);
-                        serial::write_str(",ep");
-                        serial::write_u32(t.blk_ep as u32);
-                        serial::write_str(") ");
-                    }
-                }
-                serial::write_str("\n");
+            // A task may be briefly blocked on a reply a peer is about to send, so
+            // give a short grace before concluding anything.
+            let quiescent = !has_sender && !has_other;
+            no_progress_spins += 1;
+            if no_progress_spins < 500_000 {
+                for _ in 0..64 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+                continue;
+            }
+            if quiescent {
+                // Only idle recv-blocked servers remain → the round is complete.
+                SCHED_ACTIVE.store(false, Ordering::Relaxed);
                 for i in 1..MAX_TASKS {
                     let t = task_mut(i);
                     if t.state == ST_BLOCKED { t.state = ST_DEAD; }
                 }
-                continue;
+                reclaim_dead();
+                unsafe { if BOOT_CR3 != 0 { paging::load_cr3(BOOT_CR3); } }
+                return;
             }
+            // A blocked sender with no receiver, or a sleeper/notifier that never
+            // wakes: a genuine stall. Abort the round with a diagnostic.
+            serial::write_str("[mk]   DEADLOCK: stalled IPC: ");
+            for i in 1..MAX_TASKS {
+                let t = task(i);
+                if t.state == ST_BLOCKED {
+                    serial::write_str("t");
+                    serial::write_u32(i as u32);
+                    serial::write_str("(");
+                    serial::write_u32(t.blk_kind as u32);
+                    serial::write_str(",ep");
+                    serial::write_u32(t.blk_ep as u32);
+                    serial::write_str(") ");
+                }
+            }
+            serial::write_str("\n");
+            for i in 1..MAX_TASKS {
+                let t = task_mut(i);
+                if t.state == ST_BLOCKED { t.state = ST_DEAD; }
+            }
+            continue;
         }
+        no_progress_spins = 0; // there was runnable work → progress
         schedule();
         // After switching away from a finished task, reclaim its address space
         // from this (idle) context where its CR3 is not active.

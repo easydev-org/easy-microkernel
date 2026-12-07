@@ -68,9 +68,11 @@ pub fn lapic_eoi() { unsafe { lapic_wr(0xB0, 0) }; }
 /// correct, race-free single-scheduler BSP while APs run their own per-core work
 /// loops keyed by that register. (A full per-CPU scheduler would derive this from
 /// GS/TR; deferred.)
-#[inline]
+#[inline(never)]
 pub fn this_cpu() -> usize {
-    0
+    let core: u64;
+    unsafe { core::arch::asm!("mov {0}, gs:[0]", out(reg) core, options(nostack, readonly, preserves_flags)) };
+    (core as usize) & (MAX_CPUS - 1)
 }
 
 pub fn core_work(core: usize) -> u64 {
