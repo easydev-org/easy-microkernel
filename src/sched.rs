@@ -867,7 +867,20 @@ pub fn run() {
                 }
             }
             if stuck_ipc {
-                serial::write_str("[mk]   DEADLOCK: all tasks blocked on IPC, none runnable -> aborting round\n");
+                serial::write_str("[mk]   DEADLOCK: all tasks blocked on IPC, none runnable: ");
+                for i in 1..MAX_TASKS {
+                    let t = task(i);
+                    if t.state == ST_BLOCKED {
+                        serial::write_str("t");
+                        serial::write_u32(i as u32);
+                        serial::write_str("(");
+                        serial::write_u32(t.blk_kind as u32);
+                        serial::write_str(",ep");
+                        serial::write_u32(t.blk_ep as u32);
+                        serial::write_str(") ");
+                    }
+                }
+                serial::write_str("\n");
                 for i in 1..MAX_TASKS {
                     let t = task_mut(i);
                     if t.state == ST_BLOCKED { t.state = ST_DEAD; }
