@@ -64,15 +64,15 @@ jobs:
           echo "===== assertions ====="
           grep -q "RUST-MK-OK" serial.log
           grep -q "RUST-MK-M1-OK" serial.log
-          ! grep -q "FAIL" serial.log
-          grep -q "ACPI MADT reports CPUs; LAPIC enabled" serial.log
-          grep -q "reached long mode and checked in" serial.log
-          grep -q "APs set up per-CPU GDT/TSS/IDT and entered the scheduler" serial.log
-          grep -q "multiple cores executing in parallel" serial.log
-          grep -q "ring-3 user task executed on an application processor core" serial.log
-          grep -q "ring-3 net driver initialised the device" serial.log
-          grep -q "ring-3 virtio-blk driver read a sector" serial.log
-          grep -q "writable fs (via ring-3 driver)" serial.log
+          if grep -q "FAIL" serial.log; then echo "FAIL line present"; exit 1; fi
+          grep -q "PASS ACPI MADT reports CPUs; LAPIC enabled" serial.log
+          grep -q "PASS application processor(s) reached long mode and checked in" serial.log
+          grep -q "PASS APs set up per-CPU GDT/TSS/IDT and entered the scheduler" serial.log
+          grep -q "PASS multiple cores executing in parallel" serial.log
+          grep -q "PASS ring-3 user task executed on an application processor core" serial.log
+          grep -q "PASS ring-3 net driver initialised the device" serial.log
+          grep -q "PASS ring-3 virtio-blk driver read a sector" serial.log
+          grep -q "PASS writable fs (via ring-3 driver)" serial.log
           passes=$(grep -c "PASS" serial.log)
           echo "PASS count: $passes"
           test "$passes" -ge 20
