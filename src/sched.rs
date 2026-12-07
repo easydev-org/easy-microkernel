@@ -220,11 +220,12 @@ fn pick_next(from: usize) -> usize {
             return i;
         }
     }
-    // Fallback: on the BSP, also accept runnable tasks pinned elsewhere-but-0 to
-    // preserve single-core semantics (SMP pinning is a hint, not a barrier).
+    // BSP fallback: only accept runnable tasks pinned to core 0. Tasks pinned to
+    // another core belong to that AP; the BSP must not steal them (that would run
+    // the same task on two cores). All normal BSP tasks have pref_cpu == 0.
     if me == 0 {
         for i in 1..MAX_TASKS {
-            if task(i).state == ST_RUNNABLE {
+            if task(i).state == ST_RUNNABLE && task(i).pref_cpu == 0 {
                 return i;
             }
         }
