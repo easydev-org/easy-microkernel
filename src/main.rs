@@ -107,14 +107,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     gdt::init();
     idt::init();
     smp::set_gs_core(0);
-    // Bring up the PIT + interrupts BEFORE SMP so the BSP can `hlt` (yield its
-    // vCPU, waking on timer ticks) while waiting for an AP to run its ring-3
-    // task — essential on hosts where vCPUs outnumber physical cores.
-    timer::init(100);
-    clock::init(100);
-    timer::unmask_timer();
-    timer::enable_interrupts();
-    serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP), timer+irq on\n");
+    serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
     // ---- SMP: platform CPU topology from ACPI MADT ----
     serial::write_str("[mk] SMP: ACPI CPU topology\n");
@@ -142,13 +135,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 smp::DIAG_HALT.store(0, core::sync::atomic::Ordering::SeqCst);
                 { let img = unsafe { let s=&_binary_build_apworker_elf_start as *const u8; let e=&_binary_build_apworker_elf_end as *const u8; core::slice::from_raw_parts(s,e as usize - s as usize) }; if let Some(tid)=sched::spawn(img){ sched::offer_boot_task(tid); } }
                 let launched = smp::bring_up(&t.local_apic_ids[..t.cpu_count], apic);
-                // Wait for the AP to finish its ring-3 task. Use `pause` (not a
-                // tight spin) so the BSP vCPU yields and the AP vCPU gets scheduled
-                // on hosts with few physical cores. Bounded (generous).
-                for _ in 0..10_000_000u64 {
-                    if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst) { break; }
-                    unsafe { core::arch::asm!("hlt", options(nomem, nostack)) }
-                }
+                for _ in 0..300_000_000u64 { if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){break;} core::hint::spin_loop(); }
                 serial::write_str("[mk]   ap_user_ok="); serial::write_str(if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst){"y"}else{"n"}); serial::write_str("\n");
                 for _ in 0..80_000_000u64 { core::hint::spin_loop(); }
                 let online = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
