@@ -159,3 +159,7 @@ ld -r -b binary -o "$OUT/blkdrvclient_elf.o" "$OUT/blkdrvclient.elf"
 ls -l "$OUT/hello.elf" "$OUT/hello_elf.o"
 readelf -h "$OUT/hello.elf" | grep -E "Type|Entry|Machine"
 readelf -l "$OUT/hello.elf" | grep -E "LOAD|INTERP|DYNAMIC" || true
+# Cheap-syscall cost benchmark (isolates int 0x80 + dispatch).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/sysbench.elf" sysbench.c
+ld -r -b binary -o "$OUT/sysbench_elf.o" "$OUT/sysbench.elf"

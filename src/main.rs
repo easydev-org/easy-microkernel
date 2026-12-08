@@ -536,6 +536,17 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_u64(per);
         serial::write_str("\n");
         pass(per > 0 && per < 5_000_000, "IPC round-trip latency measured (cycles/op)");
+
+        // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
+        // scheduling). Compare to the round-trip above to see what dominates.
+        let sb = unsafe { rd(&_binary_build_sysbench_elf_start, &_binary_build_sysbench_elf_end) };
+        if let Some(t) = sched::spawn(sb) {
+            sched::run();
+            let cheap = sched::task_exit_code(t) as u64;
+            serial::write_str("[mk]   cheap-syscall cycles/op=");
+            serial::write_u64(cheap);
+            serial::write_str("\n");
+        }
     }
     let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
     serial::write_str("[mk]   clock ticks=");
@@ -1256,6 +1267,8 @@ extern "C" {
     static _binary_build_ipcbench_elf_end: u8;
     static _binary_build_ipcbench_srv_elf_start: u8;
     static _binary_build_ipcbench_srv_elf_end: u8;
+    static _binary_build_sysbench_elf_start: u8;
+    static _binary_build_sysbench_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;
