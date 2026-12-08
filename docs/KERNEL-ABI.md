@@ -78,6 +78,20 @@ rights; `revoke` is recursive over the derivation subtree.
     (user-space `rdtsc`, isolated 2-task round) at **~7,000-10,000 cycles per
     send+recv round-trip** — slow-path order, reported honestly, not a
     micro-benchmark hero number.
+  - **Where the cycles go (measured, not guessed).** Decomposing the round-trip
+    with `rdtsc` isolated rounds on the dev KVM host:
+    `int 0x80` entry+prologue ≈ **590** cycles; a full context switch ≈ **2780**
+    (after the optimisation below); IPC round-trip ≈ **5950**. The syscall
+    *entry* is not the bottleneck — the **address-space switch** is (CR3 reload →
+    TLB flush + GPR/FPU save). Switching `int 0x80`→`syscall`/`sysret` would save
+    <600/op at high ABI risk, so it was deliberately **not** done.
+  - **Global pages (CR4.PGE) — the real lever.** The kernel (low 1 GiB identity
+    map + LAPIC) is mapped byte-identically in every address space, so its TLB
+    entries are valid globally. Marking those mappings `PTE_GLOBAL` + enabling
+    `CR4.PGE` means `mov cr3` no longer flushes them. Measured: context switch
+    **~3950 → ~2780 cycles (−30%)**, IPC round-trip **~7220 → ~5945 (−18%)**.
+    Safer than PCID and exploits the kernel's identical-everywhere mapping; user
+    pages stay non-global so per-page `invlpg` still works for them.
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
