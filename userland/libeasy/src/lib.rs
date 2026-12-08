@@ -57,6 +57,7 @@ pub mod sys {
     pub const MAP_INTO: u64 = 85;
     pub const CAP_OBJID: u64 = 86;
     pub const MSG_BADGE: u64 = 87;
+    pub const SET_PRIORITY: u64 = 88;
 
     /// Raw syscall with up to 4 arguments (the 4th via r10).
     #[inline]
@@ -384,6 +385,11 @@ pub const CAP_REGION: u64 = 3;
 pub fn cap_find(tag: u64, id: u64) -> Option<u64> {
     let r = unsafe { sys::raw3(sys::CAP_FIND, tag, id, 0) };
     if r == u64::MAX { None } else { Some(r) }
+}
+
+/// Set task `tid`'s scheduling priority (0 = highest). Returns true on success.
+pub fn set_priority(tid: usize, prio: u8) -> bool {
+    (unsafe { sys::raw3(sys::SET_PRIORITY, tid as u64, prio as u64, 0) }) == 0
 }
 
 // ---- Session / RPC abstraction (Genode-style) ----------------------------

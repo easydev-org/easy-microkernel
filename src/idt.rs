@@ -135,6 +135,7 @@ pub const SYS_TASK_RESUME: u64 = 84; // resume faulted task rdi (supervisor acti
 pub const SYS_MAP_INTO: u64 = 85; // map caller's shared page (slot rsi) into task rdi at VA rdx (supervisor action)
 pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpoint id, etc.) -> id or u64::MAX
 pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received message's sender
+pub const SYS_SET_PRIORITY: u64 = 88; // set task rdi's scheduling priority to rsi (0 = highest)
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -362,6 +363,14 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xEB03 {
                 sched::BADGE_COUNT.fetch_add(1, Ordering::SeqCst);
+            }
+            // Priority-ordering: log ids 0xED11/12/13 encode which task ran; record
+            // the observed order into PRIO_ORDER as successive decimal digits.
+            if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
+                let id = (f.rdi - 0xED10) as u32; // 1,2,3
+                let cur = sched::PRIO_ORDER.load(Ordering::SeqCst);
+                sched::PRIO_ORDER.store(cur * 10 + id, Ordering::SeqCst);
+                sched::PRIO_SEQ.fetch_add(1, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -845,6 +854,18 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_PING => 0x1234,
         SYS_MSG_BADGE => unsafe { sched::TASKS[tid].last_badge },
+        SYS_SET_PRIORITY => {
+            // rdi = target tid, rsi = priority (0 = highest). Affects scheduling
+            // order on the target's run-queue; same-prio tasks stay round-robin.
+            let target = f.rdi as usize;
+            let p = f.rsi as u8;
+            if target == 0 || target >= sched::MAX_TASKS {
+                u64::MAX
+            } else {
+                sched::set_priority(target, p);
+                0
+            }
+        }
         SYS_SET_SUPERVISOR => {
             // rdi = child tid, rsi = caller's slot of the fault Notification cap.
             let child = f.rdi as usize;

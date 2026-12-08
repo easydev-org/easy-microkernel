@@ -70,6 +70,7 @@ pub struct Task {
     pub exit_code: i64,
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
+    pub prio: u8,      // scheduling priority (0 = highest); same-prio is round-robin
     pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
     pub kstack: [u8; KSTACK],
 }
@@ -104,6 +105,7 @@ impl Task {
             exit_code: 0,
             waking_at: 0,
             pref_cpu: 0,
+            prio: 128,
             fpu: FpuArea([0; 512]),
             kstack: [0; KSTACK],
         }
@@ -180,6 +182,9 @@ pub static FAULT_DELEGATED: core::sync::atomic::AtomicBool = core::sync::atomic:
 pub static EPOBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Counts clients that verified the badge-demultiplexed reply (expect 2).
 pub static BADGE_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Priority-ordering test: records the order the priolog tasks logged their ids.
+pub static PRIO_ORDER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static PRIO_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -375,9 +380,21 @@ fn rq_pop_locked(core: usize) -> usize {
         loop {
             let len = RQ_LEN[c];
             if len == 0 { return 0; }
-            let tid = RQ[c][0];
-            // shift left
-            for k in 1..len { RQ[c][k - 1] = RQ[c][k]; }
+            // Highest priority first (lower prio number = higher priority). Among
+            // equal priority, take the oldest (lowest index = FIFO order).
+            let mut best: usize = 0;
+            let mut best_prio: u16 = u16::MAX;
+            for k in 0..len {
+                let t = RQ[c][k];
+                let p = if t < MAX_TASKS { TASKS[t].prio as u16 } else { u16::MAX };
+                if p < best_prio {
+                    best_prio = p;
+                    best = k;
+                }
+            }
+            let tid = RQ[c][best];
+            // remove index `best` (shift left the tail)
+            for k in (best + 1)..len { RQ[c][k - 1] = RQ[c][k]; }
             RQ_LEN[c] = len - 1;
             if tid < MAX_TASKS && TASKS[tid].state == ST_RUNNABLE { return tid; }
         }
@@ -1376,6 +1393,26 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
 /// Grant a capability to a task's table (used at spawn for initial caps).
 pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
     task_mut(tid).caps.mint(kind, rights, badge)
+}
+
+/// Set a task's scheduling priority (0 = highest). The run-queue picks the
+/// highest-priority runnable task; ties are round-robin. Re-enqueueing is not
+/// needed for the common case (the task is already queued); the next pop honours
+/// the new priority.
+pub fn set_priority(tid: usize, prio: u8) {
+    if tid == 0 || tid >= MAX_TASKS {
+        return;
+    }
+    let _l = crate::sync::SCHED.lock();
+    task_mut(tid).prio = prio;
+}
+
+/// Current scheduling priority of a task (for tests/diagnostics).
+pub fn priority_of(tid: usize) -> u8 {
+    if tid == 0 || tid >= MAX_TASKS {
+        return 255;
+    }
+    task(tid).prio
 }
 
 /// Mint a Device capability for virtio-mmio `slot` into `tid`.

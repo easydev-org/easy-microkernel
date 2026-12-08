@@ -1196,6 +1196,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Scheduling priority (seL4/Genode feature): three tasks spawned in id order
+    // 1,2,3 but assigned priorities 2,0,1 must LOG in priority order (id2,id3,id1 =
+    // "231"), not spawn order ("123"). Proves the run-queue is priority-ordered.
+    {
+        let img = unsafe {
+            let s = &_binary_build_priolog_rs_elf_start as *const u8;
+            let e = &_binary_build_priolog_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        // (id, priority) — spawn order id 1,2,3; priorities 2,0,1.
+        let specs = [(1u64, 2u8), (2u64, 0u8), (3u64, 1u8)];
+        for &(id, prio) in specs.iter() {
+            if let Some(t) = sched::spawn(img) {
+                let pg = object::create(object::ObjType::SharedPage).expect("prio cfg page");
+                if let Some(f) = object::shared_frame(pg) {
+                    unsafe { core::ptr::write_unaligned(f as *mut u64, id); }
+                }
+                sched::give_cap(t, ObjKind::SharedPage(pg), Rights::READ, 0);
+                sched::set_priority(t, prio);
+            }
+        }
+        sched::run();
+        pass(
+            sched::PRIO_ORDER.load(core::sync::atomic::Ordering::SeqCst) == 231,
+            "scheduling priority: tasks ran in priority order (231), not spawn order (123)",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1833,6 +1861,8 @@ extern "C" {
     static _binary_build_badgedsrv_rs_elf_end: u8;
     static _binary_build_badgecli_rs_elf_start: u8;
     static _binary_build_badgecli_rs_elf_end: u8;
+    static _binary_build_priolog_rs_elf_start: u8;
+    static _binary_build_priolog_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
