@@ -144,6 +144,7 @@ pub static P4_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 pub static P3_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static IPCQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static TIMER_SERVER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

@@ -181,3 +181,17 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/posixbench.elf" posixbench.c
 ld -r -b binary -o "$OUT/posixserver_elf.o" "$OUT/posixserver.elf"
 ld -r -b binary -o "$OUT/posixbench_elf.o" "$OUT/posixbench.elf"
+# Ring-3 console server + client (console policy in user space).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/consoleserver.elf" consoleserver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/consoleclient.elf" consoleclient.c
+ld -r -b binary -o "$OUT/consoleserver_elf.o" "$OUT/consoleserver.elf"
+ld -r -b binary -o "$OUT/consoleclient_elf.o" "$OUT/consoleclient.elf"
+# Ring-3 timer server + client (IRQ + tick accounting in user space).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/timerserver.elf" timerserver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/timerclient.elf" timerclient.c
+ld -r -b binary -o "$OUT/timerserver_elf.o" "$OUT/timerserver.elf"
+ld -r -b binary -o "$OUT/timerclient_elf.o" "$OUT/timerclient.elf"

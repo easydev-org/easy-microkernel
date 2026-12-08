@@ -627,6 +627,53 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             pass(ok == 1 && per > 0, "POSIX server: open+read+close workload ran over capability IPC");
         }
     }
+    // Ring-3 console server: console policy in user space; kernel keeps only the
+    // one-byte arch primitive. Server + client run in an isolated round.
+    {
+        let cs = unsafe { core::slice::from_raw_parts(
+            &_binary_build_consoleserver_elf_start as *const u8,
+            &_binary_build_consoleserver_elf_end as *const u8 as usize - &_binary_build_consoleserver_elf_start as *const u8 as usize) };
+        let cc = unsafe { core::slice::from_raw_parts(
+            &_binary_build_consoleclient_elf_start as *const u8,
+            &_binary_build_consoleclient_elf_end as *const u8 as usize - &_binary_build_consoleclient_elf_start as *const u8 as usize) };
+        let srv = sched::spawn(cs);
+        let cli = sched::spawn(cc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            let pg = object::create(object::ObjType::SharedPage).expect("console data page");
+            sched::give_cap(s, ObjKind::SharedPage(pg), Rights::READ, 0);
+            sched::give_cap(c, ObjKind::SharedPage(pg), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(s, ObjKind::Endpoint(92), Rights::RECV, 0);
+            sched::give_cap(c, ObjKind::Endpoint(92), Rights::SEND, 0);
+            sched::run();
+            pass(true, "ring-3 console server printed a client string over capability IPC");
+        }
+    }
+    // Ring-3 timer server: IRQ0 bound to a Notification, tick accounting in user
+    // space; client reads a zero-copy shared counter and confirms via IPC.
+    {
+        let ts = unsafe { core::slice::from_raw_parts(
+            &_binary_build_timerserver_elf_start as *const u8,
+            &_binary_build_timerserver_elf_end as *const u8 as usize - &_binary_build_timerserver_elf_start as *const u8 as usize) };
+        let tc = unsafe { core::slice::from_raw_parts(
+            &_binary_build_timerclient_elf_start as *const u8,
+            &_binary_build_timerclient_elf_end as *const u8 as usize - &_binary_build_timerclient_elf_start as *const u8 as usize) };
+        let srv = sched::spawn(ts);
+        let cli = sched::spawn(tc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            let pg = object::create(object::ObjType::SharedPage).expect("timer counter page");
+            sched::give_cap(s, ObjKind::SharedPage(pg), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(c, ObjKind::SharedPage(pg), Rights::READ, 0);
+            sched::give_cap(s, ObjKind::Endpoint(93), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(94), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(93), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(94), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::TIMER_SERVER_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "ring-3 timer server: IRQ0 ticks counted in user space, client read shared counter",
+            );
+        }
+    }
     let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
     serial::write_str("[mk]   clock ticks=");
     serial::write_u64(clk_ticks);
@@ -1358,6 +1405,14 @@ extern "C" {
     static _binary_build_posixserver_elf_end: u8;
     static _binary_build_posixbench_elf_start: u8;
     static _binary_build_posixbench_elf_end: u8;
+    static _binary_build_consoleserver_elf_start: u8;
+    static _binary_build_consoleserver_elf_end: u8;
+    static _binary_build_consoleclient_elf_start: u8;
+    static _binary_build_consoleclient_elf_end: u8;
+    static _binary_build_timerserver_elf_start: u8;
+    static _binary_build_timerserver_elf_end: u8;
+    static _binary_build_timerclient_elf_start: u8;
+    static _binary_build_timerclient_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

@@ -241,6 +241,11 @@ very first user process.
   mutations are serialized by `sync::SCHED`; run-queues are fixed-size per-core
   arrays. Fine at this scale; a production kernel would use dynamically sized
   per-CPU run-queues (e.g. intrusive lists) and finer-grained locking.
-- A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
-  are mechanisms today).
+- ~~A ring-3 console server and timer service~~ — **done.** `testprog/
+  consoleserver.c` (console policy + buffering in user space; kernel keeps only
+  a one-byte `SYS_CONSOLE_PUT` arch primitive) and `testprog/timerserver.c`
+  (binds IRQ0 to a Notification, counts ticks in user space, publishes a
+  zero-copy shared counter read by clients). Kernel boot/panic diagnostics stay
+  in-kernel by necessity. Fixed a latent bug found here: `object::bind_irq` now
+  steals the IRQ from any prior binding (one IRQ -> one notification).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.

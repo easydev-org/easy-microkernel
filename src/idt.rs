@@ -90,6 +90,7 @@ pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to i
 pub const SYS_CAP_COUNT: u64 = 22; // how many caps this task holds
 pub const SYS_SHARED_MAP: u64 = 24; // map the shared page behind cap `slot` into self
 pub const SYS_PUTS: u64 = 27; // write a NUL-terminated user string to the console (shell)
+pub const SYS_CONSOLE_PUT: u64 = 28; // write ONE byte to the console (ring-3 console server primitive)
 pub const SYS_CAP_FIND: u64 = 32; // find the slot of a cap by (kind_tag, id)
 pub const SYS_CAP_LAST: u64 = 33; // slot of the most recently received transferred cap
 pub const SYS_SEND_CAPS: u64 = 34; // send with a cap array: (ep, word, slotptr, count)
@@ -292,6 +293,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0x3001 {
                 sched::IPCQ_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0x940A {
+                sched::TIMER_SERVER_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -600,6 +604,12 @@ fn syscall(f: &mut TrapFrame) {
                 crate::serial::write_byte(c);
                 i += 1;
             }
+            0
+        }
+        SYS_CONSOLE_PUT => {
+            // rdi = char. The minimal console primitive: emit one byte. Policy
+            // (buffering, multi-client) lives in the ring-3 console server.
+            crate::serial::write_byte(f.rdi as u8);
             0
         }
         SYS_SEND_CAPS => {
