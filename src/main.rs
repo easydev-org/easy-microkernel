@@ -86,6 +86,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // ---- M2b: physical frame allocator + kernel heap ----
     serial::write_str("[mk] M2b: physical page allocator + heap\n");
     pmm::init(start_info);
+    // Carve a boot untyped pool (root-task memory) for kernel-internal image
+    // regions, so boot allocation is untyped-backed rather than ad-hoc.
+    object::init_boot_untyped(1024); // 4 MiB
     pmm::report();
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");

@@ -315,12 +315,55 @@ pub fn untyped_retype_region(untyped_id: u64, offset: u64, pages: usize) -> Opti
     None
 }
 
+/// Kernel boot untyped pool (the root task's memory). The kernel, acting as the
+/// seL4/Genode root task, carves its boot-internal image regions from this pool
+/// instead of calling the allocator directly — so boot allocation is
+/// untyped-backed (like a root task's untyped). A bump pointer hands out
+/// sub-ranges; the pool is permanent (root-task untyped is never freed).
+static mut BOOT_UNTYPED_BASE: u64 = 0;
+static mut BOOT_UNTYPED_OFF: u64 = 0;
+static mut BOOT_UNTYPED_LEN: u64 = 0;
+
+/// Initialise the boot untyped pool with `pages` pages (called once at boot).
+pub fn init_boot_untyped(pages: usize) {
+    if pages == 0 || pages > 4096 {
+        return;
+    }
+    if let Some(base) = pmm::alloc_contiguous(pages) {
+        unsafe {
+            BOOT_UNTYPED_BASE = base;
+            BOOT_UNTYPED_OFF = 0;
+            BOOT_UNTYPED_LEN = (pages * pmm::FRAME_SIZE) as u64;
+        }
+    }
+}
+
+/// Carve a contiguous region of `pages` pages from the boot untyped pool, if it
+/// has room. Returns (phys_base, true) for a pool-carved region, or None if the
+/// pool is exhausted/uninitialised (caller falls back to direct allocation).
+fn carve_boot_untyped(pages: usize) -> Option<u64> {
+    let need = (pages * pmm::FRAME_SIZE) as u64;
+    unsafe {
+        if BOOT_UNTYPED_BASE == 0 || BOOT_UNTYPED_OFF + need > BOOT_UNTYPED_LEN {
+            return None;
+        }
+        let phys = BOOT_UNTYPED_BASE + BOOT_UNTYPED_OFF;
+        BOOT_UNTYPED_OFF += need;
+        Some(phys)
+    }
+}
+
 /// Create a contiguous shared region of `pages` frames; returns its id.
 pub fn create_region(pages: usize) -> Option<u64> {
     if pages == 0 || pages > 256 {
         return None;
     }
-    let base = pmm::alloc_contiguous(pages)?;
+    // Prefer carving from the boot untyped pool (root-task style). If it is
+    // exhausted, fall back to a direct contiguous allocation (legacy path).
+    let (base, from_untyped) = match carve_boot_untyped(pages) {
+        Some(b) => (b, true),
+        None => (pmm::alloc_contiguous(pages)?, false),
+    };
     if base == 0 {
         return None;
     }
@@ -338,7 +381,9 @@ pub fn create_region(pages: usize) -> Option<u64> {
                     waiter: -1,
                     irq: 255,
                     ep_slot: 0,
-                    from_untyped: false,
+                    // A pool-carved region doesn't free its pages on destroy (the
+                    // root untyped owns them; root untyped is permanent).
+                    from_untyped,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
