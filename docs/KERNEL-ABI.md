@@ -283,11 +283,18 @@ the array length stays bounded at `MAX_TASKS=64` exactly as seL4 bounds TCBs via
 boot memory** (the kernel-as-root-task reserves a boot untyped pool and carves its
 internal image regions from it), ✓ **MCS scheduling contexts** (each TCB binds a
 budget/period scheduling context; the budget is charged per tick, replenished each
-period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`). Remaining
-difference from seL4 is a deliberate design choice, not a capability gap: the
-kernel uses a bump allocator over untyped rather than seL4's full retype-on-demand
-capability tree (untyped is exposed as a capability with `SYS_UNTYPED_RETYPE`, but
-allocation is a simple bump rather than an allocation-bitmap capability graph).
+period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`), ✓
+**retype-on-demand untyped** (a per-untyped allocation bitmap tracks which pages
+are subdivided; carving an already-used offset is refused, and destroying a carved
+object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`). At
+this point the seL4/Genode mechanism set the objective names is present and
+exercised: capabilities as sole authority, endpoints + badges + one-shot reply
+caps, fault endpoints, notification bitmaps, priorities + MCS scheduling contexts,
+untyped memory with retype-on-demand (backing TCBs, stacks, boot regions and
+user objects). The remaining differences are simplifications of degree, not absent
+mechanisms: the kernel heap is a bump allocator over untyped rather than a full
+capability-graph allocator, and configuration is build-time (no device-tree
+drivers).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
