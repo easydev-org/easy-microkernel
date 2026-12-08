@@ -274,11 +274,14 @@ frames are zeroed in `alloc_table`; `free_frame` correctly returns used frames t
 the PMM, guarded below `__kernel_end`; a steady-state SOAK proves 40 spawn/wait
 cycles leak no per-cycle frames), ✓ **larger task table** (`TASKS[64]`, up from 32
 — seL4 likewise sizes its TCB array at build time; a test proves >32 concurrent
-tasks). Remaining honest follow-ups: tasks are still a bounded build-time array
-(not heap-allocated TCBs from untyped), and `SYS_REGION_CREATE`'s legacy
-kernel-chosen form is retained only for the boot self-test's internal image
-regions (the kernel acting as root task); user-code region creation is now
-untyped-backed (`region_create_from_untyped`).
+tasks), ✓ **untyped-backed task memory** (each task's kernel stack is carved from
+the PMM's untyped-managed pool at spawn and freed at teardown, not embedded in the
+TCB), ✓ **untyped-backed boot memory** (the kernel-as-root-task reserves a boot
+untyped pool and carves its internal image regions from it). Remaining honest
+follow-up: the TCB *metadata* array is still a bounded build-time array (the
+stacks are already untyped-backed) — allocating the TCB structs themselves from
+untyped would remove the last fixed bound, matching an seL4 that allocates TCBs
+from untyped rather than a static pool.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
