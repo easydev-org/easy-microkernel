@@ -925,6 +925,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // A safe Rust user program (libeasy) — proves the Rust user-space toolchain.
+    {
+        let img = unsafe {
+            let s = &_binary_build_hello_rs_elf_start as *const u8;
+            let e = &_binary_build_hello_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        sched::spawn(img).expect("spawn rust user");
+        sched::run();
+        pass(
+            sched::RUST_USER_OK.load(core::sync::atomic::Ordering::SeqCst),
+            "safe Rust user program (libeasy) ran and logged",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1524,6 +1539,8 @@ extern "C" {
     static _binary_build_badtask_elf_end: u8;
     static _binary_build_init_elf_start: u8;
     static _binary_build_init_elf_end: u8;
+    static _binary_build_hello_rs_elf_start: u8;
+    static _binary_build_hello_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

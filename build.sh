@@ -10,7 +10,9 @@ mkdir -p "$OUT"
 
 echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
+./userland/build.sh >/dev/null
 cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
+cp userland/build/hello_rs_elf.o "$OUT/hello_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -63,6 +65,7 @@ rustc \
   -C link-arg=-nostdlib \
   -C link-arg="-zmax-page-size=0x1000" \
   -C link-arg="$OUT/hello_elf.o" \
+  -C link-arg="$OUT/hello_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \

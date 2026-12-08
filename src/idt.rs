@@ -297,6 +297,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x940A {
                 sched::TIMER_SERVER_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xA0_0001 {
+                sched::RUST_USER_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }

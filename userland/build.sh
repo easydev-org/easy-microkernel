@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build Rust user-space programs (no_std, x86_64-unknown-none) linking libeasy.
+# Output: userland/build/<name>.elf  (ELF64 EXEC at 0x8000000000, entry _start)
+set -eu
+export PATH=/root/.cargo/bin:$PATH
+cd "$(dirname "$0")"
+OUT=build
+mkdir -p "$OUT"
+
+TARGET=x86_64-unknown-none
+COMMON=(
+  --edition 2021
+  --target "$TARGET"
+  -C panic=abort
+  -C relocation-model=pic
+  -C opt-level=2
+  -C debuginfo=0
+)
+
+echo "[userland] building libeasy rlib"
+rustc "${COMMON[@]}" --crate-type=rlib --crate-name libeasy \
+  -o "$OUT/libeasy.rlib" libeasy/src/lib.rs
+
+# Build each program in <dir>/src/main.rs
+for d in */; do
+  [ -f "$d/src/main.rs" ] || continue
+  name="${d%/}"
+  echo "[userland] building $name"
+  rustc "${COMMON[@]}" --extern libeasy="$OUT/libeasy.rlib" \
+    -C link-arg=-nostdlib \
+    -C link-arg=-static \
+    -C link-arg=-no-pie \
+    -C link-arg=--image-base=0x8000000000 \
+    -C link-arg=--build-id=none \
+    -o "$OUT/$name.elf" "$d/src/main.rs"
+done
+echo "[userland] done: $(ls "$OUT"/*.elf 2>/dev/null | wc -l) programs"
+# Wrap each .elf as a linkable binary object (symbols _binary_build_<name>_elf_start/end)
+for d in */; do
+  [ -f "$d/src/main.rs" ] || continue
+  name="${d%/}"
+  ld -r -b binary -o "$OUT/${name}_elf.o" "$OUT/$name.elf"
+done
+echo "[userland] wrapped $(ls "$OUT"/*_elf.o 2>/dev/null | wc -l) as .o"
