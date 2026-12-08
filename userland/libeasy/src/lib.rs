@@ -416,6 +416,12 @@ pub fn cap_objid(cap_slot: usize) -> Option<u64> {
     if r == u64::MAX { None } else { Some(r) }
 }
 
+/// Destroy the object with `objid` (revokes all caps to it). Returns the number
+/// of capabilities revoked. Used to reclaim untyped-carved objects.
+pub fn obj_destroy(objid: u64) -> u64 {
+    unsafe { sys::raw3(sys::OBJ_DESTROY, objid, 0, 0) }
+}
+
 /// Badge of the sender of the most recently received message. Lets one server
 /// endpoint demultiplex many clients (each client holds a distinctly-badged cap
 /// to the same endpoint).

@@ -70,6 +70,13 @@ const DEAD: Entry = Entry {
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
 
+/// Allocation bitmap for untyped objects (which of their pages have been carved
+/// into typed objects). Indexed by object slot; 4×u64 = up to 256 pages, matching
+/// the untyped page limit. Bit set = page already retyped (so a second retype of
+/// the same offset is refused — no overlapping typed objects). This is the core of
+/// a retype-on-demand model: the untyped tracks its own subdivision.
+static mut UNTYPED_BITS: [[u64; 4]; MAX_OBJ] = [[0; 4]; MAX_OBJ];
+
 /// Object ids live in a high range so they never collide with the small
 /// endpoint indices (1, 3, 10, 11) used directly as `ObjKind::Endpoint(n)`.
 const OBJ_ID_BASE: u64 = 0x1000_0000;
@@ -202,6 +209,7 @@ pub fn create_untyped(pages: usize) -> Option<u64> {
     unsafe {
         for i in 0..MAX_OBJ {
             if !OBJS[i].live {
+                UNTYPED_BITS[i] = [0; 4];
                 OBJS[i] = Entry {
                     live: true,
                     ty: ObjType::Untyped,
@@ -243,6 +251,15 @@ pub fn untyped_retype_frame(untyped_id: u64, offset: u64) -> Option<u64> {
     if offset % pmm::FRAME_SIZE as u64 != 0 || offset + pmm::FRAME_SIZE as u64 > len {
         return None;
     }
+    let uidx = idx(untyped_id)?;
+    let page = (offset / pmm::FRAME_SIZE as u64) as usize;
+    // Retype-on-demand: refuse to carve a page already subdivided (no overlap).
+    unsafe {
+        if page >= 256 || (UNTYPED_BITS[uidx][page / 64] >> (page % 64)) & 1 != 0 {
+            return None;
+        }
+        UNTYPED_BITS[uidx][page / 64] |= 1 << (page % 64);
+    }
     let phys = base + offset;
     unsafe {
         for i in 0..MAX_OBJ {
@@ -257,7 +274,7 @@ pub fn untyped_retype_frame(untyped_id: u64, offset: u64) -> Option<u64> {
                     waiter: -1,
                     irq: 255,
                     ep_slot: 0,
-                    from_untyped: false,
+                    from_untyped: true,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -291,6 +308,21 @@ pub fn untyped_retype_region(untyped_id: u64, offset: u64, pages: usize) -> Opti
         || offset + bytes > len
     {
         return None;
+    }
+    let uidx = idx(untyped_id)?;
+    let first = (offset / pmm::FRAME_SIZE as u64) as usize;
+    // Reserve all `pages` pages; refuse if any is already subdivided.
+    unsafe {
+        for p in 0..pages {
+            let pg = first + p;
+            if pg >= 256 || (UNTYPED_BITS[uidx][pg / 64] >> (pg % 64)) & 1 != 0 {
+                return None;
+            }
+        }
+        for p in 0..pages {
+            let pg = first + p;
+            UNTYPED_BITS[uidx][pg / 64] |= 1 << (pg % 64);
+        }
     }
     let phys = base + offset;
     unsafe {
@@ -350,6 +382,28 @@ fn carve_boot_untyped(pages: usize) -> Option<u64> {
         let phys = BOOT_UNTYPED_BASE + BOOT_UNTYPED_OFF;
         BOOT_UNTYPED_OFF += need;
         Some(phys)
+    }
+}
+
+/// Clear the untyped allocation bits covering [frame, frame+pages*4K) in whichever
+/// untyped owns that physical range (retype-on-demand reclaim on destroy).
+fn clear_untyped_bits_for(frame: u64, pages: usize) {
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Untyped && OBJS[i].frame != 0 {
+                let ub = OBJS[i].frame;
+                let ul = OBJS[i].mmio_len;
+                if frame >= ub && frame < ub + ul {
+                    let first = ((frame - ub) / pmm::FRAME_SIZE as u64) as usize;
+                    for p in 0..pages {
+                        let pg = first + p;
+                        if pg < 256 {
+                            UNTYPED_BITS[i][pg / 64] &= !(1u64 << (pg % 64));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -574,6 +628,9 @@ pub fn destroy(id: u64) -> usize {
         for p in 0..pages {
             crate::sched::unmap_frame_everywhere(frame + (p * pmm::FRAME_SIZE) as u64);
         }
+        // Retype-on-demand reclaim: clear this range's bits in whichever untyped
+        // owns the physical memory, so the pages can be retyped again later.
+        clear_untyped_bits_for(frame, pages);
     } else if frame != 0 {
         match ty {
             // SharedRegion and Untyped own a contiguous physical range: unmap and

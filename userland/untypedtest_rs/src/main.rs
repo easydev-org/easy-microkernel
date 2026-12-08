@@ -54,13 +54,30 @@ pub extern "C" fn _start() -> ! {
         Some(v) => v,
         None => { e::log(0xEAB8); e::exit(1) }
     };
-    unsafe {
+    let content_ok = unsafe {
         *(rva as *mut u64) = 0xC0DE_1234_5678_9ABC;
-        if *(rva as *const u64) == 0xC0DE_1234_5678_9ABC {
-            e::log(0xEA01); // UNTYPED_OK (frames + untyped-backed region both usable)
-        } else {
-            e::log(0xEAB9);
-        }
+        *(rva as *const u64) == 0xC0DE_1234_5678_9ABC
+    };
+
+    // Retype-on-demand semantics: re-retyping an already-subdivided page (offset 0
+    // and 0x2000 are used) MUST fail — no overlapping typed objects.
+    let overlap_refused = e::untyped_retype_frame(untyped, 0).is_none()
+        && e::region_create_from_untyped(untyped, 0x2000, 1).is_none();
+
+    // Reclaim: destroy the region at 0x2000, after which that page can be retyped
+    // again (offset 0x2000 page 2 succeeds).
+    let reclaim_ok = {
+        // destroy via SYS_OBJ_DESTROY needs the object id; region cap -> objid.
+        let oid = e::cap_objid(region).unwrap_or(u64::MAX);
+        let freed = if oid != u64::MAX { e::obj_destroy(oid) } else { 0 };
+        let again = e::untyped_retype_frame(untyped, 0x2000);
+        freed > 0 && again.is_some()
+    };
+
+    if content_ok && overlap_refused && reclaim_ok {
+        e::log(0xEA01); // UNTYPED_OK: retype-on-demand (no overlap) + reclaim
+    } else {
+        e::log(0xEAB9);
     }
     e::exit(0)
 }
