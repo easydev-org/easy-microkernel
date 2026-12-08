@@ -274,8 +274,13 @@ capability-native shell. New functionality is added here, not in the kernel.
   in-kernel by necessity. Fixed a latent bug found here: `object::bind_irq` now
   steals the IRQ from any prior binding (one IRQ -> one notification).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
-- **Robustness testing.** A soak test (`soakinit.c`, 40x spawn/wait) now runs and
-  caught a real bug (task slots exhausted under churn; fixed by reaping DEAD slots
-  inline in `spawn`). Not yet covered: long-duration soak, fault injection (bad
-  user pointers, cap abuse, resource exhaustion), and a security review of cap
-  isolation. These are the main maturity items before multi-application use.
+- **Robustness testing.** A soak test (`soakinit.c`, 40x spawn/wait) and a fault
+  injection test (a task writing an unmapped address → #PF kills only it) both
+  run in-boot. Host-side **property/round-trip tests** (`testprog/idl_test/run.sh`,
+  run in CI) fuzz every IDL wire codec (10k iterations: struct/enum/narrow-args/
+  buffer round-trips for calc + capd) and the kernel capability table's security
+  invariants (`derive` never amplifies rights; `revoke` removes the whole subtree
+  but keeps siblings; `revoke_object` clears all refs). This is systematic
+  testing, **not formal verification** — the seL4-grade machine-checked proof is
+  out of scope (it needs an Isabelle model of the whole kernel). Remaining:
+  long-duration soak, more fault classes, and a cap-isolation security review.

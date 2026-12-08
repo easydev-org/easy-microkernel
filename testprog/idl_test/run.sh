@@ -30,4 +30,11 @@ for idl in "$IDLDIR"/*.idl; do
     echo "COMPILE FAILED: $base"; head -20 "$WORK/err.log"; fail=1
   fi
 done
+# Kernel capability-table property tests (pure logic from src/cap.rs).
+echo "=== kernel cap-table ==="
+if rustc --edition 2021 --test -o "$WORK/cap_props" cap_props.rs 2>"$WORK/err2.log"; then
+  "$WORK/cap_props" 2>&1 | tail -3 || fail=1
+else
+  echo "COMPILE FAILED: cap_props"; cat "$WORK/err2.log"; fail=1
+fi
 if [ "$fail" = 0 ]; then echo "[idl_proptest] ALL PASS"; else echo "[idl_proptest] FAILURES"; exit 1; fi
