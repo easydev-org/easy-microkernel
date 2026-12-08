@@ -236,6 +236,32 @@ pub fn unpack_arg(word: u64) -> u32 {
     (word & 0xFFFF_FFFF) as u32
 }
 
+// ---- Fallible-RPC reply encoding (Rust Result over the wire) -------------
+// A reply word = [status: high 8 bits][value: low 56 bits]. status 0 = Ok, N>0 =
+// the Err variant with code N. This is the zero-runtime analogue of Genode's
+// C++ RPC exceptions: typed errors, but just a status byte on the wire.
+
+/// Encode an Ok(value) reply.
+#[inline]
+pub fn reply_ok(value: u64) -> u64 {
+    value & 0x00FF_FFFF_FFFF_FFFF
+}
+/// Encode an Err(code) reply (code 1..=255).
+#[inline]
+pub fn reply_err(code: u8) -> u64 {
+    ((code as u64) << 56)
+}
+/// The status byte of a reply (0 = Ok).
+#[inline]
+pub fn reply_status(reply: u64) -> u8 {
+    (reply >> 56) as u8
+}
+/// The value payload of a reply (ignoring status).
+#[inline]
+pub fn reply_value(reply: u64) -> u64 {
+    reply & 0x00FF_FFFF_FFFF_FFFF
+}
+
 /// Client-side handle to a service session.
 pub struct Session {
     send_ep: u64,

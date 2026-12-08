@@ -45,12 +45,15 @@ def parse(text):
         if line == "stop":
             methods.append({"name": "stop", "params": [], "ret": None, "stop": True})
             continue
-        mm = re.match(r"(\w+)\s*\(([^)]*)\)\s*->\s*(u\d+)", line)
+        mm = re.match(r"(\w+)\s*\(([^)]*)\)\s*->\s*(u\d+)(?:\s+throws\s+([\w,\s]+))?", line)
         if not mm:
             raise SystemExit(f"idlgen: bad method line: {line!r}")
         mname, plist, ret = mm.group(1), mm.group(2).strip(), mm.group(3)
         if ret not in W:
             raise SystemExit(f"idlgen: bad return type {ret}")
+        throws = []
+        if mm.group(4):
+            throws = [t.strip() for t in mm.group(4).split(",") if t.strip()]
         params = []
         if plist:
             for p in plist.split(","):
@@ -58,7 +61,8 @@ def parse(text):
                 params.append((pn.strip(), pt.strip()))
                 if pt.strip() not in W:
                     raise SystemExit(f"idlgen: bad param type {pt}")
-        methods.append({"name": mname, "params": params, "ret": ret, "stop": False})
+        methods.append({"name": mname, "params": params, "ret": ret,
+                        "stop": False, "throws": throws})
     # assign opcodes: stop -> 0, others -> 1..
     op = 1
     for mth in methods:
@@ -126,6 +130,22 @@ def gen(name, methods):
         a(f"    ({', '.join(parts)}{trail})")
         a("}")
         a("")
+    # Error enum (union of all declared throws across methods; 0 is implicit Ok)
+    errs = []
+    for mth in methods:
+        for e in mth.get("throws", []):
+            if e not in errs:
+                errs.append(e)
+    if errs:
+        a("/// RPC error variants (declared via `throws` in the IDL). `Ok` is not a")
+        a("/// variant; it is the success side of the returned `Result`.")
+        a("#[derive(Clone, Copy, PartialEq, Eq)]")
+        a("#[repr(u8)]")
+        a("pub enum Error {")
+        for i, e in enumerate(errs, start=1):
+            a(f"    {e} = {i},")
+        a("}")
+    a("")
     a("/// Client: implement `rpc` (e.g. forward to a Session); methods are provided.")
     a("pub trait Client {")
     a("    fn rpc(&self, op: u32, arg: u32) -> u64;")
@@ -136,7 +156,20 @@ def gen(name, methods):
         params = mth["params"]
         sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
         call_args = ", ".join(pn for pn, _ in params)
-        a(f"    fn {mth['name']}(&self, {sig}) -> u64 {{ self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args})) }}")
+        throws = mth.get("throws", [])
+        if throws:
+            a(f"    fn {mth['name']}(&self, {sig}) -> Result<u64, Error> {{")
+            a(f"        let reply = self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args}));")
+            a(f"        #[allow(unreachable_patterns)]")
+            a(f"        match ::libeasy::reply_status(reply) {{")
+            a(f"            0 => Ok(::libeasy::reply_value(reply)),")
+            for i, e in enumerate(errs, start=1):
+                a(f"            {i} => Err(Error::{e}),")
+            a(f"            _ => Err(Error::{errs[0]}),")
+            a(f"        }}")
+            a(f"    }}")
+        else:
+            a(f"    fn {mth['name']}(&self, {sig}) -> u64 {{ self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args})) }}")
     a("}")
     a("")
     a("/// Server: implement the typed handlers below.")
@@ -147,7 +180,11 @@ def gen(name, methods):
             continue
         params = mth["params"]
         sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
-        a(f"    fn {mth['name']}(&mut self, {sig}) -> {mth['ret']};")
+        throws = mth.get("throws", [])
+        if throws:
+            a(f"    fn {mth['name']}(&mut self, {sig}) -> Result<{mth['ret']}, Error>;")
+        else:
+            a(f"    fn {mth['name']}(&mut self, {sig}) -> {mth['ret']};")
     a("}")
     a("")
     a("/// Dispatch one (op, arg) request to the server impl; None means stop.")
@@ -157,10 +194,13 @@ def gen(name, methods):
         if mth["stop"]:
             a(f"        {mth['op']} => {{ s.stop(); None }},")
         else:
-            call_args = ", ".join(pn for pn, _ in mth["params"])
             call = ", ".join(f"t.{i}" for i in range(len(mth["params"])))
-            a(f"        {mth['op']} => {{ let t = split_{mth['name']}(arg); Some(s.{mth['name']}({call}) as u64) }},")
-    a("        _ => Some(u64::MAX),")
+            throws = mth.get("throws", [])
+            if throws:
+                a(f"        {mth['op']} => {{ let t = split_{mth['name']}(arg); let r = s.{mth['name']}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok(v as u64), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
+            else:
+                a(f"        {mth['op']} => {{ let t = split_{mth['name']}(arg); Some(s.{mth['name']}({call}) as u64) }},")
+    a("        _ => Some(::libeasy::reply_err(255)),")
     a("    }")
     a("}")
     return "\n".join(out) + "\n"

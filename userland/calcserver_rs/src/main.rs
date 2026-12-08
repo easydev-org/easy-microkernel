@@ -24,6 +24,13 @@ impl calc_rpc::Server for Calc {
     fn mul(&mut self, a: u16, b: u16) -> u32 {
         a as u32 * b as u32
     }
+    fn div(&mut self, a: u16, b: u16) -> Result<u16, calc_rpc::Error> {
+        if b == 0 {
+            Err(calc_rpc::Error::DivByZero)
+        } else {
+            Ok(a / b)
+        }
+    }
 }
 
 #[no_mangle]
