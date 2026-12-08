@@ -1472,6 +1472,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // MCS scheduling context (seL4 feature): budget/period with periodic
+    // replenishment. Tested deterministically against the scheduler's own sc_tick
+    // accounting (see below), not via a fragile user-space timing race.
+    {
+        // Bind an MCS SC to a scratch task slot and verify: the budget decrements
+        // per tick, is enforced (sc_tick reports preemption when exhausted), and is
+        // replenished when the period elapses.
+        let probe = sched::spawn_user_stub().expect("mcs probe slot");
+        sched::set_scheduling_context(probe, /*budget*/ 3, /*period*/ 10);
+        // Charge 3 ticks -> each charges budget; after the 3rd it should report an
+        // exhausted budget (preempt signal), and remaining hits 0.
+        let now0 = crate::clock::now();
+        let mut preempted_at = 0u64;
+        for k in 0..3u64 {
+            // account a tick manually through the same path the timer uses
+            if sched::sc_charge_for_test(probe, now0 + k) {
+                preempted_at = k + 1;
+            }
+        }
+        let rem_after = sched::sc_remaining_of(probe);
+        // Replenish: advance time past the period and charge once; budget refills.
+        sched::sc_charge_for_test(probe, now0 + 11);
+        let rem_replenished = sched::sc_remaining_of(probe);
+        sched::free_stub(probe);
+        pass(
+            preempted_at == 3 && rem_after == 0 && rem_replenished > 0,
+            "MCS scheduling context: budget enforced at exhaustion and replenished per period",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {

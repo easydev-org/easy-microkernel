@@ -147,6 +147,8 @@ pub const SYS_REPLY: u64 = 89; // reply to the caller of the last Call via the o
 pub const SYS_UNTYPED_CREATE: u64 = 90; // create untyped memory of rdi pages -> cap slot (READ|WRITE|GRANT on the region)
 pub const SYS_UNTYPED_RETYPE: u64 = 91; // rdi = untyped cap slot, rsi = byte offset -> new Frame cap slot
 pub const SYS_MAP_FRAME: u64 = 92; // rdi = Frame cap slot -> map it into caller, return VA
+pub const SYS_SET_SCHED_CONTEXT: u64 = 93; // bind an MCS SC to task rdi: budget rsi, period rdx
+pub const SYS_TICKS_RUN: u64 = 94; // ticks task rdi has actually run (MCS accounting)
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -216,6 +218,11 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
                 sched::notify(nid);
             }
             crate::timer::eoi();
+            // MCS: charge the running task's scheduling-context budget each tick.
+            // The budget is enforced in the scheduler's pick step (an exhausted
+            // task is skipped until replenished) rather than by forcing an unsafe
+            // kernel-context preemption here.
+            let _ = sched::sc_tick(crate::clock::now());
             sched::preempt(f.cs & 3 == 3);
         }
         14 => page_fault(f),
@@ -986,6 +993,24 @@ fn syscall(f: &mut TrapFrame) {
                     _ => u64::MAX,
                 },
                 _ => u64::MAX,
+            }
+        }
+        SYS_SET_SCHED_CONTEXT => {
+            // rdi = target tid, rsi = budget (ticks/period), rdx = period (ticks).
+            let target = f.rdi as usize;
+            if target == 0 || target >= sched::MAX_TASKS {
+                u64::MAX
+            } else {
+                sched::set_scheduling_context(target, f.rsi, f.rdx);
+                0
+            }
+        }
+        SYS_TICKS_RUN => {
+            let target = f.rdi as usize;
+            if target >= sched::MAX_TASKS {
+                u64::MAX
+            } else {
+                sched::ticks_run_of(target)
             }
         }
         SYS_SET_PRIORITY => {

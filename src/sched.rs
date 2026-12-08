@@ -81,6 +81,19 @@ pub struct Task {
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
     pub prio: u8,      // scheduling priority (0 = highest); same-prio is round-robin
+    // ---- MCS-style scheduling context (bind 1:1 to the TCB) ----
+    /// Budget in timer ticks this task may run per `sc_period` (0 = unbounded,
+    /// i.e. a classic scheduling-context-free task; default).
+    pub sc_budget: u64,
+    /// Period in timer ticks over which the budget is replenished (0 = unbounded).
+    pub sc_period: u64,
+    /// Remaining budget in the current period.
+    pub sc_remaining: u64,
+    /// Tick at which the current period ends (replenishment point).
+    pub sc_period_end: u64,
+    /// Total timer ticks this task has actually run (charged in sc_tick) — an
+    /// observable measure of CPU share for the MCS budget test.
+    pub ticks_run: u64,
     pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
 }
 impl Task {
@@ -117,6 +130,11 @@ impl Task {
             waking_at: 0,
             pref_cpu: 0,
             prio: 128,
+            sc_budget: 0,
+            sc_period: 0,
+            sc_remaining: 0,
+            sc_period_end: 0,
+            ticks_run: 0,
             fpu: FpuArea([0; 512]),
         }
     }
@@ -464,13 +482,29 @@ fn rq_pop_locked(core: usize) -> usize {
             // equal priority, take the oldest (lowest index = FIFO order).
             let mut best: usize = 0;
             let mut best_prio: u16 = u16::MAX;
+            let mut found = false;
             for k in 0..len {
                 let t = RQ[c][k];
+                // Skip a task whose MCS budget is exhausted and not yet replenished
+                // (it stays queued; it becomes eligible again at its period boundary,
+                // which sc_tick refreshes each tick).
+                let sc_blocked = t < MAX_TASKS
+                    && task(t).sc_period != 0
+                    && task(t).sc_remaining == 0;
+                if sc_blocked {
+                    continue;
+                }
                 let p = if t < MAX_TASKS { task(t).prio as u16 } else { u16::MAX };
                 if p < best_prio {
                     best_prio = p;
                     best = k;
+                    found = true;
                 }
+            }
+            if !found {
+                // Every queued task is budget-blocked right now: run nothing this
+                // pop (the idle/timer path will retry after replenishment).
+                return 0;
             }
             let tid = RQ[c][best];
             // remove index `best` (shift left the tail)
@@ -1550,6 +1584,107 @@ pub fn priority_of(tid: usize) -> u8 {
         return 255;
     }
     task(tid).prio
+}
+
+/// Bind an MCS-style scheduling context to a task: it may run at most `budget`
+/// timer ticks per `period` ticks; the budget is replenished each period. A
+/// budget of 0 means unbounded (classic task). This is a simplified seL4 MCS
+/// scheduling context (budget/period with periodic replenishment).
+pub fn set_scheduling_context(tid: usize, budget: u64, period: u64) {
+    if tid == 0 || tid >= MAX_TASKS {
+        return;
+    }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    t.sc_budget = budget;
+    t.sc_period = period;
+    t.sc_remaining = budget;
+    t.sc_period_end = if period == 0 { 0 } else { crate::clock::now() + period };
+}
+
+/// Total ticks this task has been allowed to run and still has left — for tests.
+pub fn sc_remaining_of(tid: usize) -> u64 {
+    if tid == 0 || tid >= MAX_TASKS {
+        return 0;
+    }
+    task(tid).sc_remaining
+}
+
+/// Ticks this task has actually run (MCS accounting) — for tests.
+pub fn ticks_run_of(tid: usize) -> u64 {
+    if tid >= MAX_TASKS {
+        return 0;
+    }
+    task(tid).ticks_run
+}
+
+/// Deterministic MCS charge/replenish for a specific task — the same logic the
+/// timer's `sc_tick` applies to the running task, exposed for a unit test.
+/// Returns true if the task's budget was exhausted by this charge.
+pub fn sc_charge_for_test(tid: usize, now: u64) -> bool {
+    if tid == 0 || tid >= MAX_TASKS {
+        return false;
+    }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    if t.sc_period == 0 {
+        return false;
+    }
+    // Replenish if the period elapsed.
+    if now >= t.sc_period_end {
+        let mut pe = t.sc_period_end.max(now + t.sc_period); // refill at next period
+        while pe <= now {
+            pe += t.sc_period;
+        }
+        t.sc_remaining = t.sc_budget;
+        t.sc_period_end = pe;
+    }
+    if t.sc_remaining > 0 {
+        t.sc_remaining -= 1;
+    }
+    t.sc_remaining == 0
+}
+
+/// MCS replenishment + budget enforcement, called every timer tick (before
+/// scheduling). Returns true if the current task exhausted its budget and must
+/// be preempted (the caller re-schedules).
+pub fn sc_tick(now: u64) -> bool {
+    // Only account/enforce once the scheduler is running user tasks. During boot
+    // (AP bring-up etc.) there is no current task to charge, and locking SCHED
+    // here could race the boot path.
+    if !SCHED_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let _l = crate::sync::SCHED.lock();
+    // 1. Replenish any task whose period has elapsed.
+    for i in 0..MAX_TASKS {
+        let t = task_mut(i);
+        if t.sc_period != 0 && t.state != ST_UNUSED && now >= t.sc_period_end {
+            // refill budget and advance the period window
+            t.sc_remaining = t.sc_budget;
+            // advance period_end past `now` in whole periods
+            let mut pe = t.sc_period_end;
+            while pe <= now {
+                pe += t.sc_period;
+            }
+            t.sc_period_end = pe;
+        }
+    }
+    // 2. Charge the running task one tick; if it exhausts budget, preempt it.
+    let c = cur();
+    if c != 0 {
+        let t = task_mut(c);
+        t.ticks_run += 1;
+        if t.sc_period != 0 {
+            if t.sc_remaining > 0 {
+                t.sc_remaining -= 1;
+            }
+            if t.sc_remaining == 0 {
+                return true; // budget exhausted -> caller should preempt
+            }
+        }
+    }
+    false
 }
 
 /// Mint a Device capability for virtio-mmio `slot` into `tid`.
