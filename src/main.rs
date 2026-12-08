@@ -1310,6 +1310,46 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Userspace init (Genode-style): a ring-3 init reads a service manifest, spawns
+    // each service, grants capabilities, registers as their fault supervisor, and
+    // reaps them — all policy in userspace, not the kernel.
+    {
+        let init = unsafe {
+            let s = &_binary_build_init_rs_elf_start as *const u8;
+            let e = &_binary_build_init_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let svc = unsafe {
+            let s = &_binary_build_svc_elf_start as *const u8;
+            let e = &_binary_build_svc_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        // Manifest: [u64 n=2] then 2x ([u64 len][svc bytes padded to 8]).
+        let pad = (svc.len() + 7) & !7usize;
+        let total = 8 + 2 * (8 + pad);
+        let pages = (total + 4095) / 4096;
+        let rgn = object::create_region(pages).expect("init manifest region");
+        let (frame, _) = object::region_info(rgn).expect("init manifest info");
+        unsafe {
+            let p = frame as *mut u8;
+            core::ptr::write_unaligned(p as *mut u64, 2u64);
+            let mut off = 8usize;
+            for _ in 0..2 {
+                core::ptr::write_unaligned(p.add(off) as *mut u64, svc.len() as u64);
+                off += 8;
+                core::ptr::copy_nonoverlapping(svc.as_ptr(), p.add(off), svc.len());
+                off += pad;
+            }
+        }
+        let t = sched::spawn(init).expect("spawn userspace init");
+        sched::give_cap(t, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
+        sched::run();
+        pass(
+            idt::INIT_RS_OK.load(core::sync::atomic::Ordering::SeqCst),
+            "userspace init: ring-3 init spawned+granted+supervised services from a manifest",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1955,6 +1995,8 @@ extern "C" {
     static _binary_build_notifsig_rs_elf_end: u8;
     static _binary_build_gptask_rs_elf_start: u8;
     static _binary_build_gptask_rs_elf_end: u8;
+    static _binary_build_init_rs_elf_start: u8;
+    static _binary_build_init_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

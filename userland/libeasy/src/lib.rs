@@ -387,6 +387,13 @@ pub const CAP_SHAREDPAGE: u64 = 1;
 pub const CAP_REGION: u64 = 3;
 pub const CAP_NOTIFICATION: u64 = 4;
 
+/// Rights bits (mirror of the kernel's Rights mask).
+pub const CAP_READ: u8 = 1 << 0;
+pub const CAP_WRITE: u8 = 1 << 1;
+pub const CAP_GRANT: u8 = 1 << 2;
+pub const CAP_SEND: u8 = 1 << 3;
+pub const CAP_RECV: u8 = 1 << 4;
+
 /// Find a capability slot of the given kind tag, optionally matching an object id
 /// (`u64::MAX` = any). Returns the slot, or None.
 pub fn cap_find(tag: u64, id: u64) -> Option<u64> {
@@ -397,6 +404,15 @@ pub fn cap_find(tag: u64, id: u64) -> Option<u64> {
 /// Set task `tid`'s scheduling priority (0 = highest). Returns true on success.
 pub fn set_priority(tid: usize, prio: u8) -> bool {
     (unsafe { sys::raw3(sys::SET_PRIORITY, tid as u64, prio as u64, 0) }) == 0
+}
+
+/// Copy (grant) our capability `src_slot` to task `target` with `rights` bits,
+/// returning the slot in the target's table. Requires the source cap to carry
+/// GRANT (seL4 rule) and rights ⊆ source. Lets a userspace init hand services
+/// the capabilities they need.
+pub fn cap_copy(src_slot: usize, target: usize, rights: u8) -> Option<usize> {
+    let r = unsafe { sys::raw3(sys::CAP_COPY, src_slot as u64, target as u64, rights as u64) };
+    if r == u64::MAX { None } else { Some(r as usize) }
 }
 
 // ---- Session / RPC abstraction (Genode-style) ----------------------------

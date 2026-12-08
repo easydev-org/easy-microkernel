@@ -88,6 +88,8 @@ pub struct TrapFrame {
 
 pub static PAGE_FAULTS: AtomicU64 = AtomicU64::new(0);
 pub static GPAULTS: AtomicU64 = AtomicU64::new(0);
+/// Userspace init test: set when a ring-3 init supervised its manifest services.
+pub static INIT_RS_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -368,6 +370,9 @@ fn syscall(f: &mut TrapFrame) {
             // the observed order into PRIO_ORDER as successive decimal digits.
             if f.rdi == 0xEE02 {
                 sched::NOTIF_BITS_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xEF03 {
+                INIT_RS_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
