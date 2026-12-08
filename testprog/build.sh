@@ -7,9 +7,9 @@ cd "$(dirname "$0")"
 OUT=build
 mkdir -p "$OUT"
 
-echo "[testprog] compiling hello.c -> static non-PIE ELF @ 0x400000"
+echo "[testprog] compiling hello.c -> static non-PIE ELF @ 0x1000000"
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
-    -Wl,-Ttext-segment=0x400000 \
+    -Wl,-Ttext-segment=0x1000000 \
     -o "$OUT/hello.elf" hello.c
 
 echo "[testprog] embedding hello.elf as an object blob"

@@ -1,7 +1,4 @@
-// AUTO-GENERATED from calc.idl by idlgen — do not edit by hand.
-// Shared RPC interface `calc` (included by BOTH client and server).
-
-/// Interface version (bump on incompatible change).
+// AUTO-GENERATED from calc.idl by idlgen — do not edit.
 pub const VERSION: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -15,10 +12,10 @@ pub fn pack_Point(s: Point) -> u32 {
     v |= (s.y as u32) & 0xFFFF;
     v
 }
-pub fn unpack_Point(arg: u32) -> Point {
+pub fn unpack_Point(v: u32) -> Point {
     let mut s = Point::default();
-    s.x = ((arg >> 16) & 0xFFFF) as u16;
-    s.y = (arg & 0xFFFF) as u16;
+    s.x = ((v >> 16) & 0xFFFF) as u16;
+    s.y = (v & 0xFFFF) as u16;
     s
 }
 
@@ -34,14 +31,20 @@ pub enum Op {
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Error {
+    DivByZero = 1,
+}
+
 pub fn args_add(a: u16, b: u16) -> u32 {
     let mut v: u32 = 0;
     v |= ((a as u32) & 0xFFFF) << 16;
     v |= (b as u32) & 0xFFFF;
     v
 }
-pub fn split_add(arg: u32) -> (u16, u16) {
-    (((arg >> 16) & 0xFFFF) as u32 as u16, (arg & 0xFFFF) as u32 as u16)
+pub fn split_add(v: u32) -> (u16, u16) {
+    (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
 pub fn args_mul(a: u16, b: u16) -> u32 {
@@ -50,8 +53,8 @@ pub fn args_mul(a: u16, b: u16) -> u32 {
     v |= (b as u32) & 0xFFFF;
     v
 }
-pub fn split_mul(arg: u32) -> (u16, u16) {
-    (((arg >> 16) & 0xFFFF) as u32 as u16, (arg & 0xFFFF) as u32 as u16)
+pub fn split_mul(v: u32) -> (u16, u16) {
+    (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
 pub fn args_div(a: u16, b: u16) -> u32 {
@@ -60,8 +63,8 @@ pub fn args_div(a: u16, b: u16) -> u32 {
     v |= (b as u32) & 0xFFFF;
     v
 }
-pub fn split_div(arg: u32) -> (u16, u16) {
-    (((arg >> 16) & 0xFFFF) as u32 as u16, (arg & 0xFFFF) as u32 as u16)
+pub fn split_div(v: u32) -> (u16, u16) {
+    (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
 pub fn args_norm(p: Point) -> u32 {
@@ -69,8 +72,8 @@ pub fn args_norm(p: Point) -> u32 {
     v |= pack_Point(p) & 0xFFFFFFFF;
     v
 }
-pub fn split_norm(arg: u32) -> (Point,) {
-    (unpack_Point((arg & 0xFFFFFFFF) as u32),)
+pub fn split_norm(v: u32) -> (Point,) {
+    (unpack_Point((v & 0xFFFFFFFF) as u32),)
 }
 
 pub fn args_make(x: u16, y: u16) -> u32 {
@@ -79,18 +82,13 @@ pub fn args_make(x: u16, y: u16) -> u32 {
     v |= (y as u32) & 0xFFFF;
     v
 }
-pub fn split_make(arg: u32) -> (u16, u16) {
-    (((arg >> 16) & 0xFFFF) as u32 as u16, (arg & 0xFFFF) as u32 as u16)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Error {
-    DivByZero = 1,
+pub fn split_make(v: u32) -> (u16, u16) {
+    (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
 pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
+    fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
     fn add(&self, a: u16, b: u16) -> u32 {
         let reply = self.rpc(Op::Add.code(), args_add(a, b));
         reply as u32
@@ -128,6 +126,7 @@ pub trait Server {
     fn stop(&mut self) {}
 }
 
+/// Dispatch a single-word request (narrow methods); None = stop.
 pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
         1 => { let t = split_add(arg); Some((s.add(t.0, t.1) as u64)) },
@@ -137,5 +136,13 @@ pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
         5 => { let t = split_make(arg); Some(pack_Point(s.make(t.0, t.1)) as u64) },
         0 => { s.stop(); None },
         _ => Some(::libeasy::reply_err(255)),
+    }
+}
+
+/// Dispatch a multi-word request (wide methods); writes reply words into out,
+/// returns Some(out_len) or None to stop. in_words excludes the opcode.
+pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
+    match op {
+        _ => { let _ = (s, inw, out); Some(0) }
     }
 }

@@ -291,6 +291,22 @@ impl Session {
     pub fn rpc(&self, op: u32, arg: u32) -> u64 {
         call(self.send_ep, self.reply_ep, pack(op, arg))
     }
+
+    /// Multi-word RPC round-trip: word[0]=op, word[1..]=payload words; returns
+    /// the number of reply words written into `out` and copies them. Used for
+    /// arguments/results larger than one 64-bit word (structs > 32 bits, multiple
+    /// values). The reply is a raw word stream (no status byte unless encoded).
+    pub fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize {
+        let mut full = [0u64; MSG_WORDS];
+        full[0] = op as u64;
+        let n = in_words.len().min(MSG_WORDS - 1);
+        for i in 0..n {
+            full[1 + i] = in_words[i];
+        }
+        let mut outcaps = [0usize; 0];
+        let got = self.callv(&full[..1 + n], &[], out, &mut outcaps).unwrap_or(0);
+        got
+    }
 }
 
 /// Implement a generated service `Client` trait for `Session` by forwarding to
@@ -302,6 +318,9 @@ macro_rules! impl_client_for_session {
         impl $client_trait for $crate::Session {
             fn rpc(&self, op: u32, arg: u32) -> u64 {
                 $crate::Session::rpc(self, op, arg)
+            }
+            fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize {
+                $crate::Session::rpc_v(self, op, in_words, out)
             }
         }
     };
@@ -374,6 +393,66 @@ where
         match handler(unpack_op(req), unpack_arg(req)) {
             Some(rep) => send(reply_ep, rep),
             None => exit(0),
+        }
+    }
+}
+
+/// Multi-word serve loop: receives up to MSG_WORDS request words (word[0]=opcode),
+/// calls `handler(op, req_words, out_words) -> Option<out_len>`; if Some(n) sends
+/// out_words[..n] back. This is the server side of `rpc_v`.
+pub fn serve_v<F>(req_ep: u64, reply_ep: u64, mut handler: F) -> !
+where
+    F: FnMut(u32, &[u64], &mut [u64]) -> Option<usize>,
+{
+    loop {
+        let mut inw = [0u64; MSG_WORDS];
+        let n = recvv(req_ep, &mut inw);
+        if n == 0 {
+            exit(0);
+        }
+        let op = inw[0] as u32;
+        let mut outw = [0u64; MSG_WORDS];
+        match handler(op, &inw[1..n], &mut outw) {
+            Some(outn) => sendv(reply_ep, &outw[..outn]),
+            None => exit(0),
+        }
+    }
+}
+
+/// Mixed serve loop: handles BOTH single-word (narrow) and multi-word (wide)
+/// requests. `narrow(op,arg)->Option<u64>` and `wide(op,words,out)->Option<len>`
+/// are the generated `dispatch`/`dispatch_v`. A single-word request's reply is a
+/// single word; a multi-word request's reply is a word stream.
+pub fn serve_mixed<FN, FW>(req_ep: u64, reply_ep: u64, mut narrow: FN, mut wide: FW) -> !
+where
+    FN: FnMut(u32, u32) -> Option<u64>,
+    FW: FnMut(u32, &[u64], &mut [u64]) -> Option<usize>,
+{
+    loop {
+        let mut inw = [0u64; MSG_WORDS];
+        // Receive with a word cap of 1 to get just the opcode+arg for narrow, but
+        // we don't know the size ahead of time. recvv returns up to MSG_WORDS; a
+        // narrow sender put 1 word (op+arg packed), a wide sender put >=2.
+        let n = recvv(req_ep, &mut inw);
+        if n == 0 {
+            exit(0);
+        }
+        // Narrow requests arrive as ONE word: op in high 32, arg in low 32.
+        // Wide requests arrive as >=2 words: word[0]=op, word[1..]=payload.
+        if n == 1 {
+            let w = inw[0];
+            if let Some(rep) = narrow(unpack_op(w), unpack_arg(w)) {
+                send(reply_ep, rep);
+            } else {
+                exit(0);
+            }
+        } else {
+            let mut outw = [0u64; MSG_WORDS];
+            if let Some(outn) = wide(inw[0] as u32, &inw[1..n], &mut outw) {
+                sendv(reply_ep, &outw[..outn]);
+            } else {
+                exit(0);
+            }
         }
     }
 }

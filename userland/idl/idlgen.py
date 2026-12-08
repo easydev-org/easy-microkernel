@@ -1,40 +1,49 @@
 #!/usr/bin/env python3
-"""idlgen — generate shared Rust RPC code from a minimal interface definition.
-
-Input:  <name>.idl   (grammar below)
-Output: <name>_rpc.rs (a Rust module both client and server `include!`)
+"""idlgen — generate shared Rust RPC code from an interface definition.
 
 Grammar:
+    struct NAME { f: u8|u16|u32|u64, ... };
     interface NAME {
-        mname(p: u8|u16|u32, ...) -> u8|u16|u32|u64;
-        ...
-        stop;                       # optional: server-exit op (opcode 0)
+        m(p: u8|u16|u32|u64|Struct, ...) -> u8|u16|u32|u64|Struct [throws E1, E2];
+        stop;
     }
 
-Design:
-  - Each method gets an opcode (stop=0 if present; others 1,2,...).
-  - Parameters pack MSB-first into the 32-bit RPC argument (sum of widths <= 32).
-  - The generated module has:
-      pub enum Op { ... } with .code()
-      pub fn args_<m>(...) -> u32        per method arg-packing
-      pub fn split_<m>(arg) -> (..)      per method arg-unpacking
-      pub trait Client { fn <m>(&self, ..) -> u64; ... }   // default impls via rpc
-      pub trait Server { fn <m>(&mut self, ..) -> u64; ... }
-      pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64>
-  Clients `impl` nothing (default methods call Session::rpc); servers implement
-  Server and call `serve(.., |op,arg| dispatch(&mut self, op, arg))`.
+Transport model:
+  - NARROW method: total param width <= 32 bits AND return width <= 32 bits ->
+    single-word RPC (Session::rpc, 32-bit packed arg, u64 reply word).
+  - WIDE method: otherwise -> multi-word RPC (Session::rpc_v). Each scalar uses
+    one u64 word (the value), each struct uses one word per field (flattened).
+    The reply is a word stream decoded by the known layout; structs >32 bits are
+    returned field-per-word too.
+  - `throws` methods return Result<Ret, Error>; wire reply for narrow = status
+    byte in high 8 bits; for wide = first reply word is the status, rest is value.
+
+Structs:
+  - narrow (<=32 bits): packed into a u32 (pack_<S>/unpack_<S>).
+  - wide (>32 bits): represented as one u64 per field (pack_<S>_w/unpack_<S>_w).
+
+Opcode 0 = `stop` (if present); others 1,2,...
 """
 import re
 import sys
 
 W = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+MSG_WORDS = 8
+
+
+class M:
+    def __init__(self, name, params, ret, throws, stop=False):
+        self.name = name
+        self.params = params  # [(name, type)]
+        self.ret = ret        # type or None
+        self.throws = throws
+        self.stop = stop
+        self.op = 0
 
 
 def parse(text):
-    # Strip // line comments so the grammar description block is ignored.
-    text = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
-    # Parse struct definitions first (may appear before the interface block).
-    structs = {}  # name -> [(field, type), ...]
+    text = "\n".join(l.split("//", 1)[0] for l in text.splitlines())
+    structs = {}
     for sm in re.finditer(r"struct\s+(\w+)\s*\{([^}]*)\}", text, re.S):
         sname, sbody = sm.group(1), sm.group(2)
         fields = []
@@ -45,378 +54,411 @@ def parse(text):
             fn_, ft = fld.split(":")
             fields.append((fn_.strip(), ft.strip()))
         structs[sname] = fields
+
     m = re.search(r"interface\s+(\w+)\s*\{(.*?)\}", text, re.S)
     if not m:
-        raise SystemExit("idlgen: no `interface NAME { ... }` found")
+        raise SystemExit("idlgen: no interface")
     name, body = m.group(1), m.group(2)
 
-    def ty_width(t):
+    def width(t):
         if t in W:
             return W[t]
         if t in structs:
-            return sum(ty_width(ft) for _, ft in structs[t])
+            return sum(width(ft) for _, ft in structs[t])
         raise SystemExit(f"idlgen: unknown type {t}")
 
-    def valid_ty(t):
+    def valid(t):
         return t in W or t in structs
 
     methods = []
     for line in body.split(";"):
         line = line.strip()
-        if not line or line.startswith("#") or line.startswith("//"):
+        if not line:
             continue
         if line == "stop":
-            methods.append({"name": "stop", "params": [], "ret": None, "stop": True})
+            methods.append(M("stop", [], None, [], stop=True))
             continue
         mm = re.match(r"(\w+)\s*\(([^)]*)\)\s*->\s*(\w+)(?:\s+throws\s+([\w,\s]+))?", line)
         if not mm:
-            raise SystemExit(f"idlgen: bad method line: {line!r}")
-        mname, plist, ret = mm.group(1), mm.group(2).strip(), mm.group(3)
-        if not valid_ty(ret):
+            raise SystemExit(f"idlgen: bad line {line!r}")
+        mn, plist, ret = mm.group(1), mm.group(2).strip(), mm.group(3)
+        if not valid(ret):
             raise SystemExit(f"idlgen: bad return type {ret}")
-        throws = []
-        if mm.group(4):
-            throws = [t.strip() for t in mm.group(4).split(",") if t.strip()]
+        throws = [t.strip() for t in mm.group(4).split(",")] if mm.group(4) else []
         params = []
         if plist:
             for p in plist.split(","):
                 pn, pt = p.split(":")
-                params.append((pn.strip(), pt.strip()))
-                if not valid_ty(pt.strip()):
+                pt = pt.strip()
+                if not valid(pt):
                     raise SystemExit(f"idlgen: bad param type {pt}")
-        methods.append({"name": mname, "params": params, "ret": ret,
-                        "stop": False, "throws": throws, "_tw": ty_width})
-    # assign opcodes: stop -> 0, others -> 1..
+                params.append((pn.strip(), pt))
+        methods.append(M(mn, params, ret, throws))
     op = 1
     for mth in methods:
-        if mth["stop"]:
-            mth["op"] = 0
+        if mth.stop:
+            mth.op = 0
         else:
-            mth["op"] = op
+            mth.op = op
             op += 1
-    methods_tw = [m for m in methods]
-    for mth in methods_tw:
-        mth.pop("_tw", None)
-    return name, methods, structs
+    return name, methods, structs, width
 
 
-def gen(name, methods, structs):
-    out = []
-    a = out.append
+# ---- code generation helpers ------------------------------------------------
 
-    def tw(t):
-        if t in W:
-            return W[t]
-        return sum(tw(ft) for _, ft in structs[t])
+def gen(name, methods, structs, width):
+    o = []
+    a = o.append
 
-    a(f"// AUTO-GENERATED from {name}.idl by idlgen — do not edit by hand.")
-    a(f"// Shared RPC interface `{name}` (included by BOTH client and server).")
+    def is_struct(t):
+        return t in structs
+
+    def wide_struct(t):
+        return is_struct(t) and width(t) > 32
+
+    a(f"// AUTO-GENERATED from {name}.idl by idlgen — do not edit.")
+    a(f"pub const VERSION: u32 = 1;")
     a("")
-    a("/// Interface version (bump on incompatible change).")
-    a("pub const VERSION: u32 = 1;")
-    a("")
-    # Struct definitions (typed) + pack/unpack into u32 (total <= 32 bits).
+
+    # ---- structs ----
     for sname, fields in structs.items():
-        total = sum(tw(ft) for _, ft in fields)
-        if total > 32:
-            raise SystemExit(f"idlgen: struct {sname} exceeds 32 bits")
         a("#[derive(Clone, Copy, PartialEq, Eq, Default)]")
         a(f"pub struct {sname} {{")
         for fn_, ft in fields:
             a(f"    pub {fn_}: {ft},")
         a("}")
-        # pack
-        a(f"pub fn pack_{sname}(s: {sname}) -> u32 {{")
-        a("    let mut v: u32 = 0;")
-        shift = total
-        for fn_, ft in fields:
-            w = tw(ft)
-            shift -= w
-            mask = (1 << w) - 1
-            if shift:
-                a(f"    v |= ((s.{fn_} as u32) & 0x{mask:X}) << {shift};")
-            else:
-                a(f"    v |= (s.{fn_} as u32) & 0x{mask:X};")
-        a("    v")
-        a("}")
-        # unpack
-        a(f"pub fn unpack_{sname}(arg: u32) -> {sname} {{")
-        a(f"    let mut s = {sname}::default();")
-        shift = total
-        for fn_, ft in fields:
-            w = tw(ft)
-            shift -= w
-            mask = (1 << w) - 1
-            if shift:
-                a(f"    s.{fn_} = ((arg >> {shift}) & 0x{mask:X}) as {ft};")
-            else:
-                a(f"    s.{fn_} = (arg & 0x{mask:X}) as {ft};")
-        a("    s")
-        a("}")
+        if width(sname) <= 32:
+            total = width(sname)
+            # pack into u32
+            a(f"pub fn pack_{sname}(s: {sname}) -> u32 {{")
+            a("    let mut v: u32 = 0;")
+            sh = total
+            for fn_, ft in fields:
+                w = width(ft); sh -= w; mask = (1 << w) - 1
+                if sh:
+                    a(f"    v |= ((s.{fn_} as u32) & 0x{mask:X}) << {sh};")
+                else:
+                    a(f"    v |= (s.{fn_} as u32) & 0x{mask:X};")
+            a("    v")
+            a("}")
+            a(f"pub fn unpack_{sname}(v: u32) -> {sname} {{")
+            a(f"    let mut s = {sname}::default();")
+            sh = total
+            for fn_, ft in fields:
+                w = width(ft); sh -= w; mask = (1 << w) - 1
+                if sh:
+                    a(f"    s.{fn_} = ((v >> {sh}) & 0x{mask:X}) as {ft};")
+                else:
+                    a(f"    s.{fn_} = (v & 0x{mask:X}) as {ft};")
+            a("    s")
+            a("}")
+        else:
+            # one u64 per field
+            nw = len(fields)
+            a(f"pub fn pack_{sname}_w(s: {sname}) -> [u64; {nw}] {{")
+            a(f"    [{', '.join(f's.{fn_} as u64' for fn_, _ in fields)}]")
+            a("}")
+            a(f"pub fn unpack_{sname}_w(w: &[u64]) -> {sname} {{")
+            a(f"    {sname} {{ {', '.join(f'{fn_}: w[{i}] as {ft}' for i, (fn_, ft) in enumerate(fields))} }}")
+            a("}")
         a("")
-    # Op enum
+
+    # ---- Op enum ----
     a("#[derive(Clone, Copy, PartialEq, Eq)]")
     a("#[repr(u32)]")
     a("pub enum Op {")
     for mth in methods:
-        a(f"    {mth['name'].capitalize()} = {mth['op']},")
+        a(f"    {mth.name.capitalize()} = {mth.op},")
     a("}")
     a("impl Op { pub fn code(self) -> u32 { self as u32 } }")
     a("")
 
-    def is_struct(t):
-        return t in structs
-
-    # arg pack/split (structs packed via pack_<T>)
-    for mth in methods:
-        if mth["stop"]:
-            continue
-        params = mth["params"]
-        total = sum(tw(t) for _, t in params)
-        if total > 32:
-            raise SystemExit(f"idlgen: {mth['name']} params exceed 32 bits")
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
-        a(f"pub fn args_{mth['name']}({sig}) -> u32 {{")
-        a("    let mut v: u32 = 0;")
-        shift = total
-        for pn, pt in params:
-            w = tw(pt)
-            shift -= w
-            mask = (1 << w) - 1
-            expr = (f"pack_{pt}({pn})" if is_struct(pt) else f"({pn} as u32)")
-            if shift:
-                a(f"    v |= ({expr} & 0x{mask:X}) << {shift};")
-            else:
-                a(f"    v |= {expr} & 0x{mask:X};")
-        a("    v")
-        a("}")
-        tup = ", ".join(t for _, t in params)
-        trail = "," if len(params) == 1 else ""
-        a(f"pub fn split_{mth['name']}(arg: u32) -> ({tup}{trail}) {{")
-        shift = total
-        parts = []
-        for pn, pt in params:
-            w = tw(pt)
-            shift -= w
-            mask = (1 << w) - 1
-            raw = (f"((arg >> {shift}) & 0x{mask:X}) as u32" if shift else f"(arg & 0x{mask:X}) as u32")
-            parts.append(f"unpack_{pt}({raw})" if is_struct(pt) else f"{raw} as {pt}")
-        a(f"    ({', '.join(parts)}{trail})")
-        a("}")
-        a("")
-    # Error enum
+    # ---- Error enum ----
     errs = []
     for mth in methods:
-        for e in mth.get("throws", []):
+        for e in mth.throws:
             if e not in errs:
                 errs.append(e)
     if errs:
         a("#[derive(Clone, Copy, PartialEq, Eq)]")
         a("#[repr(u8)]")
         a("pub enum Error {")
-        for i, e in enumerate(errs, start=1):
+        for i, e in enumerate(errs, 1):
             a(f"    {e} = {i},")
         a("}")
-    a("")
-    # Client trait
-    a("pub trait Client {")
-    a("    fn rpc(&self, op: u32, arg: u32) -> u64;")
-    for mth in methods:
-        if mth["stop"]:
-            a("    fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }")
-            continue
-        params = mth["params"]
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
-        call_args = ", ".join(pn for pn, _ in params)
-        throws = mth.get("throws", [])
-        if throws:
-            a(f"    fn {mth['name']}(&self, {sig}) -> Result<{mth['ret']}, Error> {{")
-            a(f"        let reply = self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args}));")
-            a("        #[allow(unreachable_patterns)]")
-            a("        match ::libeasy::reply_status(reply) {")
-            a("            0 => Ok(self.decode_reply(reply)),")
-            for i, e in enumerate(errs, start=1):
-                a(f"            {i} => Err(Error::{e}),")
-            a(f"            _ => Err(Error::{errs[0]}),")
-            a("        }")
-            a("    }")
-        else:
-            a(f"    fn {mth['name']}(&self, {sig}) -> {mth['ret']} {{ let r = self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args})); self.decode_reply(r) }}")
-    a("}")
-    a("")
-    # decode_reply: turns a raw reply word into the method's return type. We attach
-    # per-return-type decode via a helper trait-free function set.
-    a("impl dyn Client { }")
-    # Instead of a method, generate free decode helpers per return type used.
-    ret_types = sorted(set(m["ret"] for m in methods if not m["stop"]))
-    a("/// Decode a raw reply word into a return type (struct-aware).")
-    a("pub trait Decode: Sized { fn decode(word: u64) -> Self; }")
-    for rt in ret_types:
-        if is_struct(rt):
-            a(f"impl Decode for {rt} {{ fn decode(w: u64) -> Self {{ unpack_{rt}(w as u32) }} }}")
-        else:
-            a(f"impl Decode for {rt} {{ fn decode(w: u64) -> Self {{ w as {rt} }} }}")
-    # Client::decode_reply default via Decode — but return type varies per method;
-    # so we cannot use one decode_reply. Re-generate methods to inline Decode.
-    # (Rebuild Client trait properly below.)
-    # --- The block above is superseded; we clear and redo the Client trait cleanly.
-    out.clear()
-    a = out.append
-    a(f"// AUTO-GENERATED from {name}.idl by idlgen — do not edit by hand.")
-    a(f"// Shared RPC interface `{name}` (included by BOTH client and server).")
-    a("")
-    a("/// Interface version (bump on incompatible change).")
-    a("pub const VERSION: u32 = 1;")
-    a("")
-    for sname, fields in structs.items():
-        total = sum(tw(ft) for _, ft in fields)
-        a("#[derive(Clone, Copy, PartialEq, Eq, Default)]")
-        a(f"pub struct {sname} {{")
-        for fn_, ft in fields:
-            a(f"    pub {fn_}: {ft},")
-        a("}")
-        a(f"pub fn pack_{sname}(s: {sname}) -> u32 {{")
-        a("    let mut v: u32 = 0;")
-        shift = total
-        for fn_, ft in fields:
-            w = tw(ft); shift -= w; mask = (1 << w) - 1
-            if shift:
-                a(f"    v |= ((s.{fn_} as u32) & 0x{mask:X}) << {shift};")
-            else:
-                a(f"    v |= (s.{fn_} as u32) & 0x{mask:X};")
-        a("    v")
-        a("}")
-        a(f"pub fn unpack_{sname}(arg: u32) -> {sname} {{")
-        a(f"    let mut s = {sname}::default();")
-        shift = total
-        for fn_, ft in fields:
-            w = tw(ft); shift -= w; mask = (1 << w) - 1
-            if shift:
-                a(f"    s.{fn_} = ((arg >> {shift}) & 0x{mask:X}) as {ft};")
-            else:
-                a(f"    s.{fn_} = (arg & 0x{mask:X}) as {ft};")
-        a("    s")
-        a("}")
         a("")
-    a("#[derive(Clone, Copy, PartialEq, Eq)]")
-    a("#[repr(u32)]")
-    a("pub enum Op {")
+
+    # classify methods narrow/wide
+    def is_wide(mth):
+        if mth.stop:
+            return False
+        pw = sum(width(t) for _, t in mth.params)
+        rw = width(mth.ret)
+        return pw > 32 or rw > 32
+
+    # ---- per-method arg encoders ----
+    # nar row: packed u32; wide: word arrays assembled by client/server directly.
     for mth in methods:
-        a(f"    {mth['name'].capitalize()} = {mth['op']},")
-    a("}")
-    a("impl Op { pub fn code(self) -> u32 { self as u32 } }")
-    a("")
-    for mth in methods:
-        if mth["stop"]:
+        if mth.stop or is_wide(mth):
             continue
-        params = mth["params"]
-        total = sum(tw(t) for _, t in params)
+        params = mth.params
+        total = sum(width(t) for _, t in params)
         sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
-        a(f"pub fn args_{mth['name']}({sig}) -> u32 {{")
+        a(f"pub fn args_{mth.name}({sig}) -> u32 {{")
         a("    let mut v: u32 = 0;")
-        shift = total
+        sh = total
         for pn, pt in params:
-            w = tw(pt); shift -= w; mask = (1 << w) - 1
-            expr = (f"pack_{pt}({pn})" if is_struct(pt) else f"({pn} as u32)")
-            if shift:
-                a(f"    v |= ({expr} & 0x{mask:X}) << {shift};")
+            w = width(pt); sh -= w; mask = (1 << w) - 1
+            expr = f"pack_{pt}({pn})" if is_struct(pt) else f"({pn} as u32)"
+            if sh:
+                a(f"    v |= ({expr} & 0x{mask:X}) << {sh};")
             else:
                 a(f"    v |= {expr} & 0x{mask:X};")
         a("    v")
         a("}")
         tup = ", ".join(t for _, t in params)
         trail = "," if len(params) == 1 else ""
-        a(f"pub fn split_{mth['name']}(arg: u32) -> ({tup}{trail}) {{")
-        shift = total
+        a(f"pub fn split_{mth.name}(v: u32) -> ({tup}{trail}) {{")
+        sh = total
         parts = []
         for pn, pt in params:
-            w = tw(pt); shift -= w; mask = (1 << w) - 1
-            raw = (f"((arg >> {shift}) & 0x{mask:X}) as u32" if shift else f"(arg & 0x{mask:X}) as u32")
+            w = width(pt); sh -= w; mask = (1 << w) - 1
+            raw = f"((v >> {sh}) & 0x{mask:X}) as u32" if sh else f"(v & 0x{mask:X}) as u32"
             parts.append(f"unpack_{pt}({raw})" if is_struct(pt) else f"{raw} as {pt}")
         a(f"    ({', '.join(parts)}{trail})")
         a("}")
         a("")
-    if errs:
-        a("#[derive(Clone, Copy, PartialEq, Eq)]")
-        a("#[repr(u8)]")
-        a("pub enum Error {")
-        for i, e in enumerate(errs, start=1):
-            a(f"    {e} = {i},")
+
+    # ---- wide arg assembly helper (client side) ----
+    # emit per-method: fn enc_<m>(params) -> [u64; K]
+    for mth in methods:
+        if mth.stop or not is_wide(mth):
+            continue
+        params = mth.params
+        # build words: scalar -> 1 word; narrow struct -> 1 word (packed u32); wide struct -> N words
+        words = []
+        for pn, pt in params:
+            if is_struct(pt) and wide_struct(pt):
+                words.append(("struct_w", pn, pt, len(structs[pt])))
+            else:
+                words.append(("one", pn, pt, 1))
+        total_words = sum(w[3] for w in words)
+        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
+        a(f"pub fn enc_{mth.name}({sig}) -> [u64; {total_words}] {{")
+        a(f"    let mut w = [0u64; {total_words}];")
+        idx = 0
+        for kind, pn, pt, cnt in words:
+            if kind == "struct_w":
+                a(f"    let t = pack_{pt}_w({pn});")
+                a(f"    w[{idx}..{idx+cnt}].copy_from_slice(&t);")
+                idx += cnt
+            else:
+                expr = f"pack_{pt}({pn}) as u64" if is_struct(pt) else f"{pn} as u64"
+                a(f"    w[{idx}] = {expr};")
+                idx += 1
+        a("    w")
         a("}")
+        # decoder helper: fn dec_<m>(w: &[u64]) -> Ret
+        if mth.ret:
+            rt = mth.ret
+            a(f"pub fn dec_{mth.name}(w: &[u64]) -> {rt} {{")
+            if is_struct(rt) and wide_struct(rt):
+                a(f"    unpack_{rt}_w(w)")
+            elif is_struct(rt):
+                a(f"    unpack_{rt}(w[0] as u32)")
+            else:
+                a(f"    w[0] as {rt}")
+            a("}")
         a("")
-    # Decode helper per return type.
-    def dec(rt, word_expr):
-        return f"unpack_{rt}({word_expr} as u32)" if is_struct(rt) else f"{word_expr} as {rt}"
+
+    # ---- wide return encoders: write_val_<T>(v, out) -> word count ----
+    wide_rets = []
+    for mth in methods:
+        if mth.stop or not is_wide(mth) or mth.ret is None:
+            continue
+        if mth.ret not in wide_rets:
+            wide_rets.append(mth.ret)
+    for rt in wide_rets:
+        if is_struct(rt) and wide_struct(rt):
+            nf = len(structs[rt])
+            a(f"pub fn write_val_{rt}(v: {rt}, out: &mut [u64]) -> usize {{")
+            a(f"    let t = pack_{rt}_w(v);")
+            a(f"    out[..{nf}].copy_from_slice(&t);")
+            a(f"    {nf}")
+            a("}")
+        elif is_struct(rt):
+            a(f"pub fn write_val_{rt}(v: {rt}, out: &mut [u64]) -> usize {{")
+            a(f"    out[0] = pack_{rt}(v) as u64;")
+            a("    1")
+            a("}")
+        else:
+            a(f"pub fn write_val_{rt}(v: {rt}, out: &mut [u64]) -> usize {{")
+            a("    out[0] = v as u64;")
+            a("    1")
+            a("}")
+        a("")
+
+    # ---- Client trait ----
     a("pub trait Client {")
     a("    fn rpc(&self, op: u32, arg: u32) -> u64;")
+    a("    fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;")
     for mth in methods:
-        if mth["stop"]:
+        if mth.stop:
             a("    fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }")
             continue
-        params = mth["params"]
+        params = mth.params
         sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
         call_args = ", ".join(pn for pn, _ in params)
-        throws = mth.get("throws", [])
-        rt = mth["ret"]
-        if throws:
-            a(f"    fn {mth['name']}(&self, {sig}) -> Result<{rt}, Error> {{")
-            a(f"        let reply = self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args}));")
-            a("        #[allow(unreachable_patterns)]")
-            a("        match ::libeasy::reply_status(reply) {")
-            a(f"            0 => Ok({dec(rt, '::libeasy::reply_value(reply)')}),")
-            for i, e in enumerate(errs, start=1):
-                a(f"            {i} => Err(Error::{e}),")
-            a(f"            _ => Err(Error::{errs[0]}),")
-            a("        }")
-            a("    }")
+        rt = mth.ret
+        if is_wide(mth):
+            if mth.throws:
+                a(f"    fn {mth.name}(&self, {sig}) -> Result<{rt}, Error> {{")
+                a(f"        let inw = enc_{mth.name}({call_args});")
+                a("        let mut out = [0u64; ::libeasy::MSG_WORDS];")
+                a(f"        let n = self.rpc_v(Op::{mth.name.capitalize()}.code(), &inw, &mut out);")
+                a("        if n == 0 { return Err(Error::" + errs[0] + "); }")
+                a("        let st = (out[0] >> 56) as u8;")
+                a("        #[allow(unreachable_patterns)]")
+                a("        match st {")
+                a(f"            0 => Ok(dec_{mth.name}(&out[1..n])),")
+                for i, e in enumerate(errs, 1):
+                    a(f"            {i} => Err(Error::{e}),")
+                a(f"            _ => Err(Error::{errs[0]}),")
+                a("        }")
+                a("    }")
+            else:
+                a(f"    fn {mth.name}(&self, {sig}) -> {rt} {{")
+                a(f"        let inw = enc_{mth.name}({call_args});")
+                a("        let mut out = [0u64; ::libeasy::MSG_WORDS];")
+                a(f"        let n = self.rpc_v(Op::{mth.name.capitalize()}.code(), &inw, &mut out);")
+                a(f"        if n == 0 {{ return Default::default(); }}")
+                a(f"        dec_{mth.name}(&out[..n])")
+                a("    }")
         else:
-            a(f"    fn {mth['name']}(&self, {sig}) -> {rt} {{")
-            a(f"        let reply = self.rpc(Op::{mth['name'].capitalize()}.code(), args_{mth['name']}({call_args}));")
-            a(f"        {dec(rt, 'reply')}")
-            a("    }")
+            if mth.throws:
+                a(f"    fn {mth.name}(&self, {sig}) -> Result<{rt}, Error> {{")
+                a(f"        let reply = self.rpc(Op::{mth.name.capitalize()}.code(), args_{mth.name}({call_args}));")
+                a("        #[allow(unreachable_patterns)]")
+                a("        match ::libeasy::reply_status(reply) {")
+                decv = f"unpack_{rt}(::libeasy::reply_value(reply) as u32)" if is_struct(rt) else f"::libeasy::reply_value(reply) as {rt}"
+                a(f"            0 => Ok({decv}),")
+                for i, e in enumerate(errs, 1):
+                    a(f"            {i} => Err(Error::{e}),")
+                a(f"            _ => Err(Error::{errs[0]}),")
+                a("        }")
+                a("    }")
+            else:
+                a(f"    fn {mth.name}(&self, {sig}) -> {rt} {{")
+                a(f"        let reply = self.rpc(Op::{mth.name.capitalize()}.code(), args_{mth.name}({call_args}));")
+                if is_struct(rt):
+                    a(f"        unpack_{rt}(reply as u32)")
+                else:
+                    a(f"        reply as {rt}")
+                a("    }")
     a("}")
     a("")
+
+    # ---- Server trait ----
     a("pub trait Server {")
     for mth in methods:
-        if mth["stop"]:
+        if mth.stop:
             a("    fn stop(&mut self) {}")
             continue
-        params = mth["params"]
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
-        throws = mth.get("throws", [])
-        if throws:
-            a(f"    fn {mth['name']}(&mut self, {sig}) -> Result<{mth['ret']}, Error>;")
+        sig = ", ".join(f"{pn}: {pt}" for pn, pt in mth.params)
+        if mth.throws:
+            a(f"    fn {mth.name}(&mut self, {sig}) -> Result<{mth.ret}, Error>;")
         else:
-            a(f"    fn {mth['name']}(&mut self, {sig}) -> {mth['ret']};")
+            a(f"    fn {mth.name}(&mut self, {sig}) -> {mth.ret};")
     a("}")
     a("")
+
+    # ---- dispatch (narrow: single word) ----
+    a("/// Dispatch a single-word request (narrow methods); None = stop.")
     a("pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {")
     a("    match op {")
     for mth in methods:
-        if mth["stop"]:
-            a(f"        {mth['op']} => {{ s.stop(); None }},")
+        if mth.stop:
+            a(f"        {mth.op} => {{ s.stop(); None }},")
             continue
-        call = ", ".join(f"t.{i}" for i in range(len(mth["params"])))
-        throws = mth.get("throws", [])
-        rt = mth["ret"]
-        enc = lambda v: f"pack_{rt}({v}) as u64" if is_struct(rt) else f"({v} as u64)"
-        if throws:
-            a(f"        {mth['op']} => {{ let t = split_{mth['name']}(arg); let r = s.{mth['name']}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({enc('v')}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
+        if is_wide(mth):
+            continue  # handled by dispatch_v
+        call = ", ".join(f"t.{i}" for i in range(len(mth.params)))
+        rt = mth.ret
+        if mth.throws:
+            encv = f"pack_{rt}(v) as u64" if is_struct(rt) else f"(v as u64)"
+            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = s.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({encv}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
         else:
-            a(f"        {mth['op']} => {{ let t = split_{mth['name']}(arg); Some({enc('s.' + mth['name'] + '(' + call + ')')}) }},")
+            encv = f"pack_{rt}(s.{mth.name}({call})) as u64" if is_struct(rt) else f"(s.{mth.name}({call}) as u64)"
+            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); Some({encv}) }},")
     a("        _ => Some(::libeasy::reply_err(255)),")
     a("    }")
     a("}")
-    return "\n".join(out) + "\n"
+    a("")
+
+    # ---- dispatch_v (wide: multi-word) ----
+    # decode a wide method's params from in_words; call server; encode reply words.
+    def wide_decode_params(mth, arr="inw"):
+        # returns (decls, arglist, consumed)
+        decls = []
+        args = []
+        idx = 0
+        for pn, pt in mth.params:
+            if is_struct(pt) and wide_struct(pt):
+                nf = len(structs[pt])
+                decls.append(f"let {pn} = unpack_{pt}_w(&{arr}[{idx}..{idx+nf}]);")
+                args.append(pn)
+                idx += nf
+            elif is_struct(pt):
+                decls.append(f"let {pn} = unpack_{pt}({arr}[{idx}] as u32);")
+                args.append(pn)
+                idx += 1
+            else:
+                decls.append(f"let {pn} = {arr}[{idx}] as {pt};")
+                args.append(pn)
+                idx += 1
+        return decls, args
+
+    a("/// Dispatch a multi-word request (wide methods); writes reply words into out,")
+    a("/// returns Some(out_len) or None to stop. in_words excludes the opcode.")
+    a("pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {")
+    a("    match op {")
+    have_wide = False
+    for mth in methods:
+        if mth.stop or not is_wide(mth):
+            continue
+        have_wide = True
+        decls, args = wide_decode_params(mth)
+        rt = mth.ret
+        a(f"        {mth.op} => {{")
+        for d in decls:
+            a(f"            {d}")
+        call = ", ".join(args)
+        if mth.throws:
+            a(f"            let r = s.{mth.name}({call});")
+            a("            match r {")
+            a("                Ok(v) => { out[0] = 0; Some(1 + " + f"write_val_{rt}(v, &mut out[1..])" + ") }")
+            a("                Err(e) => { out[0] = (e as u8 as u64) << 56; Some(1) }")
+            a("            }")
+        else:
+            a(f"            let v = s.{mth.name}({call});")
+            a(f"            out[0] = 0;")
+            a(f"            Some(1 + write_val_{rt}(v, &mut out[1..]))")
+        a("        }")
+    if not have_wide:
+        a("        _ => { let _ = (s, inw, out); Some(0) }")
+    else:
+        a("        _ => Some(0),")
+    a("    }")
+    a("}")
+    return "\n".join(o) + "\n"
 
 
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: idlgen.py <in.idl> <out.rs>")
-    text = open(sys.argv[1]).read()
-    name, methods, structs = parse(text)
-    open(sys.argv[2], "w").write(gen(name, methods, structs))
-    print(f"[idlgen] {sys.argv[1]} -> {sys.argv[2]} ({len(methods)} methods)")
+    name, methods, structs, width = parse(open(sys.argv[1]).read())
+    open(sys.argv[2], "w").write(gen(name, methods, structs, width))
+    print(f"[idlgen] {sys.argv[1]} -> {sys.argv[2]} ({len(methods)} methods, {len(structs)} structs)")
 
 
 if __name__ == "__main__":
