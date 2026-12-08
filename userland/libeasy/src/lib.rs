@@ -50,6 +50,26 @@ pub mod sys {
     pub const CAP_REVOKE: u64 = 74;
     pub const CAP_COPY: u64 = 75;
     pub const TASK_CREATE: u64 = 80;
+    pub const SET_SUPERVISOR: u64 = 81;
+    pub const FAULT_INFO: u64 = 82;
+    pub const TASK_KILL: u64 = 83;
+    pub const TASK_RESUME: u64 = 84;
+    pub const MAP_INTO: u64 = 85;
+    pub const CAP_OBJID: u64 = 86;
+
+    /// Raw syscall with up to 4 arguments (the 4th via r10).
+    #[inline]
+    pub unsafe fn raw4(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
+        let r: u64;
+        core::arch::asm!(
+            "int $0x80",
+            inlateout("rax") n => r,
+            in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d,
+            lateout("rcx") _, lateout("r11") _,
+            options(nostack),
+        );
+        r
+    }
 
     /// Raw syscall with up to 3 arguments. The single unsafe primitive.
     #[inline]
@@ -155,7 +175,7 @@ pub fn create_shared_page(rights: u8) -> Option<usize> {
 /// capability to a peer over IPC (the reply of a capability-bearing RPC).
 pub fn send_cap(ep: u64, word: u64, cap_slot: usize) {
     let slots = [cap_slot as u64];
-    unsafe { sys::raw3(sys::SEND_CAPS, ep, word, slots.as_ptr() as u64) };
+    unsafe { sys::raw4(sys::SEND_CAPS, ep, word, slots.as_ptr() as u64, 1) };
 }
 
 /// Send multiple words on `ep` transferring `cap_slots` (a reply carrying caps).
@@ -176,6 +196,16 @@ pub fn call(send_ep: u64, reply_ep: u64, word: u64) -> u64 {
 /// Map the shared page behind `cap_slot`; returns the base address, or None.
 pub fn map_shared(cap_slot: usize) -> Option<usize> {
     let va = unsafe { sys::raw3(sys::SHARED_MAP, cap_slot as u64, 0, 0) };
+    if va == u64::MAX || va == 0 {
+        None
+    } else {
+        Some(va as usize)
+    }
+}
+
+/// Map a SharedRegion capability `cap_slot` into this task; returns its base VA.
+pub fn region_map(cap_slot: usize) -> Option<usize> {
+    let va = unsafe { sys::raw3(sys::REGION_MAP, cap_slot as u64, 0, 0) };
     if va == u64::MAX || va == 0 {
         None
     } else {
@@ -285,6 +315,55 @@ pub fn irq_bind(notif_slot: usize, irq: u8) -> bool {
 /// Block until the notification in `notif_slot` is signaled.
 pub fn wait_notify(notif_slot: usize) {
     unsafe { sys::raw3(sys::WAIT_NOTIFY, notif_slot as u64, 0, 0) };
+}
+
+/// Create a Notification object and install a capability to it; returns its slot
+/// (or None). Wait on it with `wait_notify`, bind an IRQ with `irq_bind`, or make
+/// it the fault-delivery channel with `set_supervisor`.
+pub fn create_fault_notification(rights: u8) -> Option<usize> {
+    let s = unsafe { sys::raw3(sys::OBJ_CREATE, 5 /*Notification*/, rights as u64, 0) };
+    if s == u64::MAX { None } else { Some(s as usize) }
+}
+
+/// Make the caller the fault supervisor of `child`. `notif_slot` is the caller's
+/// capability slot of a Notification; when `child` faults, the kernel parks it
+/// and signals this notification, and the caller inspects/kills/resumes it.
+/// Returns true on success.
+pub fn set_supervisor(child: usize, notif_slot: usize) -> bool {
+    (unsafe { sys::raw3(sys::SET_SUPERVISOR, child as u64, notif_slot as u64, 0) }) == 0
+}
+
+/// Fault info of a parked task: (addr, rip, err), or None if not faulted.
+pub fn fault_info(tid: usize) -> Option<(u64, u64, u64)> {
+    let mut out = [0u64; 3];
+    let r = unsafe { sys::raw3(sys::FAULT_INFO, tid as u64, out.as_mut_ptr() as u64, 0) };
+    if r == 1 { Some((out[0], out[1], out[2])) } else { None }
+}
+
+/// Kill task `tid` (supervisor action). Returns true if it was live.
+pub fn task_kill(tid: usize) -> bool {
+    (unsafe { sys::raw3(sys::TASK_KILL, tid as u64, 0, 0) }) == 0
+}
+
+/// Resume a parked (faulted) task `tid`, restarting it at the faulting
+/// instruction. Returns true if it was faulted.
+pub fn task_resume(tid: usize) -> bool {
+    (unsafe { sys::raw3(sys::TASK_RESUME, tid as u64, 0, 0) }) == 0
+}
+
+/// Map the caller's SharedPage (capability `page_slot`) into task `tid` at virtual
+/// address `va` (page-aligned). Zero-copy fix-up a fault supervisor performs before
+/// resuming a faulted child. Returns the VA, or None.
+pub fn map_into(tid: usize, page_slot: usize, va: u64) -> Option<u64> {
+    let r = unsafe { sys::raw3(sys::MAP_INTO, tid as u64, page_slot as u64, va) };
+    if r == u64::MAX { None } else { Some(r) }
+}
+
+/// The object id behind a capability slot (e.g. an Endpoint id you can send to
+/// with `send`/`recv`). Returns None for slots without a backing object.
+pub fn cap_objid(cap_slot: usize) -> Option<u64> {
+    let r = unsafe { sys::raw3(sys::CAP_OBJID, cap_slot as u64, 0, 0) };
+    if r == u64::MAX { None } else { Some(r) }
 }
 
 // ---- Session / RPC abstraction (Genode-style) ----------------------------
@@ -559,10 +638,10 @@ where
 /// plus words). Word[0..] are the words; the cap is attached.
 pub fn send_cap_n(ep: u64, words: &[u64], cap_slot: usize) {
     // SEND_CAPS carries word[0] + caps; for multi-word we send words[0] and the
-    // cap. (A richer form would send both; kept minimal here.)
+    // cap. The count travels in r10 (4th arg).
     let w = words.first().copied().unwrap_or(0);
     let slots = [cap_slot as u64];
-    unsafe { sys::raw3(sys::SEND_CAPS, ep, w, slots.as_ptr() as u64) };
+    unsafe { sys::raw4(sys::SEND_CAPS, ep, w, slots.as_ptr() as u64, 1) };
 }
 /// Mixed-serve helper: handles both single-word (narrow) and multi-word (wide)
 /// requests. `narrow(op,arg)->Option<u64>` and `wide(op,words,out)->Option<len>`

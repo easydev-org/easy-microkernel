@@ -25,6 +25,9 @@ pub const ST_UNUSED: u8 = 0;
 pub const ST_RUNNABLE: u8 = 1;
 pub const ST_BLOCKED: u8 = 2;
 pub const ST_DEAD: u8 = 3;
+/// A task that took a fatal fault and is being delegated to a supervisor. It is
+/// parked (not runnable) until the supervisor kills it or resumes it.
+pub const ST_FAULTED: u8 = 4;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -55,6 +58,14 @@ pub struct Task {
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub last_recv_slot: i16, // slot of the most recently received transferred cap
     pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
+    /// Fault delegation (seL4-style): if `sup_tid >= 0`, a fault in this task is
+    /// reported to that supervisor (its notification cap at `sup_notif`) instead
+    /// of the task being killed unconditionally. -1 = no supervisor.
+    pub sup_tid: i16,
+    pub sup_notif: i16, // slot in the supervisor's cap table of the fault Notification
+    pub fault_addr: u64, // CR2 of the last fault (valid while BLK_FAULTED)
+    pub fault_rip: u64,  // instruction pointer at the fault
+    pub fault_err: u64,  // error code / vector
     pub exit_code: i64,
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
@@ -83,6 +94,11 @@ impl Task {
             last_obj: 0,
             last_recv_slot: -1,
             parent: -1,
+            sup_tid: -1,
+            sup_notif: -1,
+            fault_addr: 0,
+            fault_rip: 0,
+            fault_err: 0,
             exit_code: 0,
             waking_at: 0,
             pref_cpu: 0,
@@ -151,6 +167,15 @@ pub static VEC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 pub static CAP_XFER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static CAPD_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SHM_XFER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Fault-delegation demo: set when the supervisor logs SUP_FIXED_OK (the faulted
+/// child was resumed and re-executed the faulting instruction successfully) and
+/// SUP_KILLED_BAD (the second fault was delegated and the supervisor killed it).
+pub static FAULT_RESUME_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static FAULT_KILL_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static FAULT_DELEGATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Set when a client sent to a dynamically-created Endpoint object and got the
+/// reply (the object-id -> EPS-slot resolution path works end to end).
+pub static EPOBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -529,6 +554,135 @@ pub fn kill_current() -> ! {
     }
 }
 
+/// Set `child`'s supervisor to `sup` with the fault `Notification` cap at slot
+/// `notif_slot`. A later fault in `child` is then reported to `sup` (which owns
+/// that notification cap) instead of the kernel killing `child`. Returns true on
+/// success. The child must be alive; -1 in `notif_slot` clears the supervisor.
+pub fn set_supervisor(child: usize, sup: usize, notif_slot: i16) -> bool {
+    if child == 0 || child >= MAX_TASKS || sup == 0 || sup >= MAX_TASKS {
+        return false;
+    }
+    let _l = crate::sync::SCHED.lock();
+    if task(child).state == ST_UNUSED {
+        return false;
+    }
+    task_mut(child).sup_tid = sup as i16;
+    task_mut(child).sup_notif = notif_slot;
+    true
+}
+
+/// Handle a fatal fault taken by the current task. If it has a supervisor, park
+/// it in ST_FAULTED, record the fault, and signal the supervisor's notification
+/// (so the supervisor can inspect and kill/resume it). Otherwise kill it as
+/// before. Never returns if the task is killed; returns to the caller if the
+/// caller is not the faulted task's context (we always kill/park the *current*
+/// task here, so it never returns to it).
+pub fn fault_current(addr: u64, rip: u64, err: u64) {
+    let c = cur();
+    let mut delegated = false;
+    if c != 0 {
+        let _l = crate::sync::SCHED.lock();
+        let sup = task(c).sup_tid;
+        let nslot = task(c).sup_notif;
+        if sup >= 0 && nslot >= 0 {
+            // Resolve the notification id in the SUPERVISOR's cap table.
+            if let Some(nc) = task(sup as usize).caps.get(nslot as usize) {
+                if let crate::cap::ObjKind::Notification(nid) = nc.kind {
+                    dequeue_from_eps_locked(c);
+                    let t = task_mut(c);
+                    t.state = ST_FAULTED;
+                    t.fault_addr = addr;
+                    t.fault_rip = rip;
+                    t.fault_err = err;
+                    // Signal the supervisor's notification and wake it if it is
+                    // already waiting (we hold the scheduler lock, so do the wake
+                    // inline rather than through sched::notify which re-locks).
+                    if let Some(w) = crate::object::notify(nid) {
+                        let st = task_mut(w);
+                        if st.state == ST_BLOCKED {
+                            st.state = ST_RUNNABLE;
+                            rq_enqueue_locked(w);
+                        }
+                    }
+                    delegated = true;
+                }
+            }
+        }
+    }
+    if delegated {
+        // Park: switch to another task. If the supervisor later resumes us, this
+        // returns and we fall back through the trap handler to `iretq`, which
+        // re-executes the faulting instruction now that memory is fixed.
+        schedule();
+        return;
+    }
+    // No supervisor: kill only this task (the system keeps running).
+    {
+        let _l = crate::sync::SCHED.lock();
+        if c != 0 {
+            TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+            dequeue_from_eps_locked(c);
+            task_mut(c).state = ST_DEAD;
+        }
+    }
+    schedule();
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) }
+    }
+}
+
+/// Read fault info of a parked ST_FAULTED task: (addr, rip, err). Returns false
+/// if the task is not currently faulted.
+pub fn fault_info(tid: usize) -> Option<(u64, u64, u64)> {
+    if tid == 0 || tid >= MAX_TASKS {
+        return None;
+    }
+    let t = task(tid);
+    if t.state == ST_FAULTED {
+        Some((t.fault_addr, t.fault_rip, t.fault_err))
+    } else {
+        None
+    }
+}
+
+/// Kill a specific task on behalf of a supervisor. Works whether the target is
+/// running, blocked, or ST_FAULTED. If it is the current task this returns; the
+/// caller must not rely on continuing to run it. Returns true if it was live.
+pub fn kill_task(tid: usize) -> bool {
+    if tid == 0 || tid >= MAX_TASKS {
+        return false;
+    }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    if t.state == ST_UNUSED || t.state == ST_DEAD {
+        return false;
+    }
+    TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+    dequeue_from_eps_locked(tid);
+    t.exit_code = t.exit_code.wrapping_add(0); // keep any recorded code
+    t.state = ST_DEAD;
+    true
+}
+
+/// Resume a parked ST_FAULTED task: make it runnable again (e.g. after the
+/// supervisor fixed the memory it needed). The task restarts at the faulting
+/// instruction (RIP is unchanged — #PF/#GP faults are restartable). Returns true
+/// if the task was faulted.
+pub fn resume_task(tid: usize) -> bool {
+    if tid == 0 || tid >= MAX_TASKS {
+        return false;
+    }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    if t.state != ST_FAULTED {
+        return false;
+    }
+    t.state = ST_RUNNABLE;
+    t.blk_kind = 0;
+    rq_enqueue_locked(tid);
+    true
+}
+
 /// Reclaim address spaces of dead tasks whose CR3 is not the currently active
 /// one. Called from a safe context (the idle loop) so we never free page tables
 /// the CPU is actively using.
@@ -662,20 +816,79 @@ struct Endpoint {
 }
 const EMPTY_EP: Endpoint = Endpoint { senders: WaitQ::new(), receivers: WaitQ::new() };
 static mut EPS: [Endpoint; MAX_EP] = [EMPTY_EP; MAX_EP];
+/// Which EPS slots are owned by dynamically-created Endpoint objects (so their
+/// ids' live in a high range but their rendezvous key is a small EPS slot).
+static mut EP_OWNED: [bool; MAX_EP] = [false; MAX_EP];
+
+/// Allocate a free EPS slot for a dynamically-created Endpoint object. Slots
+/// 0..192 are reserved for the kernel/test's static endpoint numbering (current
+/// static use tops out at 131), so a fresh object endpoint can never alias one.
+pub fn alloc_ep_slot() -> Option<usize> {
+    let _l = crate::sync::SCHED.lock();
+    unsafe {
+        for s in 192..MAX_EP {
+            let slot = EP_OWNED.as_mut_ptr().add(s);
+            if !*slot {
+                *slot = true;
+                EPS[s] = EMPTY_EP;
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+/// Release an EPS slot when its Endpoint object is destroyed.
+pub fn free_ep_slot(slot: usize) {
+    if slot < 192 || slot >= MAX_EP {
+        return;
+    }
+    let _l = crate::sync::SCHED.lock();
+    unsafe {
+        EPS[slot] = EMPTY_EP;
+        *EP_OWNED.as_mut_ptr().add(slot) = false;
+    }
+}
 
 fn ep(idx: u64) -> &'static mut Endpoint {
-    // Endpoints are keyed by their id directly (must be < MAX_EP). Using modulo
-    // would alias distinct endpoints (e.g. 52 vs 60) and corrupt IPC.
-    unsafe { &mut EPS[idx as usize] }
+    // Endpoints are keyed by their rendezvous slot (< MAX_EP). Static endpoints
+    // use small ids directly; a dynamically-created Endpoint object (high id) is
+    // resolved to the EPS slot allocated at creation. Modulo would alias slots.
+    let key = resolve_ep(idx);
+    let i = (key as usize).min(MAX_EP - 1);
+    unsafe { &mut EPS[i] }
+}
+
+/// Resolve an IPC endpoint argument from user space to its rendezvous key. The
+/// kernel/test's static endpoints use small numbers (used directly); a
+/// dynamically-created Endpoint object has a high id (>= OBJ_ID_BASE) and is
+/// mapped to its allocated EPS slot. Calls from the kernel/test path (already
+/// small) pass through unchanged.
+pub fn resolve_ep(idx: u64) -> u64 {
+    if idx < MAX_EP as u64 {
+        idx
+    } else {
+        match crate::object::endpoint_slot(idx) {
+            Some(s) => s as u64,
+            None => idx, // unknown: leave as-is (will fail the cap check)
+        }
+    }
 }
 
 /// Check that `tid` holds a capability for endpoint `idx` with `need` rights.
 fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {
     let t = task(tid);
+    // A cap stores the endpoint identifier in one of two forms: a small static
+    // id (< MAX_EP, used directly as the rendezvous slot) or a high object id
+    // (>= OBJ_ID_BASE, resolved to its EPS slot). Match if the caller's argument
+    // and the cap refer to the same rendezvous slot.
+    let want_key = resolve_ep(idx);
     for slot in 0..crate::cap::MAX_SLOTS {
         if let Some(c) = t.caps.get(slot) {
-            if c.kind == ObjKind::Endpoint(idx) && c.rights.contains(need) {
-                return true;
+            if let ObjKind::Endpoint(x) = c.kind {
+                if resolve_ep(x) == want_key && c.rights.contains(need) {
+                    return true;
+                }
             }
         }
     }
@@ -746,7 +959,7 @@ fn deliver(from: usize, rid: usize, msg: &Msg) {
 pub fn send_words(tid: usize, idx: u64, msg: Msg) {
     if !check_ep_cap(tid, idx, Rights::SEND) {
         serial::write_str("[mk]   IPC denied: no SEND cap for ep ");
-        serial::write_u32(idx as u32);
+        serial::write_u64(idx);
         serial::write_str("\n");
         kill_current();
     }

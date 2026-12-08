@@ -1081,6 +1081,72 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Fault delegation: a ring-3 supervisor server spawns a child, registers as
+    // its fault supervisor, and handles delegated faults — mapping a page and
+    // resuming on the first #PF, then killing on a second unfixable fault. The
+    // kernel no longer unconditionally kills a faulting user task.
+    {
+        let sup = unsafe {
+            let s = &_binary_build_faultsup_rs_elf_start as *const u8;
+            let e = &_binary_build_faultsup_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let child = unsafe {
+            let s = &_binary_build_faultchild_rs_elf_start as *const u8;
+            let e = &_binary_build_faultchild_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        // Give the supervisor a region holding [u64 len][child ELF].
+        let pad = (child.len() + 7) & !7usize;
+        let total = 8 + pad;
+        let pages = (total + 4095) / 4096;
+        let rgn = object::create_region(pages).expect("fault region");
+        let (frame, _) = object::region_info(rgn).expect("fault region info");
+        unsafe {
+            let p = frame as *mut u8;
+            core::ptr::write_unaligned(p as *mut u64, child.len() as u64);
+            core::ptr::copy_nonoverlapping(child.as_ptr(), p.add(8), child.len());
+        }
+        let s = sched::spawn(sup).expect("spawn fault supervisor");
+        sched::give_cap(s, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
+        serial::write_str("[mk]   fault-delegation session:\n");
+        sched::run();
+        pass(
+            sched::FAULT_RESUME_OK.load(core::sync::atomic::Ordering::SeqCst)
+                && sched::FAULT_KILL_OK.load(core::sync::atomic::Ordering::SeqCst),
+            "fault delegation: ring-3 supervisor resumed a faulted child (after mapping) and killed an unfixable one",
+        );
+    }
+
+    // Dynamic endpoints: a client sends to a *capability-created* Endpoint object
+    // (high object id) and gets a reply — exercising object-id -> EPS-slot
+    // resolution (which previously indexed EPS[] out of bounds and aborted).
+    {
+        let srv = unsafe {
+            let s = &_binary_build_epobjsrv_rs_elf_start as *const u8;
+            let e = &_binary_build_epobjsrv_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cli = unsafe {
+            let s = &_binary_build_epobjcli_rs_elf_start as *const u8;
+            let e = &_binary_build_epobjcli_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let s = sched::spawn(srv);
+        let c = sched::spawn(cli);
+        if let (Some(s), Some(c)) = (s, c) {
+            sched::give_cap(s, ObjKind::Endpoint(130), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(131), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(130), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(131), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::EPOBJ_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "dynamic endpoint: client sent to a capability-created Endpoint object and got its reply",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1706,6 +1772,14 @@ extern "C" {
     static _binary_build_shmsvc_rs_elf_end: u8;
     static _binary_build_shmcli_rs_elf_start: u8;
     static _binary_build_shmcli_rs_elf_end: u8;
+    static _binary_build_faultsup_rs_elf_start: u8;
+    static _binary_build_faultsup_rs_elf_end: u8;
+    static _binary_build_faultchild_rs_elf_start: u8;
+    static _binary_build_faultchild_rs_elf_end: u8;
+    static _binary_build_epobjsrv_rs_elf_start: u8;
+    static _binary_build_epobjsrv_rs_elf_end: u8;
+    static _binary_build_epobjcli_rs_elf_start: u8;
+    static _binary_build_epobjcli_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

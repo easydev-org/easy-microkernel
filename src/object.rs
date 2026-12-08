@@ -42,6 +42,8 @@ struct Entry {
     waiter: i16,
     /// Notification: bound IRQ number (255 = none).
     irq: u8,
+    /// Endpoint: its slot in the scheduler's `EPS[]` rendezvous array (0 = none).
+    ep_slot: u16,
 }
 
 const DEAD: Entry = Entry {
@@ -53,6 +55,7 @@ const DEAD: Entry = Entry {
     signaled: false,
     waiter: -1,
     irq: 255,
+    ep_slot: 0,
 };
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
@@ -91,12 +94,17 @@ pub fn notify(id: u64) -> Option<usize> {
     if e.ty != ObjType::Notification {
         return None;
     }
-    e.signaled = true;
     if e.waiter >= 0 {
+        // A waiter is blocked: deliver the signal by waking it, and CONSUME the
+        // pending bit (a blocking wait takes exactly one signal). Leaving the bit
+        // set would make the waiter's *next* wait return purely spuriously.
         let w = e.waiter as usize;
         e.waiter = -1;
+        e.signaled = false;
         Some(w)
     } else {
+        // No waiter: latch the signal so the next wait consumes it.
+        e.signaled = true;
         None
     }
 }
@@ -176,6 +184,7 @@ pub fn create_region(pages: usize) -> Option<u64> {
                     signaled: false,
                     waiter: -1,
                     irq: 255,
+                    ep_slot: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -227,12 +236,40 @@ pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
     unsafe {
         for i in 0..MAX_OBJ {
             if !OBJS[i].live {
-                OBJS[i] = Entry { live: true, ty, frame, mmio_base, mmio_len, signaled: false, waiter: -1, irq: 255 };
+                // An Endpoint needs a real slot in the scheduler's EPS[] array so
+                // it can be used as an IPC rendezvous key: id 0x1000xxxx cannot
+                // index EPS (256 entries). Allocate a small EPS slot now.
+                let ep_slot = if ty == ObjType::Endpoint {
+                    match crate::sched::alloc_ep_slot() {
+                        Some(s) => s as u16,
+                        None => return None,
+                    }
+                } else {
+                    0
+                };
+                OBJS[i] = Entry {
+                    live: true, ty, frame, mmio_base, mmio_len,
+                    signaled: false, waiter: -1, irq: 255, ep_slot,
+                };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
         }
     }
     None
+}
+
+/// The EPS rendezvous slot for an Endpoint object id (None if not an endpoint).
+pub fn endpoint_slot(id: u64) -> Option<u16> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Endpoint {
+                Some(OBJS[i].ep_slot)
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
 }
 
 /// Device MMIO base+len for a Device object.
@@ -312,6 +349,11 @@ pub fn destroy(id: u64) -> usize {
         let f = OBJS[i].frame;
         let reg = OBJS[i].ty == ObjType::SharedRegion;
         let rl = OBJS[i].mmio_len;
+        // Free the rendezvous slot so a destroyed endpoint's id can't keep
+        // routing IPC (and the slot can be reused).
+        if OBJS[i].ty == ObjType::Endpoint && OBJS[i].ep_slot != 0 {
+            crate::sched::free_ep_slot(OBJS[i].ep_slot as usize);
+        }
         OBJS[i].frame = 0;
         (f, reg, rl)
     };

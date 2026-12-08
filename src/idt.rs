@@ -128,6 +128,12 @@ pub const SYS_CAP_DERIVE: u64 = 73; // derive weaker cap from slot rdi with righ
 pub const SYS_CAP_REVOKE: u64 = 74; // recursively revoke slot rdi
 pub const SYS_CAP_COPY: u64 = 75; // grant own cap rdi to target tid rsi with rights rdx
 pub const SYS_TASK_CREATE: u64 = 80; // create task from segments (ELF-agnostic): entry,stack,segptr,nseg
+pub const SYS_SET_SUPERVISOR: u64 = 81; // make caller the fault supervisor of tid rdi (notif slot rsi)
+pub const SYS_FAULT_INFO: u64 = 82; // fault info of faulted task rdi -> u64[3] at rsi (addr,rip,err); returns 1/0
+pub const SYS_TASK_KILL: u64 = 83; // kill task rdi (supervisor action)
+pub const SYS_TASK_RESUME: u64 = 84; // resume faulted task rdi (supervisor action)
+pub const SYS_MAP_INTO: u64 = 85; // map caller's shared page (slot rsi) into task rdi at VA rdx (supervisor action)
+pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpoint id, etc.) -> id or u64::MAX
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -208,11 +214,19 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             serial::write_hex(f.error);
             serial::write_str(" cs=");
             serial::write_hex(f.cs);
+            if f.cs & 3 == 3 {
+                // A user-mode #GP must not take the kernel down: delegate/kill the
+                // offending task exactly like a page fault, then return to `iretq`
+                // (the task re-executes the faulting instruction if resumed).
+                serial::write_str(" (user) -> delegate/kill task\n");
+                sched::fault_current(0, f.rip, f.error);
+                return;
+            }
             let cr3: u64;
             unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)); }
             serial::write_str(" cr3=");
             serial::write_hex(cr3);
-            serial::write_str("\n");
+            serial::write_str(" (kernel) -> halt\n");
             halt();
         }
         8 => {
@@ -331,6 +345,19 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xE010 {
                 sched::SHM_XFER_OK.store(true, Ordering::SeqCst);
+            }
+            // Fault-delegation demo markers.
+            if f.rdi == 0xF502 {
+                sched::FAULT_RESUME_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xF604 {
+                sched::FAULT_KILL_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xF603 {
+                sched::FAULT_DELEGATED.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xE803 {
+                sched::EPOBJ_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -484,10 +511,10 @@ fn syscall(f: &mut TrapFrame) {
             0
         }
         SYS_RECV => {
-            // rdi = ep, rcx = nwords (0/1 = single word for legacy callers).
+            // rdi = ep. Legacy single-word receive (multi-word uses RECVV, whose
+            // count is the 3rd arg rdx). Capabilities still land in the TCB.
             let ep = f.rdi;
-            let nwords = if f.rcx == 0 { 1 } else { f.rcx as usize };
-            let w = sched::recv_words(tid, ep, nwords);
+            let w = sched::recv_words(tid, ep, 1);
             w
         }
         SYS_SENDV => {
@@ -680,11 +707,11 @@ fn syscall(f: &mut TrapFrame) {
             0
         }
         SYS_SEND_CAPS => {
-            // rdi=ep, rsi=word, rdx=user ptr to array of u64 cap slots, rcx=count.
+            // rdi=ep, rsi=word, rdx=user ptr to array of u64 cap slots, r10=count.
             let ep = f.rdi;
             let word = f.rsi;
             let ptr = f.rdx as *const u64;
-            let count = (f.rcx as usize).min(sched::MAX_XFER_CAPS);
+            let count = (f.r10 as usize).min(sched::MAX_XFER_CAPS);
             let mut x = sched::CapXfer::empty();
             for i in 0..count {
                 let slot = unsafe { *ptr.add(i) } as usize;
@@ -797,7 +824,85 @@ fn syscall(f: &mut TrapFrame) {
             }
             found
         }
+        SYS_CAP_OBJID => {
+            // rdi = cap slot -> the object id behind it (Endpoint/SharedPage/etc).
+            match unsafe { sched::TASKS[tid].caps.get(f.rdi as usize) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Endpoint(x)
+                    | crate::cap::ObjKind::SharedPage(x)
+                    | crate::cap::ObjKind::Device(x)
+                    | crate::cap::ObjKind::SharedRegion(x)
+                    | crate::cap::ObjKind::Notification(x) => x,
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
         SYS_PING => 0x1234,
+        SYS_SET_SUPERVISOR => {
+            // rdi = child tid, rsi = caller's slot of the fault Notification cap.
+            let child = f.rdi as usize;
+            let nslot = f.rsi as i16;
+            if sched::set_supervisor(child, tid, nslot) { 0 } else { u64::MAX }
+        }
+        SYS_FAULT_INFO => {
+            // rdi = faulted tid, rsi = user ptr to [u64;3] (addr,rip,err).
+            let out = f.rsi as *mut u64;
+            match sched::fault_info(f.rdi as usize) {
+                Some((addr, rip, err)) => {
+                    unsafe {
+                        *out = addr;
+                        *out.add(1) = rip;
+                        *out.add(2) = err;
+                    }
+                    1
+                }
+                None => 0,
+            }
+        }
+        SYS_TASK_KILL => {
+            if sched::kill_task(f.rdi as usize) { 0 } else { u64::MAX }
+        }
+        SYS_TASK_RESUME => {
+            if sched::resume_task(f.rdi as usize) { 0 } else { u64::MAX }
+        }
+        SYS_MAP_INTO => {
+            // rdi = target tid, rsi = caller's SharedPage cap slot, rdx = VA.
+            // The capability (caller still holds it) authorizes mapping the same
+            // frame into another task the caller supervises. Zero-copy fix-up.
+            let target = f.rdi as usize;
+            let slot = f.rsi as usize;
+            let va = f.rdx;
+            if target == 0 || target >= sched::MAX_TASKS {
+                u64::MAX
+            } else {
+                match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                    Some(c) => match c.kind {
+                        crate::cap::ObjKind::SharedPage(id) => match crate::object::shared_frame(id) {
+                            Some(frame) => {
+                                let cr3 = unsafe { sched::TASKS[target].cr3 };
+                                if cr3 == 0 {
+                                    u64::MAX
+                                } else {
+                                    crate::paging::map_page(
+                                        cr3,
+                                        va & !0xfff,
+                                        frame,
+                                        crate::paging::PTE_PRESENT
+                                            | crate::paging::PTE_WRITE
+                                            | crate::paging::PTE_USER,
+                                    );
+                                    va
+                                }
+                            }
+                            None => u64::MAX,
+                        },
+                        _ => u64::MAX,
+                    },
+                    None => u64::MAX,
+                }
+            }
+        }
         n => {
             serial::write_str("[mk]   unknown syscall ");
             serial::write_u32(n as u32);
@@ -817,9 +922,10 @@ fn page_fault(f: &mut TrapFrame) {
     serial::write_str("[mk]   #PF addr=");
     serial::write_hex(cr2);
     if from_user {
-        serial::write_str(" (user) -> kill task\n");
-        // Environment mismatch (#PF, not a clean SYS_EXIT) => kill task.
-        sched::kill_current();
+        serial::write_str(" (user) -> delegate/kill task\n");
+        // A user fault is not a kernel bug: delegate to the task's supervisor if
+        // it has one (which may fix memory and resume), else kill only this task.
+        sched::fault_current(cr2, f.rip, f.error);
     } else {
         serial::write_str(" (kernel) -> halt\n");
         halt();
