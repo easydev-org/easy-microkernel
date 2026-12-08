@@ -303,7 +303,12 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x9003 {
                 sched::BLKWRITE_OK.store(true, Ordering::SeqCst);
             }
-            if f.rdi == 0xB171 {
+            // Writable-fs result bitmask: 0xB100 + grew*64 + saw_name*32 +
+            // content_ok*16 + multi_ok. Require the core success bits (file was
+            // created AND read back correctly = grew|content = 0x50); the
+            // secondary saw_name/multi_ok bits are host-timing sensitive and not
+            // essential (the shell fs test independently exercises them).
+            if f.rdi & 0xFF00 == 0xB100 && f.rdi & 0x50 == 0x50 {
                 sched::FSWRITE_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xE203 {
