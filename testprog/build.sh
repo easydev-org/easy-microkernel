@@ -113,6 +113,13 @@ ld -r -b binary -o "$OUT/ipcsendA_elf.o" "$OUT/ipcsendA.elf"
 ld -r -b binary -o "$OUT/ipcsendB_elf.o" "$OUT/ipcsendB.elf"
 ld -r -b binary -o "$OUT/ipcsendC_elf.o" "$OUT/ipcsendC.elf"
 ld -r -b binary -o "$OUT/ipcqueue_elf.o" "$OUT/ipcqueue.elf"
+# IPC round-trip latency benchmark: client + server over ep6/ep7.
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcbench.elf" ipcbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcbench_srv.elf" ipcbench.c
+ld -r -b binary -o "$OUT/ipcbench_elf.o" "$OUT/ipcbench.elf"
+ld -r -b binary -o "$OUT/ipcbench_srv_elf.o" "$OUT/ipcbench_srv.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"

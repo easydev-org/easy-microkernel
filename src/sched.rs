@@ -117,6 +117,9 @@ pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::Atom
 /// Snapshot stats recorded at task death, before its table is reclaimed.
 pub static CAPS_TRANSFERRED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// IPC fastpath hits: rendezvous satisfied immediately (peer already waiting), so
+/// the kernel switched straight to the peer instead of blocking + rescheduling.
+pub static IPC_FASTPATH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_ROLLBACKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -366,12 +369,60 @@ fn pick_next(from: usize) -> usize {
     from
 }
 
-/// Save the current task's context and switch to the next runnable one on THIS
+/// Direct context switch to a SPECIFIC task `next` (IPC fastpath). Unlike
+/// `schedule()`, this does not scan the run-queue — the caller already knows the
+/// peer to run. `prev` is left RUNNABLE and (if `keep_prev`) re-enqueued so it
+/// resumes later. Lock is released before the switch (never held across it).
+/// Returns after `next` later yields/blocks/exits and this task is rescheduled.
+fn switch_to(next: usize, keep_prev: bool) {
+    let me = crate::smp::this_cpu();
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let prev = cur();
+        if prev == next {
+            return;
+        }
+        if keep_prev && prev != 0 && task(prev).state == ST_RUNNABLE {
+            rq_enqueue_locked(prev);
+        }
+        unsafe {
+            CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
+            let new_cr3 = if next == 0 { IDLE_CR3[me & (MAX_CORES - 1)] } else { task(next).cr3 };
+            let n = task(next);
+            gdt::set_rsp0(n.kstack_top);
+            if new_cr3 != 0 {
+                paging::load_cr3(new_cr3);
+            }
+            let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
+            let old_slot = if prev == 0 {
+                &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
+            } else {
+                &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
+            };
+            let old_fpu = if prev == 0 {
+                &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
+            } else {
+                &mut (*core::ptr::addr_of_mut!(TASKS[prev])).fpu as *mut FpuArea as *mut u8
+            };
+            let new_fpu = if next == 0 {
+                &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
+            } else {
+                &(*core::ptr::addr_of!(TASKS[next])).fpu as *const FpuArea as *const u8
+            };
+            switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
+        }
+    }
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
+    }
+}
+
+/// Save the current task's context and switch to the next runnable task on THIS
 /// core. The scheduler lock protects the shared task table for the pick/update
-/// critical section only — it is RELEASED before switch_context, because after
-/// the switch the outgoing context is suspended and must not hold the lock (that
-/// would deadlock every other core). Each core writes only its OWN task's kctx
-/// and its own per-core current slot, so the brief unlocked tail is safe.
+/// critical section only — it is RELEASED before switch_context (a suspended
+/// outgoing context must not hold the lock). The outgoing task, if still
+/// RUNNABLE, is re-enqueued so yield/preemption never lose it.
 pub fn schedule() {
     let me = crate::smp::this_cpu();
     let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
@@ -692,21 +743,31 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
         serial::write_str("\n");
         kill_current();
     }
+    let mut fastpath_to: Option<usize> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let e = ep(idx);
         if let Some(rid) = e.receivers.pop() {
-            // A receiver is already waiting: complete the rendezvous now.
+            // FASTPATH: a receiver is already blocked. Deliver the message and
+            // hand the CPU straight to it instead of blocking + rescheduling.
             deliver(tid, rid, &msg);
-            wake(rid);
+            task_mut(rid).state = ST_RUNNABLE; // runnable, not enqueued (direct)
             IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-            return;
+            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
+            fastpath_to = Some(rid);
+        } else {
+            // No receiver waiting: park the sender with its payload in its TCB.
+            task_mut(tid).msg = msg;
+            task_mut(tid).msg_nwords = msg.len;
+            e.senders.push(tid);
+            block_current(idx, 1);
         }
-        // No receiver waiting: park the sender with its payload in its own TCB.
-        task_mut(tid).msg = msg;
-        task_mut(tid).msg_nwords = msg.len;
-        e.senders.push(tid);
-        block_current(idx, 1);
+    }
+    if let Some(rid) = fastpath_to {
+        // Direct hand-off: run the receiver now; this sender resumes (RUNNABLE,
+        // re-enqueued by switch_to) when the receiver later yields/blocks/exits.
+        switch_to(rid, true);
+        return;
     }
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
@@ -731,11 +792,13 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
         let _l = crate::sync::SCHED.lock();
         let e = ep(idx);
         if let Some(sid) = e.senders.pop() {
-            // A sender is already waiting: take its queued message now.
+            // FASTPATH: a sender is already queued; take its message inline (no
+            // scheduling round-trip) and wake it to run later.
             let m = task(sid).msg;
             deliver(sid, tid, &m);
             wake(sid);
             IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
             return task(tid).result;
         }
         // No sender waiting: park the receiver, recording how many words it wants.

@@ -41,6 +41,8 @@ fn pass(cond: bool, name: &str) {
     }
 }
 
+/// after the scheduler round finishes.
+
 #[no_mangle]
 pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::init();
@@ -501,8 +503,40 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         sched::IPCQ_OK.load(core::sync::atomic::Ordering::SeqCst),
         "queue-based multi-word IPC: 3 concurrent senders' messages all collected",
     );
-
-    // M6: the clock page must have advanced during execution (vDSO-style).
+    // IPC fastpath: at least some rendezvous were satisfied immediately (peer
+    // already waiting) with a direct hand-off, not a block+reschedule.
+    {
+        let fp = sched::IPC_FASTPATH.load(core::sync::atomic::Ordering::SeqCst);
+        serial::write_str("[mk]   ipc fastpath hits=");
+        serial::write_u32(fp as u32);
+        serial::write_str("\n");
+        pass(fp > 0, "IPC fastpath: rendezvous satisfied by direct hand-off");
+    }
+    // IPC round-trip latency: an ISOLATED 2-task round (timer already on; only
+    // client+server run), so rdtsc measures the ping-pong cost without other
+    // demo tasks' slices. Client's exit code carries cycles/round-trip.
+    {
+        let rd = |s: &u8, e: &u8| unsafe {
+            core::slice::from_raw_parts(s as *const u8, e as *const u8 as usize - s as *const u8 as usize)
+        };
+        let srv = unsafe { rd(&_binary_build_ipcbench_srv_elf_start, &_binary_build_ipcbench_srv_elf_end) };
+        let cli = unsafe { rd(&_binary_build_ipcbench_elf_start, &_binary_build_ipcbench_elf_end) };
+        if let Some(s) = sched::spawn(srv) {
+            sched::give_cap(s, ObjKind::Endpoint(6), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(7), Rights::SEND, 0);
+        }
+        let c = sched::spawn(cli);
+        if let Some(c) = c {
+            sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
+        }
+        sched::run();
+        let per = if let Some(c) = c { sched::task_exit_code(c) as u64 } else { 0 };
+        serial::write_str("[mk]   ipc round-trip cycles/op=");
+        serial::write_u64(per);
+        serial::write_str("\n");
+        pass(per > 0 && per < 5_000_000, "IPC round-trip latency measured (cycles/op)");
+    }
     let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
     serial::write_str("[mk]   clock ticks=");
     serial::write_u64(clk_ticks);
@@ -1218,6 +1252,10 @@ extern "C" {
     static _binary_build_ipcsendC_elf_end: u8;
     static _binary_build_ipcqueue_elf_start: u8;
     static _binary_build_ipcqueue_elf_end: u8;
+    static _binary_build_ipcbench_elf_start: u8;
+    static _binary_build_ipcbench_elf_end: u8;
+    static _binary_build_ipcbench_srv_elf_start: u8;
+    static _binary_build_ipcbench_srv_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

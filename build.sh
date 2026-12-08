@@ -47,7 +47,7 @@ cp testprog/build/p3loader_elf.o "$OUT/p3loader_elf.o"
 cp testprog/build/p3child_elf.o "$OUT/p3child_elf.o"
 cp testprog/build/apworker_elf.o "$OUT/apworker_elf.o"
 cp testprog/build/fputest_elf.o "$OUT/fputest_elf.o"
-for x in ipcsendA ipcsendB ipcsendC ipcqueue; do cp testprog/build/${x}_elf.o "$OUT/${x}_elf.o"; done
+for x in ipcsendA ipcsendB ipcsendC ipcqueue ipcbench ipcbench_srv; do cp testprog/build/${x}_elf.o "$OUT/${x}_elf.o"; done
 cp testprog/build/blkdriver_elf.o "$OUT/blkdriver_elf.o"
 cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 
@@ -109,6 +109,8 @@ rustc \
   -C link-arg="$OUT/ipcsendB_elf.o" \
   -C link-arg="$OUT/ipcsendC_elf.o" \
   -C link-arg="$OUT/ipcqueue_elf.o" \
+  -C link-arg="$OUT/ipcbench_elf.o" \
+  -C link-arg="$OUT/ipcbench_srv_elf.o" \
   -C link-arg="$OUT/blkdriver_elf.o" \
   -C link-arg="$OUT/blkdrvclient_elf.o" \
   -o "$OUT/kernel.elf" \
