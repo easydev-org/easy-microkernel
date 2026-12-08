@@ -447,8 +447,28 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_REGION_CREATE => {
-            // rdi = pages. Creates a SharedRegion and installs a cap in the caller.
-            match crate::object::create_region(f.rdi as usize) {
+            // rdi = pages, rsi = untyped cap slot (u64::MAX = legacy: kernel-chosen).
+            // rdx = byte offset into the untyped (0 for legacy).
+            // Preferred form carves the region from caller-owned untyped memory
+            // (seL4-style); the legacy no-untyped form is kept for the boot tests.
+            let pages = f.rdi as usize;
+            let uslot = f.rsi;
+            let off = f.rdx;
+            let carved = if uslot == u64::MAX {
+                // legacy kernel-chosen allocation
+                crate::object::create_region(pages)
+            } else {
+                match unsafe { sched::TASKS[tid].caps.get(uslot as usize) } {
+                    Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
+                        crate::cap::ObjKind::Untyped(uid) => {
+                            crate::object::untyped_retype_region(uid, off, pages)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            match carved {
                 Some(id) => match unsafe { sched::TASKS[tid].caps.mint(crate::cap::ObjKind::SharedRegion(id), crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
                     Some(slot) => slot as u64,
                     None => u64::MAX,

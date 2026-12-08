@@ -38,10 +38,28 @@ pub extern "C" fn _start() -> ! {
         *(va1 as *mut u64) = 0xBBBB_1111_1111_BBBB;
         let r0 = *(va0 as *const u64);
         let r1 = *(va1 as *const u64);
-        if r0 == 0xAAAA_0000_0000_AAAA && r1 == 0xBBBB_1111_1111_BBBB {
-            e::log(0xEA01); // UNTYPED_OK
-        } else {
+        if r0 != 0xAAAA_0000_0000_AAAA || r1 != 0xBBBB_1111_1111_BBBB {
             e::log(0xEAB6);
+            e::exit(1);
+        }
+    }
+
+    // Also carve a SharedRegion from the same untyped (pages 2..4) — proves the
+    // legacy SYS_REGION_CREATE can be untyped-backed (no kernel-chosen memory).
+    let region = match e::region_create_from_untyped(untyped, 0x2000, 2) {
+        Some(s) => s,
+        None => { e::log(0xEAB7); e::exit(1) }
+    };
+    let rva = match e::region_map(region) {
+        Some(v) => v,
+        None => { e::log(0xEAB8); e::exit(1) }
+    };
+    unsafe {
+        *(rva as *mut u64) = 0xC0DE_1234_5678_9ABC;
+        if *(rva as *const u64) == 0xC0DE_1234_5678_9ABC {
+            e::log(0xEA01); // UNTYPED_OK (frames + untyped-backed region both usable)
+        } else {
+            e::log(0xEAB9);
         }
     }
     e::exit(0)

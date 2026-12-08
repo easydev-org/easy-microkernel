@@ -227,6 +227,16 @@ pub fn map_frame(frame_slot: usize) -> Option<usize> {
     if r == u64::MAX || r == 0 { None } else { Some(r as usize) }
 }
 
+/// Carve a SharedRegion of `pages` pages from untyped `untyped_slot` at byte
+/// `offset` (seL4-style: the caller supplies the memory). Returns a region cap
+/// slot. This is the untyped-backed form of region creation.
+pub fn region_create_from_untyped(untyped_slot: usize, offset: u64, pages: u64) -> Option<usize> {
+    let r = unsafe {
+        sys::raw4(sys::REGION_CREATE, pages, untyped_slot as u64, offset, 0)
+    };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
 /// Map the shared page behind `cap_slot`; returns the base address, or None.
 pub fn map_shared(cap_slot: usize) -> Option<usize> {
     let va = unsafe { sys::raw3(sys::SHARED_MAP, cap_slot as u64, 0, 0) };
