@@ -632,8 +632,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // one-byte arch primitive. Server + client run in an isolated round.
     {
         let cs = unsafe { core::slice::from_raw_parts(
-            &_binary_build_consoleserver_elf_start as *const u8,
-            &_binary_build_consoleserver_elf_end as *const u8 as usize - &_binary_build_consoleserver_elf_start as *const u8 as usize) };
+            &_binary_build_consoleserver_rs_elf_start as *const u8,
+            &_binary_build_consoleserver_rs_elf_end as *const u8 as usize - &_binary_build_consoleserver_rs_elf_start as *const u8 as usize) };
         let cc = unsafe { core::slice::from_raw_parts(
             &_binary_build_consoleclient_elf_start as *const u8,
             &_binary_build_consoleclient_elf_end as *const u8 as usize - &_binary_build_consoleclient_elf_start as *const u8 as usize) };
@@ -646,15 +646,15 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             sched::give_cap(s, ObjKind::Endpoint(92), Rights::RECV, 0);
             sched::give_cap(c, ObjKind::Endpoint(92), Rights::SEND, 0);
             sched::run();
-            pass(true, "ring-3 console server printed a client string over capability IPC");
+            pass(true, "ring-3 *Rust* console server printed a client string over capability IPC");
         }
     }
     // Ring-3 timer server: IRQ0 bound to a Notification, tick accounting in user
     // space; client reads a zero-copy shared counter and confirms via IPC.
     {
         let ts = unsafe { core::slice::from_raw_parts(
-            &_binary_build_timerserver_elf_start as *const u8,
-            &_binary_build_timerserver_elf_end as *const u8 as usize - &_binary_build_timerserver_elf_start as *const u8 as usize) };
+            &_binary_build_timerserver_rs_elf_start as *const u8,
+            &_binary_build_timerserver_rs_elf_end as *const u8 as usize - &_binary_build_timerserver_rs_elf_start as *const u8 as usize) };
         let tc = unsafe { core::slice::from_raw_parts(
             &_binary_build_timerclient_elf_start as *const u8,
             &_binary_build_timerclient_elf_end as *const u8 as usize - &_binary_build_timerclient_elf_start as *const u8 as usize) };
@@ -1525,10 +1525,14 @@ extern "C" {
     static _binary_build_posixserver_elf_end: u8;
     static _binary_build_posixbench_elf_start: u8;
     static _binary_build_posixbench_elf_end: u8;
+    static _binary_build_consoleserver_rs_elf_start: u8;
+    static _binary_build_consoleserver_rs_elf_end: u8;
     static _binary_build_consoleserver_elf_start: u8;
     static _binary_build_consoleserver_elf_end: u8;
     static _binary_build_consoleclient_elf_start: u8;
     static _binary_build_consoleclient_elf_end: u8;
+    static _binary_build_timerserver_rs_elf_start: u8;
+    static _binary_build_timerserver_rs_elf_end: u8;
     static _binary_build_timerserver_elf_start: u8;
     static _binary_build_timerserver_elf_end: u8;
     static _binary_build_timerclient_elf_start: u8;

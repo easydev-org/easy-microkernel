@@ -193,3 +193,19 @@ pub fn wait(tid: usize) -> i64 {
 pub fn cap_count() -> u64 {
     unsafe { sys::raw3(sys::CAP_COUNT, 0, 0, 0) }
 }
+
+/// Create a Notification object; returns its capability slot, or None.
+pub fn create_notification(rights: u8) -> Option<usize> {
+    let s = unsafe { sys::raw3(sys::OBJ_CREATE, 5 /*Notification type*/, rights as u64, 0) };
+    if s == u64::MAX { None } else { Some(s as usize) }
+}
+
+/// Bind IRQ `irq` to the notification capability in `notif_slot`. Returns success.
+pub fn irq_bind(notif_slot: usize, irq: u8) -> bool {
+    (unsafe { sys::raw3(sys::IRQ_BIND, notif_slot as u64, irq as u64, 0) }) == 0
+}
+
+/// Block until the notification in `notif_slot` is signaled.
+pub fn wait_notify(notif_slot: usize) {
+    unsafe { sys::raw3(sys::WAIT_NOTIFY, notif_slot as u64, 0, 0) };
+}
