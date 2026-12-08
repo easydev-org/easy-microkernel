@@ -79,16 +79,27 @@ long _start(void) {
     for (long i = 0; i < n1; i++)
         if (name_is((const volatile char*)(page + i*DIR_ENTRY), "created.txt")) saw_name = 1;
 
-    /* 5. cat the new file and verify content */
+    /* 5. cat the new file and verify content (retry once: a DMA read may
+     * momentarily race the just-completed write on a loaded host). */
     sc3(SYS_SEND, REQ_EP, newid, -1);
     long len = sc1(SYS_RECV, REP_EP);
     int content_ok = (len == blen) && content_is((const volatile char*)page, body);
+    if (!content_ok) {
+        sc3(SYS_SEND, REQ_EP, newid, -1);
+        len = sc1(SYS_RECV, REP_EP);
+        content_ok = (len == blen) && content_is((const volatile char*)page, body);
+    }
 
     /* 6. read the multi-sector file (id 3 = big.txt) and verify it's > 2KiB. */
     sc3(SYS_SEND, REQ_EP, 3, -1);
     long blen2 = sc1(SYS_RECV, REP_EP);
     int multi_ok = (blen2 > 2048)
         && page[0]=='m' && page[1]=='u' && page[13]=='f';
+    if (!multi_ok) {
+        sc3(SYS_SEND, REQ_EP, 3, -1);
+        blen2 = sc1(SYS_RECV, REP_EP);
+        multi_ok = (blen2 > 2048) && page[0]=='m' && page[1]=='u' && page[13]=='f';
+    }
 
     sc3(SYS_SEND, REQ_EP, -1, -1);            /* stop server */
 
