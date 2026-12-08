@@ -109,15 +109,23 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     gdt::init();
     idt::init();
     cpu::enable_fpu();
-    // Report optional MMU/TLB features so the CI log records what the runner CPU
-    // actually supports (PGE/PCID/INVPCID are runtime-gated where used).
-    serial::write_str("[mk] CPU features: PGE=");
-    serial::write_u32(cpu::has_pge() as u32);
-    serial::write_str(" PCID=");
-    serial::write_u32(cpu::has_pcid() as u32);
-    serial::write_str(" INVPCID=");
-    serial::write_u32(cpu::has_invpcid() as u32);
-    serial::write_str("\n");
+    // Report optional MMU/TLB features + exact CPU identity so the CI log records
+    // what the runner CPU actually is (PGE/PCID/INVPCID are runtime-gated; the
+    // vendor + signature lets us reproduce CPU-specific bugs on a fixed model).
+    {
+        let (vb, sig) = cpu::cpu_identity();
+        serial::write_str("[mk] CPU: ");
+        for &b in vb.iter() { serial::write_byte(b); }
+        serial::write_str(" sig=0x");
+        serial::write_hex(sig as u64);
+        serial::write_str(" PGE=");
+        serial::write_u32(cpu::has_pge() as u32);
+        serial::write_str(" PCID=");
+        serial::write_u32(cpu::has_pcid() as u32);
+        serial::write_str(" INVPCID=");
+        serial::write_u32(cpu::has_invpcid() as u32);
+        serial::write_str("\n");
+    }
     smp::set_gs_core(0);
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 

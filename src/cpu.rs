@@ -113,3 +113,35 @@ pub fn has_invpcid() -> bool {
     }
     out & (1 << 10) != 0
 }
+
+/// CPU vendor + family/model/stepping (CPUID leaf 0 and 1), for identifying the
+/// exact CPU model in logs (needed to reproduce CPU-specific bugs on a fixed
+/// QEMU model). Returns (vendor[12 bytes packed as u32x3], eax_signature).
+pub fn cpu_identity() -> ([u8; 12], u32) {
+    let mut vb = [0u8; 12];
+    let mut sig: u32 = 0;
+    unsafe {
+        // Leaf 0: max leaf in EAX, vendor string in EBX, EDX, ECX.
+        asm!(
+            "cpuid",
+            "mov [{p0}], ebx",
+            "mov [{p1}], edx",
+            "mov [{p2}], ecx",
+            p0 = in(reg) &mut vb[0] as *mut u8,
+            p1 = in(reg) &mut vb[4] as *mut u8,
+            p2 = in(reg) &mut vb[8] as *mut u8,
+            inout("eax") 0u32 => _,
+            out("edx") _, out("ecx") _,
+        );
+        // Leaf 1: EAX has family/model/stepping.
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 1u32 => sig,
+            inout("ecx") 0u32 => _,
+            out("edx") _,
+        );
+    }
+    (vb, sig)
+}
