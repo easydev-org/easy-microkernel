@@ -264,10 +264,17 @@ endpoint demultiplexing, ✓ **notification bitmaps** (multi-source), ✓ **faul
 endpoints** (a ring-3 supervisor inspects/resumes/kills a faulted task), ✓
 **priorities**. A **userspace init** (`init_rs`) now reads a manifest, spawns
 services, grants them capabilities, and supervises them by fault delegation — the
-Genode/seL4 root-task structure. Documented gaps still open (honest): protected
-one-shot reply capabilities (seL4's confused-deputy defence; our `Call` uses a
-client-held reply endpoint), untyped memory / retype (we allocate kernel-chosen
-regions), and dynamic task/cap tables (fixed `TASKS[32]`/`MAX_SLOTS`).
+Genode/seL4 root-task structure. Additional aligned mechanisms: ✓ **one-shot
+reply capability** (`SYS_REPLY` — the server replies only through the
+kernel-installed binding, no endpoint argument, single-use: seL4's confused-deputy
+defence), ✓ **untyped memory + retype** (`SYS_UNTYPED_CREATE` / `SYS_UNTYPED_RETYPE`
+/ `SYS_MAP_FRAME` — a task carves frames from a memory capability at chosen
+offsets), ✓ **GRANT-gated cap copy**. Remaining honest follow-ups: frame reclaim
+in the teardown path (`free_frame`) is conservative (turning on full reclaim
+surfaces a latent double-free in `free_user_space`; tracked), the task table is
+still a fixed `TASKS[32]` (cap table grown to 256 slots, object table to 512), and
+kernel-chosen region allocation remains for the legacy `SYS_REGION_CREATE` path
+alongside the new untyped path.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
