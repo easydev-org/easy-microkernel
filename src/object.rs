@@ -36,8 +36,9 @@ struct Entry {
     /// Device MMIO base + length (for Device objects), or region length.
     mmio_base: u64,
     mmio_len: u64,
-    /// Notification: pending signal bit.
-    signaled: bool,
+    /// Notification: pending signal bits (seL4-style bitmap; OR-accumulated by
+    /// notify, atomically returned+cleared by wait).
+    pending: u64,
     /// Notification: task blocked waiting on it (-1 none).
     waiter: i16,
     /// Notification: bound IRQ number (255 = none).
@@ -52,7 +53,7 @@ const DEAD: Entry = Entry {
     frame: 0,
     mmio_base: 0,
     mmio_len: 0,
-    signaled: false,
+    pending: 0,
     waiter: -1,
     irq: 255,
     ep_slot: 0,
@@ -87,37 +88,53 @@ fn entry(id: u64) -> Option<&'static mut Entry> {
     }
 }
 
-/// Signal a notification: mark pending and record the waiter (if polled returns
-/// the waiter so the caller can wake it).
-pub fn notify(id: u64) -> Option<usize> {
+/// Signal a notification with bit `bits` (seL4-style: bits OR into the pending
+/// word). Defaults to bit 0 for IRQ/tick signalling. Returns the waiter to wake.
+pub fn notify_bits(id: u64, bits: u64) -> Option<usize> {
     let e = entry(id)?;
     if e.ty != ObjType::Notification {
         return None;
     }
+    // OR the new bits into the pending word; they accumulate until consumed.
+    e.pending |= bits;
     if e.waiter >= 0 {
-        // A waiter is blocked: deliver the signal by waking it, and CONSUME the
-        // pending bit (a blocking wait takes exactly one signal). Leaving the bit
-        // set would make the waiter's *next* wait return purely spuriously.
+        // Wake the waiter; the wait will atomically take the whole pending word.
         let w = e.waiter as usize;
         e.waiter = -1;
-        e.signaled = false;
         Some(w)
     } else {
-        // No waiter: latch the signal so the next wait consumes it.
-        e.signaled = true;
         None
     }
 }
 
-/// Try to consume a pending signal (non-blocking). Returns true if was signaled.
-pub fn try_consume(id: u64) -> bool {
+/// Back-compat: signal bit 0.
+pub fn notify(id: u64) -> Option<usize> {
+    notify_bits(id, 1)
+}
+
+/// Atomically take (return + clear) the pending signal word (non-blocking).
+pub fn try_consume(id: u64) -> Option<u64> {
     if let Some(e) = entry(id) {
-        if e.ty == ObjType::Notification && e.signaled {
-            e.signaled = false;
-            return true;
+        if e.ty == ObjType::Notification {
+            let p = e.pending;
+            e.pending = 0;
+            return Some(p);
         }
     }
-    false
+    None
+}
+
+/// Like `try_consume`, but only returns Some when at least one bit was pending
+/// (so a blocking wait blocks when nothing is signalled yet).
+pub fn try_consume_nonzero(id: u64) -> Option<u64> {
+    if let Some(e) = entry(id) {
+        if e.ty == ObjType::Notification && e.pending != 0 {
+            let p = e.pending;
+            e.pending = 0;
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Register `tid` as the waiter (-1 to clear). Used when blocking on notify.
@@ -181,7 +198,7 @@ pub fn create_region(pages: usize) -> Option<u64> {
                     frame: base,
                     mmio_base: 0,
                     mmio_len: (pages * pmm::FRAME_SIZE) as u64,
-                    signaled: false,
+                    pending: 0,
                     waiter: -1,
                     irq: 255,
                     ep_slot: 0,
@@ -249,7 +266,7 @@ pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
                 };
                 OBJS[i] = Entry {
                     live: true, ty, frame, mmio_base, mmio_len,
-                    signaled: false, waiter: -1, irq: 255, ep_slot,
+                    pending: 0, waiter: -1, irq: 255, ep_slot,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }

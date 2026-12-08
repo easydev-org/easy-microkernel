@@ -366,6 +366,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             // Priority-ordering: log ids 0xED11/12/13 encode which task ran; record
             // the observed order into PRIO_ORDER as successive decimal digits.
+            if f.rdi == 0xEE02 {
+                sched::NOTIF_BITS_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
                 let cur = sched::PRIO_ORDER.load(Ordering::SeqCst);
@@ -379,10 +382,12 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_NOTIFY => {
             let slot = f.rdi as usize;
+            // rsi = bits to OR into the notification (0 => bit 0, back-compat).
+            let bits = if f.rsi == 0 { 1 } else { f.rsi };
             match unsafe { sched::TASKS[tid].caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
-                        sched::notify(id);
+                        sched::notify_bits(id, bits);
                         0
                     }
                     _ => u64::MAX,
@@ -395,8 +400,8 @@ fn syscall(f: &mut TrapFrame) {
             match unsafe { sched::TASKS[tid].caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
-                        sched::wait_notification(id);
-                        0
+                        // Return the accumulated pending bits (seL4-style word).
+                        sched::wait_notification(id)
                     }
                     _ => u64::MAX,
                 },
@@ -828,6 +833,7 @@ fn syscall(f: &mut TrapFrame) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
                         (3, crate::cap::ObjKind::SharedRegion(x)) => any || x == id,
+                        (4, crate::cap::ObjKind::Notification(x)) => any || x == id,
                         _ => false,
                     };
                     if m {

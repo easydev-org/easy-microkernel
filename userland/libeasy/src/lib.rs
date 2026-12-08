@@ -314,9 +314,15 @@ pub fn irq_bind(notif_slot: usize, irq: u8) -> bool {
     (unsafe { sys::raw3(sys::IRQ_BIND, notif_slot as u64, irq as u64, 0) }) == 0
 }
 
-/// Block until the notification in `notif_slot` is signaled.
-pub fn wait_notify(notif_slot: usize) {
-    unsafe { sys::raw3(sys::WAIT_NOTIFY, notif_slot as u64, 0, 0) };
+/// Block until the notification in `notif_slot` is signaled; returns the pending
+/// bit word (OR-accumulated since the last wait — seL4-style).
+pub fn wait_notify(notif_slot: usize) -> u64 {
+    unsafe { sys::raw3(sys::WAIT_NOTIFY, notif_slot as u64, 0, 0) }
+}
+
+/// Signal the notification in `notif_slot` with `bits` (default wait uses bit 0).
+pub fn notify_bits(notif_slot: usize, bits: u64) -> bool {
+    (unsafe { sys::raw3(sys::NOTIFY, notif_slot as u64, bits, 0) }) == 0
 }
 
 /// Create a Notification object and install a capability to it; returns its slot
@@ -379,6 +385,7 @@ pub fn msg_badge() -> u64 {
 pub const CAP_ENDPOINT: u64 = 0;
 pub const CAP_SHAREDPAGE: u64 = 1;
 pub const CAP_REGION: u64 = 3;
+pub const CAP_NOTIFICATION: u64 = 4;
 
 /// Find a capability slot of the given kind tag, optionally matching an object id
 /// (`u64::MAX` = any). Returns the slot, or None.

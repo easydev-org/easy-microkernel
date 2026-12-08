@@ -185,6 +185,8 @@ pub static BADGE_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::Atom
 /// Priority-ordering test: records the order the priolog tasks logged their ids.
 pub static PRIO_ORDER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static PRIO_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Notification bitmap test: set when the waiter observed both signal bits.
+pub static NOTIF_BITS_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -1157,8 +1159,14 @@ pub fn exit_current() -> ! {
 /// Signal notification `id`: wake the waiter if any. Returns true if consumed a
 /// waiting task.
 pub fn notify(id: u64) -> bool {
+    notify_bits(id, 1)
+}
+
+/// Signal notification `id` with `bits`; wake a waiter if any. Returns true if a
+/// waiter was woken.
+pub fn notify_bits(id: u64, bits: u64) -> bool {
     let _l = crate::sync::SCHED.lock();
-    match crate::object::notify(id) {
+    match crate::object::notify_bits(id, bits) {
         Some(w) => {
             let t = task_mut(w);
             if t.state == ST_BLOCKED {
@@ -1172,11 +1180,11 @@ pub fn notify(id: u64) -> bool {
 }
 
 /// Block until notification `id` is signaled. Returns after waking.
-pub fn wait_notification(id: u64) {
+pub fn wait_notification(id: u64) -> u64 {
     {
         let _l = crate::sync::SCHED.lock();
-        if crate::object::try_consume(id) {
-            return;
+        if let Some(bits) = crate::object::try_consume_nonzero(id) {
+            return bits;
         }
         let me = cur();
         crate::object::set_waiter(id, me as i16);
@@ -1185,6 +1193,9 @@ pub fn wait_notification(id: u64) {
         t.state = ST_BLOCKED;
     }
     schedule();
+    // On wake, atomically take the accumulated pending bits.
+    let _l = crate::sync::SCHED.lock();
+    crate::object::try_consume(id).unwrap_or(0)
 }
 
 pub const BLK_NOTIFY: u8 = 5;

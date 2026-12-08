@@ -1224,6 +1224,45 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Notification bitmap (seL4-style): one Notification shared by two signallers
+    // that OR distinct bits (0b01 and 0b10) and one waiter that collects both,
+    // verifying the pending word merges multi-source signals into a bitmap.
+    {
+        let recv = unsafe {
+            let s = &_binary_build_notifrecv_rs_elf_start as *const u8;
+            let e = &_binary_build_notifrecv_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let sig = unsafe {
+            let s = &_binary_build_notifsig_rs_elf_start as *const u8;
+            let e = &_binary_build_notifsig_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let nid = object::create_notification().expect("notif object");
+        let r = sched::spawn(recv);
+        let s1 = sched::spawn(sig);
+        let s2 = sched::spawn(sig);
+        if let (Some(r), Some(s1), Some(s2)) = (r, s1, s2) {
+            // Waiter gets RECV on the notification; signallers get SEND (notify).
+            sched::give_cap(r, ObjKind::Notification(nid), Rights::RECV, 0);
+            sched::give_cap(s1, ObjKind::Notification(nid), Rights::SEND, 0);
+            sched::give_cap(s2, ObjKind::Notification(nid), Rights::SEND, 0);
+            // Each signaller's config page holds its bit value.
+            for (t, bit) in [(s1, 0b01u64), (s2, 0b10u64)] {
+                let pg = object::create(object::ObjType::SharedPage).expect("notif cfg page");
+                if let Some(f) = object::shared_frame(pg) {
+                    unsafe { core::ptr::write_unaligned(f as *mut u64, bit); }
+                }
+                sched::give_cap(t, ObjKind::SharedPage(pg), Rights::READ, 0);
+            }
+            sched::run();
+            pass(
+                sched::NOTIF_BITS_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "notification bitmap: two signallers' bits (0b01|0b10) merged into one pending word",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1863,6 +1902,10 @@ extern "C" {
     static _binary_build_badgecli_rs_elf_end: u8;
     static _binary_build_priolog_rs_elf_start: u8;
     static _binary_build_priolog_rs_elf_end: u8;
+    static _binary_build_notifrecv_rs_elf_start: u8;
+    static _binary_build_notifrecv_rs_elf_end: u8;
+    static _binary_build_notifsig_rs_elf_start: u8;
+    static _binary_build_notifsig_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
