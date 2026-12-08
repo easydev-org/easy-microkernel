@@ -632,7 +632,11 @@ fn syscall(f: &mut TrapFrame) {
             let target = f.rsi as usize;
             let rights = crate::cap::Rights(f.rdx as u8);
             match unsafe { sched::TASKS[tid].caps.get(src) } {
-                Some(c) if c.rights.contains(rights) && target != 0 && target < sched::MAX_TASKS => {
+                // No amplification (rights ⊆ source) AND the source must carry
+                // GRANT to be handed to another task (seL4 rule).
+                Some(c) if c.rights.contains(rights)
+                    && c.rights.contains(crate::cap::Rights::GRANT)
+                    && target != 0 && target < sched::MAX_TASKS => {
                     match unsafe { sched::TASKS[target].caps.mint(c.kind, rights, tid as u64) } {
                         Some(s) => s as u64,
                         None => u64::MAX,
