@@ -876,6 +876,27 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Fault injection #2: a ring-3 task executes a privileged instruction (cli)
+    // -> #GP. Before the fix a user #GP halted the whole kernel; it must be
+    // contained (kill only that task) and the kernel keeps running.
+    {
+        let img = unsafe {
+            let s = &_binary_build_gptask_rs_elf_start as *const u8;
+            let e = &_binary_build_gptask_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let gp_before = idt::GPAULTS.load(core::sync::atomic::Ordering::SeqCst);
+        let bad = sched::spawn(img).expect("spawn gptask");
+        sched::run();
+        let gp_after = idt::GPAULTS.load(core::sync::atomic::Ordering::SeqCst);
+        let state = sched::task_state(bad);
+        let gone = state == sched::ST_DEAD || state == sched::ST_UNUSED;
+        pass(
+            gp_after > gp_before && gone,
+            "fault injection: a ring-3 #GP (privileged insn) killed only that task; kernel kept running",
+        );
+    }
+
     // init / service manager: the kernel builds an initrd ([]) of the service
     // ELF(s), spawns init, which spawns + supervises the services itself.
     serial::write_str("[mk] INIT: user-space service manager\n");
@@ -1906,6 +1927,8 @@ extern "C" {
     static _binary_build_notifrecv_rs_elf_end: u8;
     static _binary_build_notifsig_rs_elf_start: u8;
     static _binary_build_notifsig_rs_elf_end: u8;
+    static _binary_build_gptask_rs_elf_start: u8;
+    static _binary_build_gptask_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
