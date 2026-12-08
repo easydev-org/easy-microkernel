@@ -1602,6 +1602,26 @@ pub fn set_scheduling_context(tid: usize, budget: u64, period: u64) {
     t.sc_period_end = if period == 0 { 0 } else { crate::clock::now() + period };
 }
 
+/// Bind a retyped TCB object and SchedContext object to an existing scheduler
+/// task: the task's MCS scheduling context is set from the SC object's
+/// budget/period, and the TCB object records the task. This demonstrates that
+/// TCB/SC minted via untyped retype are first-class and govern a real task.
+pub fn bind_tcb_sc(tcb_id: u64, sc_id: u64, tid: usize) -> bool {
+    if tid == 0 || tid >= MAX_TASKS {
+        return false;
+    }
+    let (b, p) = match crate::object::sc_config(sc_id) {
+        Some(v) => v,
+        None => return false,
+    };
+    if crate::object::tcb_config(tcb_id).is_none() {
+        return false;
+    }
+    crate::object::tcb_set_tid(tcb_id, tid as i16);
+    set_scheduling_context(tid, b, p);
+    true
+}
+
 /// Total ticks this task has been allowed to run and still has left — for tests.
 pub fn sc_remaining_of(tid: usize) -> u64 {
     if tid == 0 || tid >= MAX_TASKS {

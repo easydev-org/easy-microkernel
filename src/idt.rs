@@ -95,6 +95,9 @@ pub static INIT_RS_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 pub static REPLY_CAP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Untyped/retype test: set when carved frames are real, distinct, usable memory.
 pub static UNTYPED_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// TCB/SC-as-first-class-objects test: set when retyped TCB+SC were configured and
+/// bound to a live task.
+pub static TCB_SC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -108,6 +111,7 @@ pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) 
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
+pub const SYS_SELF: u64 = 98;  // return the caller's task id
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -149,6 +153,9 @@ pub const SYS_UNTYPED_RETYPE: u64 = 91; // rdi = untyped cap slot, rsi = byte of
 pub const SYS_MAP_FRAME: u64 = 92; // rdi = Frame cap slot -> map it into caller, return VA
 pub const SYS_SET_SCHED_CONTEXT: u64 = 93; // bind an MCS SC to task rdi: budget rsi, period rdx
 pub const SYS_TICKS_RUN: u64 = 94; // ticks task rdi has actually run (MCS accounting)
+pub const SYS_TCB_CONFIGURE: u64 = 95; // rdi = TCB cap slot, rsi = entry, rdx = stack top
+pub const SYS_SC_CONFIGURE: u64 = 96; // rdi = SchedContext cap slot, rsi = budget, rdx = period
+pub const SYS_TCB_BIND_RUN: u64 = 97; // rdi = TCB cap slot, rsi = SchedContext cap slot -> start the bound task, returns tid
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -400,6 +407,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xEA01 {
                 UNTYPED_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xEC01 {
+                TCB_SC_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
@@ -717,6 +727,8 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Notification => crate::cap::ObjKind::Notification(id),
                         crate::object::ObjType::Untyped => crate::cap::ObjKind::Untyped(id),
                         crate::object::ObjType::Frame => crate::cap::ObjKind::Frame(id),
+                        crate::object::ObjType::Tcb => crate::cap::ObjKind::Tcb(id),
+                        crate::object::ObjType::SchedContext => crate::cap::ObjKind::SchedContext(id),
                     };
                     match unsafe { sched::task_mut_ref(tid).caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -932,6 +944,7 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_PING => 0x1234,
+        SYS_SELF => tid as u64,
         SYS_MSG_BADGE => unsafe { sched::task_mut_ref(tid).last_badge },
         SYS_REPLY => {
             // rdi = reply word. Replies ONLY to the caller of the last Call via the
@@ -956,17 +969,29 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_UNTYPED_RETYPE => {
-            // rdi = untyped cap slot, rsi = byte offset. Carve a 4 KiB Frame and
-            // install a Frame cap in the caller (must hold the untyped with WRITE).
+            // rdi = untyped cap slot, rsi = byte offset, rdx = type
+            // (0 = Frame, 1 = TCB, 2 = SchedContext). Carves one page-sized object
+            // and installs a capability to it in the caller (needs the untyped
+            // with WRITE). TCB/SchedContext are first-class objects retyped from
+            // untyped, exactly like seL4.
             let slot = f.rdi as usize;
             let off = f.rsi;
+            let ty = f.rdx;
             match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
                     crate::cap::ObjKind::Untyped(uid) => {
-                        match crate::object::untyped_retype_frame(uid, off) {
-                            Some(fid) => match unsafe {
+                        let carved = match ty {
+                            1 => crate::object::untyped_retype_tcb(uid, off)
+                                .map(|id| (id, crate::cap::ObjKind::Tcb(id))),
+                            2 => crate::object::untyped_retype_sched_context(uid, off)
+                                .map(|id| (id, crate::cap::ObjKind::SchedContext(id))),
+                            _ => crate::object::untyped_retype_frame(uid, off)
+                                .map(|id| (id, crate::cap::ObjKind::Frame(id))),
+                        };
+                        match carved {
+                            Some((_id, kind)) => match unsafe {
                                 sched::task_mut_ref(tid).caps.mint(
-                                    crate::cap::ObjKind::Frame(fid),
+                                    kind,
                                     crate::cap::Rights::READ | crate::cap::Rights::WRITE,
                                     0,
                                 )
@@ -1011,6 +1036,46 @@ fn syscall(f: &mut TrapFrame) {
                 u64::MAX
             } else {
                 sched::ticks_run_of(target)
+            }
+        }
+        SYS_TCB_CONFIGURE => {
+            // rdi = TCB cap slot, rsi = entry, rdx = stack top.
+            match unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
+                    crate::cap::ObjKind::Tcb(id) => {
+                        if crate::object::tcb_configure(id, f.rsi, f.rdx) { 0 } else { u64::MAX }
+                    }
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
+        }
+        SYS_SC_CONFIGURE => {
+            // rdi = SC cap slot, rsi = budget, rdx = period.
+            match unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
+                    crate::cap::ObjKind::SchedContext(id) => {
+                        if crate::object::sc_configure(id, f.rsi, f.rdx) { 0 } else { u64::MAX }
+                    }
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
+        }
+        SYS_TCB_BIND_RUN => {
+            // rdi = TCB cap slot, rsi = SC cap slot, rdx = target tid. Binds the
+            // retyped TCB+SC objects to an existing task (sets the task's MCS
+            // scheduling context from the SC object and records the TCB) — proving
+            // the retyped objects actually govern a running task.
+            let tcb_kind = unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) }
+                .map(|c| c.kind);
+            let sc_kind = unsafe { sched::task_mut_ref(tid).caps.get(f.rsi as usize) }
+                .map(|c| c.kind);
+            match (tcb_kind, sc_kind) {
+                (Some(crate::cap::ObjKind::Tcb(tcb_id)), Some(crate::cap::ObjKind::SchedContext(sc_id))) => {
+                    if sched::bind_tcb_sc(tcb_id, sc_id, f.rdx as usize) { 0 } else { u64::MAX }
+                }
+                _ => u64::MAX,
             }
         }
         SYS_SET_PRIORITY => {

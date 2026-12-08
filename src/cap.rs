@@ -51,6 +51,10 @@ pub enum ObjKind {
     Notification(u64),
     /// Untyped memory: a physical region retypeable into typed objects.
     Untyped(u64),
+    /// A thread control block object (seL4 TCB).
+    Tcb(u64),
+    /// A scheduling-context object (seL4 SchedContext).
+    SchedContext(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +77,8 @@ impl ObjKind {
             ObjKind::SharedRegion(x) => x == id,
             ObjKind::Notification(x) => x == id,
             ObjKind::Untyped(x) => x == id,
+            ObjKind::Tcb(x) => x == id,
+            ObjKind::SchedContext(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

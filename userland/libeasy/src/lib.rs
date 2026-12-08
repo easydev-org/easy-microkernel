@@ -61,6 +61,11 @@ pub mod sys {
     pub const REPLY: u64 = 89;
     pub const UNTYPED_CREATE: u64 = 90;
     pub const UNTYPED_RETYPE: u64 = 91;
+    pub const TCB_CONFIGURE: u64 = 95;
+    pub const SC_CONFIGURE: u64 = 96;
+    pub const TCB_BIND_RUN: u64 = 97;
+    pub const SELF: u64 = 98;
+    pub const TICKS_RUN: u64 = 94;
     pub const MAP_FRAME: u64 = 92;
 
     /// Raw syscall with up to 4 arguments (the 4th via r10).
@@ -219,6 +224,39 @@ pub fn untyped_create(pages: u64) -> Option<usize> {
 pub fn untyped_retype_frame(untyped_slot: usize, offset: u64) -> Option<usize> {
     let r = unsafe { sys::raw3(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 0) };
     if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Retype a first-class TCB object (type=1) from untyped at `offset`.
+pub fn untyped_retype_tcb(untyped_slot: usize, offset: u64) -> Option<usize> {
+    let r = unsafe { sys::raw4(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 1, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Retype a first-class SchedContext object (type=2) from untyped at `offset`.
+pub fn untyped_retype_sched_context(untyped_slot: usize, offset: u64) -> Option<usize> {
+    let r = unsafe { sys::raw4(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 2, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Configure a retyped TCB object with its entry point and stack top.
+pub fn tcb_configure(tcb_slot: usize, entry: u64, stack: u64) -> bool {
+    (unsafe { sys::raw3(sys::TCB_CONFIGURE, tcb_slot as u64, entry, stack) }) == 0
+}
+
+/// Configure a retyped SchedContext object with budget/period (ticks).
+pub fn sc_configure(sc_slot: usize, budget: u64, period: u64) -> bool {
+    (unsafe { sys::raw3(sys::SC_CONFIGURE, sc_slot as u64, budget, period) }) == 0
+}
+
+/// Bind a retyped TCB + SchedContext to task `target` (applies the SC's
+/// budget/period to it). Returns true on success.
+pub fn tcb_bind_run(tcb_slot: usize, sc_slot: usize, target: usize) -> bool {
+    (unsafe { sys::raw3(sys::TCB_BIND_RUN, tcb_slot as u64, sc_slot as u64, target as u64) }) == 0
+}
+
+/// This task's own id.
+pub fn self_tid() -> u64 {
+    unsafe { sys::raw3(sys::SELF, 0, 0, 0) }
 }
 
 /// Map a Frame cap into this task; returns the VA (page-aligned), or None.

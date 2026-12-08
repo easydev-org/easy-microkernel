@@ -1502,6 +1502,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // TCB + SchedContext as first-class kernel objects (seL4 model): a task
+    // retypes a TCB object and a SchedContext object from untyped memory,
+    // configures them, and binds them to itself — the SC's budget then governs
+    // the running task. Proves TCB/SC are retypeable objects, not heap structs.
+    {
+        let img = unsafe {
+            let s = &_binary_build_tcbtest_rs_elf_start as *const u8;
+            let e = &_binary_build_tcbtest_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        sched::spawn(img).expect("spawn tcbtest");
+        sched::run();
+        pass(
+            idt::TCB_SC_OK.load(core::sync::atomic::Ordering::SeqCst),
+            "TCB+SchedContext as first-class objects: retyped from untyped, configured, bound to a live task",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -2155,6 +2173,8 @@ extern "C" {
     static _binary_build_replycapcli_rs_elf_end: u8;
     static _binary_build_untypedtest_rs_elf_start: u8;
     static _binary_build_untypedtest_rs_elf_end: u8;
+    static _binary_build_tcbtest_rs_elf_start: u8;
+    static _binary_build_tcbtest_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

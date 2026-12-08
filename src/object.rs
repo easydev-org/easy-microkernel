@@ -30,6 +30,13 @@ pub enum ObjType {
     Untyped,
     /// A single 4 KiB page carved from an Untyped (does not own its memory).
     Frame,
+    /// A thread control block object (seL4 TCB), carved from untyped. Configured
+    /// with an entry/stack and run; the scheduler task it creates is bound to this
+    /// object. First-class: it is retyped from untyped like any kernel object.
+    Tcb,
+    /// A scheduling-context object (seL4 SchedContext), carved from untyped. Holds
+    /// budget/period/remaining/replenishment and is bound to a TCB.
+    SchedContext,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +60,14 @@ struct Entry {
     /// True if this object's physical memory was carved from an Untyped (so it
     /// must not free the frames on destroy — the untyped owns them).
     from_untyped: bool,
+    /// TCB objects: the scheduler task id this TCB created/binds (-1 = none yet),
+    /// and its configure-time entry/stack.
+    tcb_tid: i16,
+    tcb_entry: u64,
+    tcb_stack: u64,
+    /// SchedContext objects: budget/period in ticks (bound TCB inherits these).
+    sc_budget: u64,
+    sc_period: u64,
 }
 
 const DEAD: Entry = Entry {
@@ -66,6 +81,11 @@ const DEAD: Entry = Entry {
     irq: 255,
     ep_slot: 0,
     from_untyped: false,
+    tcb_tid: -1,
+    tcb_entry: 0,
+    tcb_stack: 0,
+    sc_budget: 0,
+    sc_period: 0,
 };
 
 static mut OBJS: [Entry; MAX_OBJ] = [DEAD; MAX_OBJ];
@@ -221,6 +241,7 @@ pub fn create_untyped(pages: usize) -> Option<u64> {
                     irq: 255,
                     ep_slot: 0,
                     from_untyped: false,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -275,6 +296,7 @@ pub fn untyped_retype_frame(untyped_id: u64, offset: u64) -> Option<u64> {
                     irq: 255,
                     ep_slot: 0,
                     from_untyped: true,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -339,6 +361,7 @@ pub fn untyped_retype_region(untyped_id: u64, offset: u64, pages: usize) -> Opti
                     irq: 255,
                     ep_slot: 0,
                     from_untyped: true,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -382,6 +405,120 @@ fn carve_boot_untyped(pages: usize) -> Option<u64> {
         let phys = BOOT_UNTYPED_BASE + BOOT_UNTYPED_OFF;
         BOOT_UNTYPED_OFF += need;
         Some(phys)
+    }
+}
+
+/// Retype a page of the untyped as a first-class TCB object OR SchedContext. We
+/// reserve one page's worth of the untyped bitmap (the object metadata itself
+/// lives in the object table, like every kernel object; the untyped page is the
+/// "backing store" seL4 consumes per TCB/SC).
+fn retype_metadata_obj(untyped_id: u64, offset: u64, ty: ObjType) -> Option<u64> {
+    let (base, len) = untyped_info(untyped_id)?;
+    if offset % pmm::FRAME_SIZE as u64 != 0 || offset + pmm::FRAME_SIZE as u64 > len {
+        return None;
+    }
+    let uidx = idx(untyped_id)?;
+    let page = (offset / pmm::FRAME_SIZE as u64) as usize;
+    unsafe {
+        if page >= 256 || (UNTYPED_BITS[uidx][page / 64] >> (page % 64)) & 1 != 0 {
+            return None;
+        }
+        UNTYPED_BITS[uidx][page / 64] |= 1 << (page % 64);
+    }
+    let phys = base + offset;
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                OBJS[i] = Entry {
+                    live: true,
+                    ty,
+                    frame: phys,
+                    mmio_base: 0,
+                    mmio_len: 0,
+                    pending: 0,
+                    waiter: -1,
+                    irq: 255,
+                    ep_slot: 0,
+                    from_untyped: true,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Retype an untyped page as a first-class TCB object (seL4 TCB).
+pub fn untyped_retype_tcb(untyped_id: u64, offset: u64) -> Option<u64> {
+    retype_metadata_obj(untyped_id, offset, ObjType::Tcb)
+}
+
+/// Retype an untyped page as a first-class SchedContext object (seL4 SchedContext).
+pub fn untyped_retype_sched_context(untyped_id: u64, offset: u64) -> Option<u64> {
+    retype_metadata_obj(untyped_id, offset, ObjType::SchedContext)
+}
+
+/// Set a TCB object's entry/stack (seL4 TCB_Configure).
+pub fn tcb_configure(tcb_id: u64, entry: u64, stack: u64) -> bool {
+    match idx(tcb_id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Tcb {
+                OBJS[i].tcb_entry = entry;
+                OBJS[i].tcb_stack = stack;
+                true
+            } else { false }
+        },
+        None => false,
+    }
+}
+
+/// (entry, stack) of a configured TCB object.
+pub fn tcb_config(tcb_id: u64) -> Option<(u64, u64)> {
+    match idx(tcb_id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Tcb {
+                Some((OBJS[i].tcb_entry, OBJS[i].tcb_stack))
+            } else { None }
+        },
+        None => None,
+    }
+}
+
+/// Record the scheduler task id associated with a TCB object.
+pub fn tcb_set_tid(tcb_id: u64, tid: i16) {
+    if let Some(i) = idx(tcb_id) {
+        unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Tcb {
+                OBJS[i].tcb_tid = tid;
+            }
+        }
+    }
+}
+
+/// Set a SchedContext object's budget/period (seL4 SC_Configure).
+pub fn sc_configure(sc_id: u64, budget: u64, period: u64) -> bool {
+    match idx(sc_id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SchedContext {
+                OBJS[i].sc_budget = budget;
+                OBJS[i].sc_period = period;
+                true
+            } else { false }
+        },
+        None => false,
+    }
+}
+
+/// (budget, period) of a SchedContext object.
+pub fn sc_config(sc_id: u64) -> Option<(u64, u64)> {
+    match idx(sc_id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::SchedContext {
+                Some((OBJS[i].sc_budget, OBJS[i].sc_period))
+            } else { None }
+        },
+        None => None,
     }
 }
 
@@ -438,6 +575,7 @@ pub fn create_region(pages: usize) -> Option<u64> {
                     // A pool-carved region doesn't free its pages on destroy (the
                     // root untyped owns them; root untyped is permanent).
                     from_untyped,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -507,7 +645,7 @@ pub fn create_full(ty: ObjType, mmio_base: u64, mmio_len: u64) -> Option<u64> {
                 };
                 OBJS[i] = Entry {
                     live: true, ty, frame, mmio_base, mmio_len,
-                    pending: 0, waiter: -1, irq: 255, ep_slot, from_untyped: false,
+                    pending: 0, waiter: -1, irq: 255, ep_slot, from_untyped: false, tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
                 };
                 return Some(OBJ_ID_BASE + (i as u64) + 1);
             }
@@ -619,11 +757,11 @@ pub fn destroy(id: u64) -> usize {
     let n = crate::sched::revoke_object_everywhere(id);
     if frame != 0 && from_untyped {
         // Carved from untyped: unmap but do NOT free the frames (the untyped owns
-        // them). Pages: 1 for a Frame, region_len/FRAME_SIZE for a region.
-        let pages = if ty == ObjType::Frame {
-            1
-        } else {
-            (region_len as usize + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE
+        // them). Frame/Tcb/SchedContext occupy one page; a SharedRegion occupies
+        // region_len/FRAME_SIZE.
+        let pages = match ty {
+            ObjType::Frame | ObjType::Tcb | ObjType::SchedContext => 1,
+            _ => (region_len as usize + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE,
         };
         for p in 0..pages {
             crate::sched::unmap_frame_everywhere(frame + (p * pmm::FRAME_SIZE) as u64);
