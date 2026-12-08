@@ -58,6 +58,7 @@ pub mod sys {
     pub const CAP_OBJID: u64 = 86;
     pub const MSG_BADGE: u64 = 87;
     pub const SET_PRIORITY: u64 = 88;
+    pub const REPLY: u64 = 89;
 
     /// Raw syscall with up to 4 arguments (the 4th via r10).
     #[inline]
@@ -193,6 +194,14 @@ pub fn sendv_caps(ep: u64, words: &[u64], cap_slots: &[usize]) {
 /// Atomic Call: send `word` on `send_ep`, receive the reply on `reply_ep`.
 pub fn call(send_ep: u64, reply_ep: u64, word: u64) -> u64 {
     unsafe { sys::raw3(sys::CALL, send_ep, reply_ep, word) }
+}
+
+/// Reply to the caller of the last received `Call` via the kernel's one-shot
+/// reply capability. No endpoint argument — the destination is fixed to the
+/// actual caller, so a server cannot reply to an arbitrary endpoint. Returns true
+/// if a call was pending (single use).
+pub fn reply(word: u64) -> bool {
+    (unsafe { sys::raw3(sys::REPLY, word, 0, 0) }) == 0
 }
 
 /// Map the shared page behind `cap_slot`; returns the base address, or None.

@@ -90,6 +90,9 @@ pub static PAGE_FAULTS: AtomicU64 = AtomicU64::new(0);
 pub static GPAULTS: AtomicU64 = AtomicU64::new(0);
 /// Userspace init test: set when a ring-3 init supervised its manifest services.
 pub static INIT_RS_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// One-shot reply-capability test: set when the server replied only via the
+/// kernel-installed binding (first ok, second denied).
+pub static REPLY_CAP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -138,6 +141,7 @@ pub const SYS_MAP_INTO: u64 = 85; // map caller's shared page (slot rsi) into ta
 pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpoint id, etc.) -> id or u64::MAX
 pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received message's sender
 pub const SYS_SET_PRIORITY: u64 = 88; // set task rdi's scheduling priority to rsi (0 = highest)
+pub const SYS_REPLY: u64 = 89; // reply to the caller of the last Call via the one-shot reply binding (rdi = word)
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -373,6 +377,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xEF03 {
                 INIT_RS_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xF102 {
+                REPLY_CAP_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
@@ -884,6 +891,12 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_PING => 0x1234,
         SYS_MSG_BADGE => unsafe { sched::TASKS[tid].last_badge },
+        SYS_REPLY => {
+            // rdi = reply word. Replies ONLY to the caller of the last Call via the
+            // kernel-installed one-shot binding — no endpoint argument, so the
+            // server cannot target an arbitrary endpoint (no confused deputy).
+            if sched::reply(tid, f.rdi) { 0 } else { u64::MAX }
+        }
         SYS_SET_PRIORITY => {
             // rdi = target tid, rsi = priority (0 = highest). Affects scheduling
             // order on the target's run-queue; same-prio tasks stay round-robin.

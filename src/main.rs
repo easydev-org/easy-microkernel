@@ -1350,6 +1350,38 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // One-shot reply capability (seL4): a client Calls a server; the server
+    // replies ONLY through the kernel-installed binding (SYS_REPLY, no endpoint
+    // argument). The server holds NO cap to the client's reply endpoint, so it
+    // cannot target an arbitrary endpoint (confused-deputy defence). A second
+    // reply is denied. Test: first reply delivered, second refused.
+    {
+        let srv = unsafe {
+            let s = &_binary_build_replycapsrv_rs_elf_start as *const u8;
+            let e = &_binary_build_replycapsrv_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cli = unsafe {
+            let s = &_binary_build_replycapcli_rs_elf_start as *const u8;
+            let e = &_binary_build_replycapcli_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let s = sched::spawn(srv);
+        let c = sched::spawn(cli);
+        if let (Some(s), Some(c)) = (s, c) {
+            // Server: only RECV on the request endpoint. NOTE: no cap to 161.
+            sched::give_cap(s, ObjKind::Endpoint(160), Rights::RECV, 0);
+            // Client: SEND on 160 (to call), RECV on 161 (its own reply inbox).
+            sched::give_cap(c, ObjKind::Endpoint(160), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(161), Rights::RECV, 0);
+            sched::run();
+            pass(
+                idt::REPLY_CAP_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "one-shot reply cap: server replied only via the kernel binding (no arbitrary endpoint), 2nd reply denied",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1997,6 +2029,10 @@ extern "C" {
     static _binary_build_gptask_rs_elf_end: u8;
     static _binary_build_init_rs_elf_start: u8;
     static _binary_build_init_rs_elf_end: u8;
+    static _binary_build_replycapsrv_rs_elf_start: u8;
+    static _binary_build_replycapsrv_rs_elf_end: u8;
+    static _binary_build_replycapcli_rs_elf_start: u8;
+    static _binary_build_replycapcli_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

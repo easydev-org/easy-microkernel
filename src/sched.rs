@@ -58,6 +58,11 @@ pub struct Task {
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub last_recv_slot: i16, // slot of the most recently received transferred cap
     pub last_badge: u64, // badge of the most recently received message's sender
+    /// One-shot reply binding: set when the last received message came from a
+    /// Call. SYS_REPLY sends the reply here and then clears it (single-use), so a
+    /// server can only reply to its actual caller — never an arbitrary endpoint.
+    pub pending_reply_to: i16,
+    pub pending_reply_ep: u64,
     pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
     /// Fault delegation (seL4-style): if `sup_tid >= 0`, a fault in this task is
     /// reported to that supervisor (its notification cap at `sup_notif`) instead
@@ -96,6 +101,8 @@ impl Task {
             last_obj: 0,
             last_recv_slot: -1,
             last_badge: 0,
+            pending_reply_to: -1,
+            pending_reply_ep: 0,
             parent: -1,
             sup_tid: -1,
             sup_notif: -1,
@@ -784,15 +791,21 @@ pub struct Msg {
     /// used to address the receiver. Lets one server endpoint demultiplex many
     /// clients (each client is granted a distinctly-badged cap to the same ep).
     pub badge: u64,
+    /// One-shot reply capability: when this message came from a `Call`, `reply_to`
+    /// is the caller's tid and `reply_ep` the caller's reply endpoint. The
+    /// receiver replies with SYS_REPLY (no endpoint argument) — it can ONLY reply
+    /// to this caller, never to an arbitrary endpoint. -1 if not a Call.
+    pub reply_to: i16,
+    pub reply_ep: u64,
 }
 impl Msg {
     pub const fn empty() -> Self {
-        Msg { words: [0; MSG_WORDS], len: 0, xfer: EMPTY_XFER, badge: 0 }
+        Msg { words: [0; MSG_WORDS], len: 0, xfer: EMPTY_XFER, badge: 0, reply_to: -1, reply_ep: 0 }
     }
     pub fn one(word: u64) -> Self {
         let mut w = [0u64; MSG_WORDS];
         w[0] = word;
-        Msg { words: w, len: 1, xfer: EMPTY_XFER, badge: 0 }
+        Msg { words: w, len: 1, xfer: EMPTY_XFER, badge: 0, reply_to: -1, reply_ep: 0 }
     }
 }
 
@@ -994,6 +1007,10 @@ fn deliver(from: usize, rid: usize, msg: &Msg) {
     rt.msg.len = take;
     rt.result = if take > 0 { rt.msg.words[0] } else { 0 };
     rt.last_badge = msg.badge;
+    // Install the one-shot reply binding (or clear it for a plain send). A
+    // subsequent SYS_REPLY can only target this binding.
+    rt.pending_reply_to = msg.reply_to;
+    rt.pending_reply_ep = msg.reply_ep;
     if msg.xfer.n > 0 {
         install_xfer(rid, &msg.xfer, from);
     }
@@ -1102,6 +1119,50 @@ pub fn call(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg) -> u64 {
     call_expect(tid, send_ep, reply_ep, msg, 1)
 }
 
+/// Reply to the caller of the last received `Call` via the installed one-shot
+/// reply binding. Takes NO endpoint argument: the server cannot choose an
+/// arbitrary destination (seL4 reply-capability guarantee — no confused deputy).
+/// Consumes the binding (single use). Returns true if a reply binding was present
+/// and delivered; false if there was no pending call to reply to.
+pub fn reply(tid: usize, word: u64) -> bool {
+    let mut msg = Msg::one(word);
+    let mut target: i16 = -1;
+    let mut rep_ep: u64 = 0;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let t = task_mut(tid);
+        target = t.pending_reply_to;
+        rep_ep = t.pending_reply_ep;
+        // Consume the binding: a second reply has nowhere to go.
+        t.pending_reply_to = -1;
+        t.pending_reply_ep = 0;
+        if target < 0 {
+            return false;
+        }
+        // Remove the caller from the reply endpoint's receiver queue (it was
+        // pre-registered by call_expect) since we deliver directly, avoiding a
+        // stale queue entry.
+        let caller = target as usize;
+        ep(rep_ep).receivers.remove(caller);
+        // Deliver straight into the waiting caller's reply slot and wake it.
+        msg.badge = 0;
+        msg.reply_to = -1;
+        deliver(tid, caller, &msg);
+        let ct = task_mut(caller);
+        if ct.state == ST_BLOCKED && ct.blk_kind == BLK_CALL {
+            ct.state = ST_RUNNABLE;
+            rq_enqueue_locked(caller);
+        }
+    }
+    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    true
+}
+
+/// Whether the last received message is an unanswered `Call` (has a reply binding).
+pub fn has_pending_reply(tid: usize) -> bool {
+    task(tid).pending_reply_to >= 0
+}
+
 /// Like `call`, but declares how many reply words the caller wants (the reply is
 /// truncated to this; use MSG_WORDS for the full multi-word reply).
 pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_words: usize) -> u64 {
@@ -1109,6 +1170,11 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
         serial::write_str("[mk]   Call denied: missing cap\n");
         kill_current();
     }
+    // Stamp the message with a one-shot reply binding: the server can only reply
+    // to *this* caller on *this* reply endpoint (seL4 reply-capability model).
+    let mut msg = msg;
+    msg.reply_to = tid as i16;
+    msg.reply_ep = reply_ep;
     let mut fastpath_to: Option<usize> = None;
     {
         let _l = crate::sync::SCHED.lock();

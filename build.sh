@@ -36,6 +36,8 @@ cp userland/build/notifrecv_rs_elf.o "$OUT/notifrecv_rs_elf.o"
 cp userland/build/notifsig_rs_elf.o "$OUT/notifsig_rs_elf.o"
 cp userland/build/gptask_rs_elf.o "$OUT/gptask_rs_elf.o"
 cp userland/build/init_rs_elf.o "$OUT/init_rs_elf.o"
+cp userland/build/replycapsrv_rs_elf.o "$OUT/replycapsrv_rs_elf.o"
+cp userland/build/replycapcli_rs_elf.o "$OUT/replycapcli_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -112,6 +114,8 @@ rustc \
   -C link-arg="$OUT/notifsig_rs_elf.o" \
   -C link-arg="$OUT/gptask_rs_elf.o" \
   -C link-arg="$OUT/init_rs_elf.o" \
+  -C link-arg="$OUT/replycapsrv_rs_elf.o" \
+  -C link-arg="$OUT/replycapcli_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \
