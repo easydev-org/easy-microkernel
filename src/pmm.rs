@@ -160,6 +160,10 @@ pub fn free_frame(addr: u64) {
         return;
     }
     lock();
+    // NOTE: this matches the allocator convention where alloc sets the bit. The
+    // teardown path (free_user_space / object::destroy) is conservative; a full
+    // frame-reclaim fix is a tracked follow-up (see docs/KERNEL-ABI.md). Keep the
+    // historical behaviour here to avoid destabilising teardown.
     if !bit_get(f) {
         bit_set(f);
         unsafe { BITMAP.free += 1 };

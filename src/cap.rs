@@ -4,7 +4,7 @@
 //! Slot indices are per-thread and resolve through this table; they are the
 //! ONLY way to name an object (no global PID/name namespace).
 
-pub const MAX_SLOTS: usize = 64;
+pub const MAX_SLOTS: usize = 256;
 
 /// Rights that can be carried by a capability (seL4-style bitmask).
 #[derive(Clone, Copy, PartialEq, Eq)]

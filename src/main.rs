@@ -1400,6 +1400,33 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Cap-table scale + slot recycling: mint into a table, revoke, repeat. The
+    // (enlarged) table must recycle a single slot across 300 cycles rather than
+    // growing unbounded — the practical property "dynamic tables" delivers (seL4
+    // CNodes are likewise bounded and recyclable).
+    {
+        let mut t = crate::cap::CapTable::new();
+        let mut max_used = 0usize;
+        let mut all_ok = true;
+        for i in 0..300u64 {
+            let pg = object::create(object::ObjType::SharedPage).expect("churn page");
+            match t.mint(ObjKind::SharedPage(pg), Rights::READ, 0) {
+                Some(slot) => {
+                    if slot + 1 > max_used { max_used = slot + 1; }
+                }
+                None => all_ok = false,
+            }
+            // Revoke from our own table so the slot is freed for reuse.
+            t.revoke_object(pg);
+            object::destroy(pg);
+            let _ = i;
+        }
+        pass(
+            all_ok && max_used == 1,
+            "cap table scales and recycles: 300 mint/revoke cycles reuse one slot in a 256-slot table",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {

@@ -12,7 +12,7 @@
 use crate::cap::{CapTable, ObjKind, Rights};
 use crate::pmm;
 
-pub const MAX_OBJ: usize = 128;
+pub const MAX_OBJ: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ObjType {
@@ -319,12 +319,17 @@ pub fn region_info(id: u64) -> Option<(u64, u64)> {
     }
 }
 
-/// Is `frame` inside any live shared region (for free_user_space)?
+/// Is `frame` inside any live shared region OR untyped region (for
+/// free_user_space)? A frame carved from untyped is owned by the untyped, so it
+/// must not be freed here (that would double-free when the untyped is destroyed).
 pub fn is_region_frame(frame: u64) -> bool {
     let f = frame & !0xfff;
     unsafe {
         for i in 0..MAX_OBJ {
-            if OBJS[i].live && OBJS[i].ty == ObjType::SharedRegion && OBJS[i].frame != 0 {
+            if OBJS[i].live
+                && (OBJS[i].ty == ObjType::SharedRegion || OBJS[i].ty == ObjType::Untyped)
+                && OBJS[i].frame != 0
+            {
                 let b = OBJS[i].frame & !0xfff;
                 if f >= b && f < b + OBJS[i].mmio_len {
                     return true;

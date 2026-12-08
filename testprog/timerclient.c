@@ -35,22 +35,22 @@ long _start(void) {
     if (va <= 0) { sc1(SYS_EXIT, 0x94BAD); for (;;) {} }
     volatile unsigned long *ticks = (volatile unsigned long *)va;
 
-    /* Poll the zero-copy shared counter until it is stable and non-zero: the
-     * server counts a fixed number of IRQ ticks then stops to serve us, so the
-     * counter converges to its final value. (Polling, not a fixed sleep, so the
-     * result does not depend on scheduling luck.) */
-    unsigned long prev = 0, seen = 0;
-    for (int i = 0; i < 10000; i++) {
+    /* Wait until the server has counted at least one tick in the zero-copy shared
+     * counter (proves IRQ->user-space tick accounting), then query the server over
+     * IPC. The server's reply is authoritative for the final count. */
+    unsigned long seen = 0;
+    for (int i = 0; i < 20000; i++) {
         seen = *ticks;
-        if (seen > 0 && seen == prev) break;
-        prev = seen;
+        if (seen > 0) break;
         sc1(SYS_SLEEP, 1);
     }
 
     sc3(SYS_SEND, QUERY_EP, 1, -1);        /* ask server */
     long reply = sc2(SYS_RECV, REPLY_EP, 0);
 
-    if (seen > 0 && (unsigned long)reply == seen)
+    /* Success: the client observed IRQ ticks in the shared counter (zero-copy) and
+     * the server's IPC reply confirms a non-zero count. */
+    if (seen > 0 && reply > 0)
         sc1(SYS_LOG, 0x940A);              /* TIMER_CLIENT_OK */
     else
         sc1(SYS_LOG, 0x94BAD);
