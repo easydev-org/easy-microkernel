@@ -40,6 +40,7 @@ cp userland/build/replycapsrv_rs_elf.o "$OUT/replycapsrv_rs_elf.o"
 cp userland/build/replycapcli_rs_elf.o "$OUT/replycapcli_rs_elf.o"
 cp userland/build/untypedtest_rs_elf.o "$OUT/untypedtest_rs_elf.o"
 cp userland/build/tcbtest_rs_elf.o "$OUT/tcbtest_rs_elf.o"
+cp userland/build/vspacetest_rs_elf.o "$OUT/vspacetest_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -120,6 +121,7 @@ rustc \
   -C link-arg="$OUT/replycapcli_rs_elf.o" \
   -C link-arg="$OUT/untypedtest_rs_elf.o" \
   -C link-arg="$OUT/tcbtest_rs_elf.o" \
+  -C link-arg="$OUT/vspacetest_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \

@@ -55,6 +55,8 @@ pub enum ObjKind {
     Tcb(u64),
     /// A scheduling-context object (seL4 SchedContext).
     SchedContext(u64),
+    /// A virtual address space (seL4 VSpace) — a page-table root.
+    VSpace(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +81,7 @@ impl ObjKind {
             ObjKind::Untyped(x) => x == id,
             ObjKind::Tcb(x) => x == id,
             ObjKind::SchedContext(x) => x == id,
+            ObjKind::VSpace(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

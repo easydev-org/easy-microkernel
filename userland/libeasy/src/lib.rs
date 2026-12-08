@@ -66,6 +66,8 @@ pub mod sys {
     pub const TCB_BIND_RUN: u64 = 97;
     pub const SELF: u64 = 98;
     pub const UNMAP_FRAME: u64 = 99;
+    pub const VSPACE_MAP: u64 = 100;
+    pub const VSPACE_UNMAP: u64 = 101;
     pub const TICKS_RUN: u64 = 94;
     pub const MAP_FRAME: u64 = 92;
 
@@ -237,6 +239,22 @@ pub fn untyped_retype_tcb(untyped_slot: usize, offset: u64) -> Option<usize> {
 pub fn untyped_retype_sched_context(untyped_slot: usize, offset: u64) -> Option<usize> {
     let r = unsafe { sys::raw4(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 2, 0) };
     if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Retype a first-class VSpace object (type=3) from untyped at `offset`.
+pub fn untyped_retype_vspace(untyped_slot: usize, offset: u64) -> Option<usize> {
+    let r = unsafe { sys::raw4(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 3, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Map a Frame cap into a VSpace object at `vaddr` (through the VSpace cap).
+pub fn vspace_map(vspace_slot: usize, frame_slot: usize, vaddr: u64) -> bool {
+    (unsafe { sys::raw3(sys::VSPACE_MAP, vspace_slot as u64, frame_slot as u64, vaddr) }) == 0
+}
+
+/// Unmap a Frame cap's page from a VSpace object; returns cleared-mapping count.
+pub fn vspace_unmap(vspace_slot: usize, frame_slot: usize) -> u64 {
+    unsafe { sys::raw3(sys::VSPACE_UNMAP, vspace_slot as u64, frame_slot as u64, 0) }
 }
 
 /// Configure a retyped TCB object with its entry point and stack top.

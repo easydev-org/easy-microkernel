@@ -98,6 +98,8 @@ pub static UNTYPED_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 /// TCB/SC-as-first-class-objects test: set when retyped TCB+SC were configured and
 /// bound to a live task.
 pub static TCB_SC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// VSpace-as-first-class-object test.
+pub static VSPACE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -113,6 +115,8 @@ pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
 pub const SYS_SELF: u64 = 98;  // return the caller's task id
 pub const SYS_UNMAP_FRAME: u64 = 99; // rdi = Frame cap slot -> unmap it from caller; returns #mappings cleared
+pub const SYS_VSPACE_MAP: u64 = 100; // rdi=VSpace cap, rsi=Frame cap, rdx=vaddr -> map frame into vspace
+pub const SYS_VSPACE_UNMAP: u64 = 101; // rdi=VSpace cap, rsi=Frame cap -> unmap; returns #cleared
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -411,6 +415,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xEC01 {
                 TCB_SC_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xED01 {
+                VSPACE_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
@@ -730,6 +737,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Frame => crate::cap::ObjKind::Frame(id),
                         crate::object::ObjType::Tcb => crate::cap::ObjKind::Tcb(id),
                         crate::object::ObjType::SchedContext => crate::cap::ObjKind::SchedContext(id),
+                        crate::object::ObjType::VSpace => crate::cap::ObjKind::VSpace(id),
                     };
                     match unsafe { sched::task_mut_ref(tid).caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -964,6 +972,29 @@ fn syscall(f: &mut TrapFrame) {
                 _ => u64::MAX,
             }
         }
+        SYS_VSPACE_MAP => {
+            // rdi = VSpace cap slot, rsi = Frame cap slot, rdx = vaddr. Map the
+            // frame into the VSpace object's page tables (through the VSpace cap).
+            let vk = unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) }.map(|c| c.kind);
+            let fk = unsafe { sched::task_mut_ref(tid).caps.get(f.rsi as usize) }.map(|c| c.kind);
+            match (vk, fk) {
+                (Some(crate::cap::ObjKind::VSpace(vid)), Some(crate::cap::ObjKind::Frame(fid))) => {
+                    if crate::object::vspace_map(vid, fid, f.rdx) { 0 } else { u64::MAX }
+                }
+                _ => u64::MAX,
+            }
+        }
+        SYS_VSPACE_UNMAP => {
+            // rdi = VSpace cap slot, rsi = Frame cap slot -> unmap; returns cleared.
+            let vk = unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) }.map(|c| c.kind);
+            let fk = unsafe { sched::task_mut_ref(tid).caps.get(f.rsi as usize) }.map(|c| c.kind);
+            match (vk, fk) {
+                (Some(crate::cap::ObjKind::VSpace(vid)), Some(crate::cap::ObjKind::Frame(fid))) => {
+                    crate::object::vspace_unmap(vid, fid)
+                }
+                _ => u64::MAX,
+            }
+        }
         SYS_MSG_BADGE => unsafe { sched::task_mut_ref(tid).last_badge },
         SYS_REPLY => {
             // rdi = reply word. Replies ONLY to the caller of the last Call via the
@@ -1004,6 +1035,8 @@ fn syscall(f: &mut TrapFrame) {
                                 .map(|id| (id, crate::cap::ObjKind::Tcb(id))),
                             2 => crate::object::untyped_retype_sched_context(uid, off)
                                 .map(|id| (id, crate::cap::ObjKind::SchedContext(id))),
+                            3 => crate::object::untyped_retype_vspace(uid, off)
+                                .map(|id| (id, crate::cap::ObjKind::VSpace(id))),
                             _ => crate::object::untyped_retype_frame(uid, off)
                                 .map(|id| (id, crate::cap::ObjKind::Frame(id))),
                         };

@@ -37,6 +37,10 @@ pub enum ObjType {
     /// A scheduling-context object (seL4 SchedContext), carved from untyped. Holds
     /// budget/period/remaining/replenishment and is bound to a TCB.
     SchedContext,
+    /// A virtual address space (seL4 VSpace) — a page-table root carved from
+    /// untyped. First-class: frames are mapped into / unmapped from it through its
+    /// capability (SYS_VSPACE_MAP / SYS_VSPACE_UNMAP).
+    VSpace,
 }
 
 #[derive(Clone, Copy)]
@@ -522,6 +526,81 @@ pub fn sc_config(sc_id: u64) -> Option<(u64, u64)> {
     }
 }
 
+/// Retype a page of the untyped as a first-class VSpace object (seL4 VSpace): a
+/// page-table root. The untyped page backs the object; the actual PML4 root is
+/// allocated fresh (zero-filled) so the VSpace starts empty.
+pub fn untyped_retype_vspace(untyped_id: u64, offset: u64) -> Option<u64> {
+    // Reserve the untyped page (ownership accounting), then create the object.
+    let (base, len) = untyped_info(untyped_id)?;
+    if offset % pmm::FRAME_SIZE as u64 != 0 || offset + pmm::FRAME_SIZE as u64 > len {
+        return None;
+    }
+    let uidx = idx(untyped_id)?;
+    let page = (offset / pmm::FRAME_SIZE as u64) as usize;
+    unsafe {
+        if page >= 256 || (UNTYPED_BITS[uidx][page / 64] >> (page % 64)) & 1 != 0 {
+            return None;
+        }
+        UNTYPED_BITS[uidx][page / 64] |= 1 << (page % 64);
+    }
+    // A new, zeroed page-table root for this VSpace (identity low map so kernel is
+    // reachable if it's ever loaded; user mappings go above 1 GiB).
+    let root = crate::paging::new_kernel_space();
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                OBJS[i] = Entry {
+                    live: true,
+                    ty: ObjType::VSpace,
+                    frame: base + offset, // the untyped page backing this object
+                    mmio_base: root,      // the PML4 root physical address
+                    mmio_len: 0,
+                    pending: 0,
+                    waiter: -1,
+                    irq: 255,
+                    ep_slot: 0,
+                    from_untyped: true,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// The PML4 root address of a VSpace object.
+pub fn vspace_root(id: u64) -> Option<u64> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::VSpace {
+                Some(OBJS[i].mmio_base)
+            } else { None }
+        },
+        None => None,
+    }
+}
+
+/// Map a Frame object's physical page into a VSpace at `vaddr` (read/write/user).
+/// Returns true on success.
+pub fn vspace_map(vspace_id: u64, frame_id: u64, vaddr: u64) -> bool {
+    let root = match vspace_root(vspace_id) { Some(r) => r, None => return false };
+    let phys = match frame_info(frame_id) { Some(p) => p, None => return false };
+    crate::paging::map_page(
+        root, vaddr, phys,
+        crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
+    );
+    true
+}
+
+/// Unmap `frame_id`'s physical page from a VSpace. Returns the number of mappings
+/// cleared.
+pub fn vspace_unmap(vspace_id: u64, frame_id: u64) -> u64 {
+    let root = match vspace_root(vspace_id) { Some(r) => r, None => return 0 };
+    let phys = match frame_info(frame_id) { Some(p) => p, None => return 0 };
+    crate::paging::unmap_frame(root, phys) as u64
+}
+
 /// Clear the untyped allocation bits covering [frame, frame+pages*4K) in whichever
 /// untyped owns that physical range (retype-on-demand reclaim on destroy).
 fn clear_untyped_bits_for(frame: u64, pages: usize) {
@@ -737,7 +816,7 @@ pub fn destroy(id: u64) -> usize {
         Some(i) => i,
         None => return 0,
     };
-    let (frame, ty, region_len, from_untyped) = unsafe {
+    let (frame, ty, region_len, from_untyped, vspace_root) = unsafe {
         if !OBJS[i].live {
             return 0;
         }
@@ -746,14 +825,20 @@ pub fn destroy(id: u64) -> usize {
         let t = OBJS[i].ty;
         let rl = OBJS[i].mmio_len;
         let fu = OBJS[i].from_untyped;
+        let vr = if OBJS[i].ty == ObjType::VSpace { OBJS[i].mmio_base } else { 0 };
         // Free the rendezvous slot so a destroyed endpoint's id can't keep
         // routing IPC (and the slot can be reused).
         if OBJS[i].ty == ObjType::Endpoint && OBJS[i].ep_slot != 0 {
             crate::sched::free_ep_slot(OBJS[i].ep_slot as usize);
         }
         OBJS[i].frame = 0;
-        (f, t, rl, fu)
+        (f, t, rl, fu, vr)
     };
+    // Free a VSpace's page-table root and any tables it holds (allocated
+    // separately from the untyped backing page).
+    if vspace_root != 0 {
+        crate::paging::free_user_space(vspace_root);
+    }
     let n = crate::sched::revoke_object_everywhere(id);
     if frame != 0 && from_untyped {
         // Carved from untyped: unmap but do NOT free the frames (the untyped owns

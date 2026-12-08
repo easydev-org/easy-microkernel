@@ -1520,6 +1520,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // VSpace as a first-class kernel object (seL4 model): a task retypes a VSpace
+    // object (type 3) and a Frame from untyped, maps the frame into the VSpace
+    // THROUGH the VSpace cap, then unmaps it — the cleared count proves the map
+    // took effect.
+    {
+        let img = unsafe {
+            let s = &_binary_build_vspacetest_rs_elf_start as *const u8;
+            let e = &_binary_build_vspacetest_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        sched::spawn(img).expect("spawn vspacetest");
+        sched::run();
+        pass(
+            idt::VSPACE_OK.load(core::sync::atomic::Ordering::SeqCst),
+            "VSpace as a first-class object: retyped from untyped, maps+unmaps a retyped Frame through its cap",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -2175,6 +2193,8 @@ extern "C" {
     static _binary_build_untypedtest_rs_elf_end: u8;
     static _binary_build_tcbtest_rs_elf_start: u8;
     static _binary_build_tcbtest_rs_elf_end: u8;
+    static _binary_build_vspacetest_rs_elf_start: u8;
+    static _binary_build_vspacetest_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
