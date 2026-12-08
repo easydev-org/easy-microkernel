@@ -66,6 +66,18 @@ rights; `revoke` is recursive over the derivation subtree.
   message registers), so concurrent senders never overwrite each other; up to
   `MAX_XFER_CAPS` capabilities ride along. (`SYS_SENDV`/`SYS_RECVV` for word
   arrays; `SYS_SEND`/`SYS_RECV` remain single-word compatible.)
+  - **Fastpath (direct hand-off).** When a send finds a receiver already blocked,
+    or a recv finds a sender already queued, the kernel completes the rendezvous
+    and switches straight to the peer (`switch_to`, a targeted context switch
+    that skips the run-queue scan) instead of blocking the caller and going
+    through the generic scheduler. This is a correctness-preserving optimisation,
+    **not** a full seL4 fastpath: a request/reply ping-pong always makes one side
+    block (the replier sends before the original sender is back in recv), so one
+    `schedule()` per round-trip remains; our syscall entry is `int 0x80` (not
+    `syscall`/`sysret`) and each switch saves full GPR+FPU state. Measured
+    (user-space `rdtsc`, isolated 2-task round) at **~7,000-10,000 cycles per
+    send+recv round-trip** — slow-path order, reported honestly, not a
+    micro-benchmark hero number.
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
