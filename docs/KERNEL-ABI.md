@@ -123,12 +123,27 @@ very first user process.
     the whole VM halted (the old "P=6 flake"). Now directed (shorthand 0):
     INIT assert `0x00004500`, INIT deassert `0x00000500`, SIPI `0x00000600|vec`.
 - **Ring-3 user task on an AP (verified, 16/16 parallel KVM boots).** APs do full
-  per-CPU setup (adopt the kernel GDT, load IDT, `IA32_GS_BASE`, own TSS/`rsp0`)
-  and enter `sched::ap_scheduler_loop`, which claims a runnable task pinned to
-  that core (or pooled via `pref_cpu==0xFF`) under `sync::SCHED`, runs it through
-  the normal `schedule()`/`switch_context` path, and on exit returns to the
-  core's idle context. A spawned task handed to the pool runs in ring-3 on an AP:
+  per-CPU setup (adopt the kernel GDT, load IDT, `IA32_GS_BASE`, own TSS/`rsp0`,
+  enable the FPU) and enter `sched::ap_scheduler_loop` — a **permanent idle loop**
+  (an AP is never retired after one task). It pops tasks from its own
+  **per-CPU run-queue** (`RQ[core]`), runs them through the normal
+  `schedule()`/`switch_context` path, and on exit/block returns to the idle
+  context to run the next. A spawned pooled task is placed onto a real AP core by
+  the BSP's `rebalance()` and runs in ring-3 on that AP:
   `PASS ring-3 user task ran and exited on an application processor core`.
+  - **Per-CPU ready queues.** No more magic `pref_cpu==0xFF` table scan: tasks are
+    enqueued on spawn / wake / notify / sleep-wake / child-exit and popped by
+    their own core; `schedule()` re-enqueues the outgoing task if still RUNNABLE
+    (so yield and timer preemption never lose a task). `sync::SCHED` guards all
+    queue and task-table mutations.
+  - **FPU/SSE context.** Each task has a 16-byte-aligned 512-byte FXSAVE area;
+    `switch_context` does `fxsave`/`fxrstor`, and `CR0.MP/NE` +
+    `CR4.OSFXSR/OSXMMEXCPT` are set on every CPU (`cpu::enable_fpu`). A task that
+    loads `xmm` patterns, yields 200× with real switches, and re-checks them
+    passes: `PASS SSE/FPU register state preserved across context switches`.
+  - **AP preemption.** Each AP enables its LAPIC timer (vector `0x20`) and
+    interrupts after bring-up, so AP user tasks are preempted symmetrically (the
+    timer ISR does LAPIC EOI + `preempt` on `me!=0`).
   - `cur_tid()` reads the per-CPU `CUR_BY_CORE` on every core (the old
     `AP_LAST_TID` path never advanced, so an AP task was never marked DEAD and a
     zombie `RUNNABLE` task stalled the BSP's later round-robin).
@@ -149,11 +164,10 @@ very first user process.
 
 ## Known follow-ups (additive, non-breaking)
 
-- **General AP scheduling at scale.** APs today claim pooled/pinned tasks and run
-  them, then return to idle; the scheduler table is serialized by `sync::SCHED`
-  (a coarse scheduler lock, released before every `switch_context`). For many
-  concurrent runnable tasks per core, a per-CPU run-queue (instead of one shared
-  `TASKS` scan) would reduce contention — an optimisation, not a correctness gap.
+- **Scheduler scalability.** The task table is a fixed `TASKS[32]` array whose
+  mutations are serialized by `sync::SCHED`; run-queues are fixed-size per-core
+  arrays. Fine at this scale; a production kernel would use dynamically sized
+  per-CPU run-queues (e.g. intrusive lists) and finer-grained locking.
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
