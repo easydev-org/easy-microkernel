@@ -61,3 +61,55 @@ pub fn lapic_id() -> u8 {
     }
     ((out_id >> 24) & 0xff) as u8
 }
+
+/// True if the CPU supports PGE (CR4.PGE, global pages): CPUID.1:EDX[13].
+#[inline]
+pub fn has_pge() -> bool {
+    let edx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 1u32 => _,
+            inout("ecx") 0u32 => _,
+            out("edx") edx,
+        );
+    }
+    edx & (1 << 13) != 0
+}
+
+/// True if the CPU supports PCID (CR4.PCIDE): CPUID.1:ECX[17].
+#[inline]
+pub fn has_pcid() -> bool {
+    let ecx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 1u32 => _,
+            out("ecx") ecx,
+            out("edx") _,
+        );
+    }
+    ecx & (1 << 17) != 0
+}
+
+/// True if the CPU supports INVPCID: CPUID.7.0:EBX[10].
+#[inline]
+pub fn has_invpcid() -> bool {
+    let mut out: u32 = 0;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "mov [{p}], ebx",
+            "pop rbx",
+            p = in(reg) &mut out as *mut u32,
+            inout("eax") 7u32 => _, inout("ecx") 0u32 => _,
+            out("edx") _,
+        );
+    }
+    out & (1 << 10) != 0
+}
