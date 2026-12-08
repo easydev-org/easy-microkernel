@@ -89,6 +89,11 @@ long _start(void) {
             res = n;
         } else if (op == 5) {              /* SIZE */
             res = (fd < MAXF) ? flen[fd] : 0;
+        } else if (op == 6) {              /* READFILE(id) -> whole file into shm */
+            long n = (fd < MAXF) ? flen[fd] : 0;
+            if (n > 256) n = 256;
+            for (long k = 0; k < n; k++) page[k] = files[fd][k];
+            res = n;
         }
         sc3(SYS_SEND, REP_EP, res, -1);
         served++;

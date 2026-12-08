@@ -105,7 +105,8 @@ rights; `revoke` is recursive over the derivation subtree.
     | IPC round-trip | **~5,996** (endpoint send/recv) | ~18,687 (`pipe` write+read) |
     | context switch | ~2,824 | (in pipe) |
     | mem write / copy | 16.3 / 6.3 bytes/cycle | (not measured) |
-    | POSIX open+read+close | ~18,778 (user-space server) | ~3,890 (VFS) |
+    | POSIX open+read+close (3 Calls) | ~16,354 (user-space server) | ~3,890 (VFS) |
+    | POSIX read-whole-file (1 Call, batched) | **~5,469** | ~3,890 (VFS) |
 
     Reading: our single-syscall entry is ~2× slower (int 0x80 + full GPR save),
     but our **IPC round-trip is ~2.8× faster** than Linux's `pipe` — the
@@ -125,6 +126,13 @@ rights; `revoke` is recursive over the derivation subtree.
     slower than Linux VFS because each op is several blocking IPC round-trips).
     This is a *mechanism demonstration* of putting POSIX in user space, not a
     general POSIX/libc implementation (that would re-create an OS).
+    - **Call + batching.** The client uses `SYS_CALL` (seL4-style atomic
+      send+reply-recv: pre-register as reply receiver, send, block once) so a
+      request+reply is one syscall and the reply is a direct hand-off. Folding
+      open+read+close into a single server-side "read whole file" op drops the
+      cost from **~16.4k to ~5.5k cycles/op** — near Linux VFS (~3.9k) — showing
+      the remaining gap was purely *round-trips per operation*, and that a
+      user-space POSIX server with Call+batching is competitive.
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.

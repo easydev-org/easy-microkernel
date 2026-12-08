@@ -820,6 +820,61 @@ pub fn recv_message(tid: usize, out: &mut Msg) -> usize {
     n
 }
 
+/// seL4-style `Call`: atomically (1) register this task as the sole waiting
+/// receiver on `reply_ep`, (2) send `msg` on `send_ep`, (3) block for the reply
+/// on `reply_ep`. The server answers with a plain `send(reply_ep, ...)`, which —
+/// because we pre-registered — hits the send fastpath and hands the result back
+/// directly. This collapses a request+reply (2 syscalls + 2 send/recv + 2
+/// scheduler round-trips) into one call and one direct hand-off.
+/// Returns the first reply word.
+pub fn call(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg) -> u64 {
+    if !check_ep_cap(tid, send_ep, Rights::SEND) || !check_ep_cap(tid, reply_ep, Rights::RECV) {
+        serial::write_str("[mk]   Call denied: missing cap\n");
+        kill_current();
+    }
+    let mut fastpath_to: Option<usize> = None;
+    {
+        let _l = crate::sync::SCHED.lock();
+        // Pre-register as the reply receiver before sending, so the server's
+        // reply (which may happen immediately) finds us queued and can hand off
+        // to us directly without blocking.
+        task_mut(tid).msg_nwords = msg.len;
+        {
+            let re = ep(reply_ep);
+            re.receivers.push(tid);
+        }
+        let e = ep(send_ep);
+        if let Some(rid) = e.receivers.pop() {
+            // Server already waiting on the send endpoint: deliver and switch to
+            // it directly (the reply will fastpath back to us via reply_ep).
+            deliver(tid, rid, &msg);
+            task_mut(rid).state = ST_RUNNABLE;
+            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
+            fastpath_to = Some(rid);
+            // Mark ourselves blocked+call now (we're about to be switched out).
+            task_mut(tid).state = ST_BLOCKED;
+            task_mut(tid).blk_kind = BLK_CALL;
+            task_mut(tid).blk_ep = reply_ep;
+        } else {
+            // Server not yet waiting: queue the message and block as a caller.
+            task_mut(tid).msg = msg;
+            task_mut(tid).msg_nwords = msg.len;
+            e.senders.push(tid);
+            task_mut(tid).state = ST_BLOCKED;
+            task_mut(tid).blk_kind = BLK_CALL;
+            task_mut(tid).blk_ep = reply_ep;
+        }
+    }
+    if let Some(rid) = fastpath_to {
+        switch_to(rid, false); // don't re-enqueue self; we're blocked for reply
+    } else {
+        schedule();
+    }
+    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    task(tid).result
+}
+
 pub fn exit_current() -> ! {
     kill_current()
 }
@@ -901,6 +956,7 @@ pub fn exit_with(code: i64) -> ! {
 
 pub const BLK_WAIT: u8 = 3;
 pub const BLK_SLEEP: u8 = 4;
+pub const BLK_CALL: u8 = 6; // blocked in a Call() awaiting the reply on its reply ep
 
 /// Block until child `tid` exits; returns its exit code (or 0 if already dead).
 pub fn wait(tid: usize) -> i64 {

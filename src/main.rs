@@ -616,10 +616,13 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             sched::give_cap(c, ObjKind::Endpoint(91), Rights::RECV, 0);
             sched::run();
             let code = sched::task_exit_code(c) as u64;
-            let ok = (code >> 32) & 1;
+            let ok = (code >> 63) & 1;
             let per = code & 0xFFFF_FFFF;
+            let per_batch = (code >> 32) & 0xFFFF;
             serial::write_str("[mk]   posix open+read+close cycles/op=");
             serial::write_u64(per);
+            serial::write_str(" batched_readfile=");
+            serial::write_u64(per_batch);
             serial::write_str("\n");
             pass(ok == 1 && per > 0, "POSIX server: open+read+close workload ran over capability IPC");
         }

@@ -82,6 +82,7 @@ pub const SYS_SEND: u64 = 10;
 pub const SYS_RECV: u64 = 11;
 pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
 pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
+pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
@@ -476,6 +477,15 @@ fn syscall(f: &mut TrapFrame) {
                 unsafe { *out.add(i) = m.words[i]; }
             }
             ncopy as u64
+        }
+        SYS_CALL => {
+            // rdi = send_ep, rsi = reply_ep, rdx = word. Atomic send+recv.
+            let send_ep = f.rdi;
+            let reply_ep = f.rsi;
+            let mut m = sched::Msg::empty();
+            m.words[0] = f.rdx;
+            m.len = 1;
+            sched::call(tid, send_ep, reply_ep, m)
         }
         SYS_GRANT => {
             // rdi = target tid, rsi = endpoint idx, rdx = rights bits
