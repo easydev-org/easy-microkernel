@@ -37,6 +37,13 @@ impl calc_rpc::Server for Calc {
     fn make(&mut self, x: u16, y: u16) -> calc_rpc::Point {
         calc_rpc::Point { x, y }
     }
+    fn next_color(&mut self, c: calc_rpc::Color) -> calc_rpc::Color {
+        match c {
+            calc_rpc::Color::Red => calc_rpc::Color::Green,
+            calc_rpc::Color::Green => calc_rpc::Color::Blue,
+            calc_rpc::Color::Blue => calc_rpc::Color::Red,
+        }
+    }
     fn dist2(&mut self, p: calc_rpc::Point, q: calc_rpc::Point) -> u32 {
         let dx = p.x as i32 - q.x as i32; let dy = p.y as i32 - q.y as i32;
         (dx*dx + dy*dy) as u32

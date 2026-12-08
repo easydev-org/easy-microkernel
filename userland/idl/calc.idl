@@ -1,3 +1,5 @@
+enum Color { Red, Green, Blue }
+
 // Calc service interface (IDL). ONE definition; the generator emits shared Rust
 // (structs, opcodes, arg codecs, Client/Server traits, dispatch, Error enum).
 //
@@ -20,6 +22,7 @@ interface calc {
     div(a: u16, b: u16) -> u16 throws DivByZero;
     norm(p: Point) -> u32;              // struct param (32 bits, fits one word)
     make(x: u16, y: u16) -> Point;      // struct return
+    next_color(c: Color) -> Color;      // enum param + return
     dist2(p: Point, q: Point) -> u32;   // WIDE
     stop;
 }

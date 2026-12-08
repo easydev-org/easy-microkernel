@@ -54,6 +54,12 @@ def parse(text):
             fn_, ft = fld.split(":")
             fields.append((fn_.strip(), ft.strip()))
         structs[sname] = fields
+    # enums: `enum Name { A, B, C }` -> [variant names]
+    enums = {}
+    for em in re.finditer(r"enum\s+(\w+)\s*\{([^}]*)\}", text, re.S):
+        en = em.group(1)
+        variants = [v.strip() for v in em.group(2).replace("\n", " ").split(",") if v.strip()]
+        enums[en] = variants
 
     m = re.search(r"interface\s+(\w+)\s*\{(.*?)\}", text, re.S)
     if not m:
@@ -65,12 +71,14 @@ def parse(text):
             raise SystemExit("idlgen: `cap` has no numeric width (handled specially)")
         if t in W:
             return W[t]
+        if t in enums:
+            return 32  # enums encode as a 32-bit discriminant
         if t in structs:
             return sum(width(ft) for _, ft in structs[t])
         raise SystemExit(f"idlgen: unknown type {t}")
 
     def valid(t):
-        return t == "cap" or t in W or t in structs
+        return t == "cap" or t in W or t in structs or t in enums
 
     methods = []
     for line in body.split(";"):
@@ -103,17 +111,23 @@ def parse(text):
         else:
             mth.op = op
             op += 1
-    return name, methods, structs, width
+    return name, methods, structs, enums, width
 
 
 # ---- code generation helpers ------------------------------------------------
 
-def gen(name, methods, structs, width):
+def gen(name, methods, structs, enums, width):
     o = []
     a = o.append
 
     def is_struct(t):
         return t in structs
+
+    def is_enum(t):
+        return t in enums
+
+    def is_packable(t):
+        return t in structs or t in enums
 
     def wide_struct(t):
         return is_struct(t) and width(t) > 32
@@ -164,6 +178,24 @@ def gen(name, methods, structs, width):
             a(f"    {sname} {{ {', '.join(f'{fn_}: w[{i}] as {ft}' for i, (fn_, ft) in enumerate(fields))} }}")
             a("}")
         a("")
+
+    # ---- enums ----
+    for en, variants in enums.items():
+        a("#[derive(Clone, Copy, PartialEq, Eq)]")
+        a("#[repr(u32)]")
+        a(f"pub enum {en} {{")
+        for i, v in enumerate(variants):
+            a(f"    {v} = {i},")
+        a("}")
+        a(f"impl {en} {{")
+        a(f"    pub fn from_u32(x: u32) -> Option<{en}> {{")
+        for i, v in enumerate(variants):
+            a(f"        if x == {i} {{ return Some({en}::{v}); }}")
+        a("        None")
+        a("    }")
+        a("}")
+        a(f"pub fn pack_{en}(v: {en}) -> u32 {{ v as u32 }}")
+        a(f"pub fn unpack_{en}(x: u32) -> {en} {{ {en}::from_u32(x).unwrap_or({en}::{variants[0]}) }}")
 
     # ---- Op enum ----
     a("#[derive(Clone, Copy, PartialEq, Eq)]")
@@ -223,7 +255,7 @@ def gen(name, methods, structs, width):
         sh = total
         for pn, pt in params:
             w = width(pt); sh -= w; mask = (1 << w) - 1
-            expr = f"pack_{pt}({pn})" if is_struct(pt) else f"({pn} as u32)"
+            expr = f"pack_{pt}({pn})" if is_packable(pt) else f"({pn} as u32)"
             if sh:
                 a(f"    v |= ({expr} & 0x{mask:X}) << {sh};")
             else:
@@ -238,7 +270,7 @@ def gen(name, methods, structs, width):
         for pn, pt in params:
             w = width(pt); sh -= w; mask = (1 << w) - 1
             raw = f"((v >> {sh}) & 0x{mask:X}) as u32" if sh else f"(v & 0x{mask:X}) as u32"
-            parts.append(f"unpack_{pt}({raw})" if is_struct(pt) else f"{raw} as {pt}")
+            parts.append(f"unpack_{pt}({raw})" if is_packable(pt) else f"{raw} as {pt}")
         a(f"    ({', '.join(parts)}{trail})")
         a("}")
         a("")
@@ -269,7 +301,7 @@ def gen(name, methods, structs, width):
                 a(f"    w[{idx}..{idx+cnt}].copy_from_slice(&t);")
                 idx += cnt
             else:
-                expr = f"pack_{pt}({pn}) as u64" if is_struct(pt) else f"{pn} as u64"
+                expr = f"pack_{pt}({pn}) as u64" if is_packable(pt) else f"{pn} as u64"
                 a(f"    w[{idx}] = {expr};")
                 idx += 1
         a("    w")
@@ -280,7 +312,7 @@ def gen(name, methods, structs, width):
             a(f"pub fn dec_{mth.name}(w: &[u64]) -> {rt} {{")
             if is_struct(rt) and wide_struct(rt):
                 a(f"    unpack_{rt}_w(w)")
-            elif is_struct(rt):
+            elif is_struct(rt) or is_enum(rt):
                 a(f"    unpack_{rt}(w[0] as u32)")
             else:
                 a(f"    w[0] as {rt}")
@@ -302,7 +334,7 @@ def gen(name, methods, structs, width):
             a(f"    out[..{nf}].copy_from_slice(&t);")
             a(f"    {nf}")
             a("}")
-        elif is_struct(rt):
+        elif is_struct(rt) or is_enum(rt):
             a(f"pub fn write_val_{rt}(v: {rt}, out: &mut [u64]) -> usize {{")
             a(f"    out[0] = pack_{rt}(v) as u64;")
             a("    1")
@@ -372,7 +404,7 @@ def gen(name, methods, structs, width):
                 a(f"        let reply = self.rpc(Op::{mth.name.capitalize()}.code(), args_{mth.name}({call_args}));")
                 a("        #[allow(unreachable_patterns)]")
                 a("        match ::libeasy::reply_status(reply) {")
-                decv = f"unpack_{rt}(::libeasy::reply_value(reply) as u32)" if is_struct(rt) else f"::libeasy::reply_value(reply) as {rt}"
+                decv = f"unpack_{rt}(::libeasy::reply_value(reply) as u32)" if is_packable(rt) else f"::libeasy::reply_value(reply) as {rt}"
                 a(f"            0 => Ok({decv}),")
                 for i, e in enumerate(errs, 1):
                     a(f"            {i} => Err(Error::{e}),")
@@ -382,7 +414,7 @@ def gen(name, methods, structs, width):
             else:
                 a(f"    fn {mth.name}(&self, {sig}) -> {repr(rt)} {{")
                 a(f"        let reply = self.rpc(Op::{mth.name.capitalize()}.code(), args_{mth.name}({call_args}));")
-                if is_struct(rt):
+                if is_packable(rt):
                     a(f"        unpack_{rt}(reply as u32)")
                 else:
                     a(f"        reply as {rt}")
@@ -417,10 +449,10 @@ def gen(name, methods, structs, width):
         call = ", ".join(f"t.{i}" for i in range(len(mth.params)))
         rt = mth.ret
         if mth.throws:
-            encv = f"pack_{rt}(v) as u64" if is_struct(rt) else f"(v as u64)"
+            encv = f"pack_{rt}(v) as u64" if is_packable(rt) else f"(v as u64)"
             a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = s.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({encv}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
         else:
-            encv = f"pack_{rt}(s.{mth.name}({call})) as u64" if is_struct(rt) else f"(s.{mth.name}({call}) as u64)"
+            encv = f"pack_{rt}(s.{mth.name}({call})) as u64" if is_packable(rt) else f"(s.{mth.name}({call}) as u64)"
             a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); Some({encv}) }},")
     a("        _ => Some(::libeasy::reply_err(255)),")
     a("    }")
@@ -444,7 +476,7 @@ def gen(name, methods, structs, width):
                 decls.append(f"let {pn} = unpack_{pt}_w(&{arr}[{idx}..{idx+nf}]);")
                 args.append(pn)
                 idx += nf
-            elif is_struct(pt):
+            elif is_struct(pt) or is_enum(pt):
                 decls.append(f"let {pn} = unpack_{pt}({arr}[{idx}] as u32);")
                 args.append(pn)
                 idx += 1
@@ -522,8 +554,8 @@ def gen(name, methods, structs, width):
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: idlgen.py <in.idl> <out.rs>")
-    name, methods, structs, width = parse(open(sys.argv[1]).read())
-    open(sys.argv[2], "w").write(gen(name, methods, structs, width))
+    name, methods, structs, enums, width = parse(open(sys.argv[1]).read())
+    open(sys.argv[2], "w").write(gen(name, methods, structs, enums, width))
     print(f"[idlgen] {sys.argv[1]} -> {sys.argv[2]} ({len(methods)} methods, {len(structs)} structs)")
 
 

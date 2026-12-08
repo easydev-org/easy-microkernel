@@ -21,13 +21,31 @@ pub fn unpack_Point(v: u32) -> Point {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
+pub enum Color {
+    Red = 0,
+    Green = 1,
+    Blue = 2,
+}
+impl Color {
+    pub fn from_u32(x: u32) -> Option<Color> {
+        if x == 0 { return Some(Color::Red); }
+        if x == 1 { return Some(Color::Green); }
+        if x == 2 { return Some(Color::Blue); }
+        None
+    }
+}
+pub fn pack_Color(v: Color) -> u32 { v as u32 }
+pub fn unpack_Color(x: u32) -> Color { Color::from_u32(x).unwrap_or(Color::Red) }
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub enum Op {
     Add = 1,
     Mul = 2,
     Div = 3,
     Norm = 4,
     Make = 5,
-    Dist2 = 6,
+    Next_color = 6,
+    Dist2 = 7,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -90,6 +108,15 @@ pub fn split_make(v: u32) -> (u16, u16) {
     (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
+pub fn args_next_color(c: Color) -> u32 {
+    let mut v: u32 = 0;
+    v |= pack_Color(c) & 0xFFFFFFFF;
+    v
+}
+pub fn split_next_color(v: u32) -> (Color,) {
+    (unpack_Color((v & 0xFFFFFFFF) as u32),)
+}
+
 pub fn enc_dist2(p: Point, q: Point) -> [u64; 2] {
     let mut w = [0u64; 2];
     w[0] = pack_Point(p) as u64;
@@ -134,6 +161,10 @@ pub trait Client {
         let reply = self.rpc(Op::Make.code(), args_make(x, y));
         unpack_Point(reply as u32)
     }
+    fn next_color(&self, c: Color) -> Color {
+        let reply = self.rpc(Op::Next_color.code(), args_next_color(c));
+        unpack_Color(reply as u32)
+    }
     fn dist2(&self, p: Point, q: Point) -> u32 {
         let inw = enc_dist2(p, q);
         let mut out = [0u64; ::libeasy::MSG_WORDS];
@@ -150,6 +181,7 @@ pub trait Server {
     fn div(&mut self, a: u16, b: u16) -> Result<u16, Error>;
     fn norm(&mut self, p: Point) -> u32;
     fn make(&mut self, x: u16, y: u16) -> Point;
+    fn next_color(&mut self, c: Color) -> Color;
     fn dist2(&mut self, p: Point, q: Point) -> u32;
     fn stop(&mut self) {}
 }
@@ -162,6 +194,7 @@ pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
         3 => { let t = split_div(arg); let r = s.div(t.0, t.1); Some(match r { Ok(v) => ::libeasy::reply_ok((v as u64)), Err(e) => ::libeasy::reply_err(e as u8) }) },
         4 => { let t = split_norm(arg); Some((s.norm(t.0) as u64)) },
         5 => { let t = split_make(arg); Some(pack_Point(s.make(t.0, t.1)) as u64) },
+        6 => { let t = split_next_color(arg); Some(pack_Color(s.next_color(t.0)) as u64) },
         0 => { s.stop(); None },
         _ => Some(::libeasy::reply_err(255)),
     }
@@ -171,7 +204,7 @@ pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
 pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
-        6 => {
+        7 => {
             let p = unpack_Point(inw[0] as u32);
             let q = unpack_Point(inw[1] as u32);
             let v = s.dist2(p, q);
