@@ -19,6 +19,28 @@ pub fn interrupts_enabled() -> bool {
     f & (1 << 9) != 0
 }
 
+/// Enable the FPU/SSE for kernel and user mode: CR0.MP=1, CR0.NE=1 (native #MF),
+/// CR0.EM=0, CR0.TS=0, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1. Required before any
+/// `fxsave`/`fxrstor` (per-task FPU context) or SSE instruction. Safe to call on
+/// every CPU (BSP at boot, each AP in setup).
+#[inline]
+pub fn enable_fpu() {
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+        cr0 &= !(1 << 2);  // EM = 0 (no x87 emulation, use real FPU)
+        cr0 &= !(1 << 3);  // TS = 0 (no lazy switch)
+        cr0 |= 1 << 1;     // MP = 1 (monitor coprocessor)
+        cr0 |= 1 << 5;     // NE = 1 (native FPU errors via #MF)
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack));
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        cr4 |= 1 << 9;     // OSFXSR: enable FXSAVE/FXRSTOR + SSE in user mode
+        cr4 |= 1 << 10;    // OSXMMEXCPT: enable SSE exceptions
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
+    }
+}
+
 /// This CPU's local APIC id (via CPUID leaf 1, EBX[31:24]).
 #[inline]
 pub fn lapic_id() -> u8 {

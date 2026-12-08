@@ -106,6 +106,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // our permanent GDT and APs install per-core TSS entries in it.
     gdt::init();
     idt::init();
+    cpu::enable_fpu();
     smp::set_gs_core(0);
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
@@ -164,6 +165,18 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     };
                     let tid = sched::spawn(img);
                     if let Some(tid) = tid { sched::set_pref_cpu(tid, 0xFF); }
+                    // Balance the pooled task onto a real AP core's run-queue so
+                    // an AP picks it up from its own queue (no 0xFF scan).
+                    {
+                        let mut ap_cores = [0usize; 8];
+                        let mut n = 0usize;
+                        for c in 1..smp::MAX_CPUS {
+                            if smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst) > c - 1 {
+                                ap_cores[n] = c; n += 1;
+                            }
+                        }
+                        sched::rebalance(&ap_cores[..n]);
+                    }
                     for _ in 0..200_000_000u64 {
                         if sched::AP_USER_OK.load(core::sync::atomic::Ordering::SeqCst) { break; }
                         core::hint::spin_loop();
@@ -270,6 +283,15 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         core::slice::from_raw_parts(s, e as usize - s as usize)
     };
     let spin_tid = sched::spawn(spimg).expect("spawn spinner task");
+
+    // FPU/SSE context test: loads xmm patterns, yields repeatedly (real switches
+    // with the spinner above), and exits 0xE0A2 only if SIMD state survived.
+    let fpimg = unsafe {
+        let s = &_binary_build_fputest_elf_start as *const u8;
+        let e = &_binary_build_fputest_elf_end as *const u8;
+        core::slice::from_raw_parts(s, e as usize - s as usize)
+    };
+    let fpu_tid = sched::spawn(fpimg).expect("spawn fputest task");
 
     serial::write_str("[mk]   spawned recv_task=");
     serial::write_u32(recv_tid as u32);
@@ -450,6 +472,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_u32(pre as u32);
     serial::write_str("\n");
     pass(pre > 0, "timer preempted user tasks (preemptive scheduling works)");
+    pass(
+        sched::task_exit_code(fpu_tid) == 0xE0A2,
+        "SSE/FPU register state preserved across context switches",
+    );
 
     // M6: the clock page must have advanced during execution (vDSO-style).
     let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
@@ -1157,6 +1183,8 @@ extern "C" {
     static _binary_build_p3child_elf_end: u8;
     static _binary_build_apworker_elf_start: u8;
     static _binary_build_apworker_elf_end: u8;
+    static _binary_build_fputest_elf_start: u8;
+    static _binary_build_fputest_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

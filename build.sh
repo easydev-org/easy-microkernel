@@ -46,6 +46,7 @@ cp testprog/build/p4cap_elf.o "$OUT/p4cap_elf.o"
 cp testprog/build/p3loader_elf.o "$OUT/p3loader_elf.o"
 cp testprog/build/p3child_elf.o "$OUT/p3child_elf.o"
 cp testprog/build/apworker_elf.o "$OUT/apworker_elf.o"
+cp testprog/build/fputest_elf.o "$OUT/fputest_elf.o"
 cp testprog/build/blkdriver_elf.o "$OUT/blkdriver_elf.o"
 cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 
@@ -102,6 +103,7 @@ rustc \
   -C link-arg="$OUT/p3loader_elf.o" \
   -C link-arg="$OUT/p3child_elf.o" \
   -C link-arg="$OUT/apworker_elf.o" \
+  -C link-arg="$OUT/fputest_elf.o" \
   -C link-arg="$OUT/blkdriver_elf.o" \
   -C link-arg="$OUT/blkdrvclient_elf.o" \
   -o "$OUT/kernel.elf" \

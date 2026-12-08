@@ -224,6 +224,7 @@ pub extern "C" fn ap_main() -> ! {
     // directed per-AP with per-AP trampoline pages, so bringing up one AP no
     // longer resets the others — the old broadcast-IPI flake is gone.)
     crate::gdt::adopt_kernel_gdt();
+    crate::cpu::enable_fpu();
     crate::idt::reload();
     set_gs_core(core);
     let stack_top = ap_stack_top(core);

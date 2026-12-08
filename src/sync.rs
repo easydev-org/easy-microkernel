@@ -1,8 +1,8 @@
 //! SMP primitives: a spinlock that also disables local interrupts on acquire.
 //!
-//! Single-core correct today; SMP-ready for the eventual AP bring-up. Kernel
-//! critical sections (scheduler, IPC rendezvous, object table) take this lock so
-//! a second CPU (or an IRQ on the same CPU) cannot observe a torn state.
+//! Kernel critical sections (scheduler/run-queue, IPC rendezvous, object table)
+//! take these so a second CPU (or an IRQ on the same CPU) cannot observe a torn
+//! state. Locks are never held across a context switch or a blocking IPC.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

@@ -27,6 +27,10 @@ pub const ST_BLOCKED: u8 = 2;
 pub const ST_DEAD: u8 = 3;
 
 #[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FpuArea(pub [u8; 512]);
+
+#[repr(C, align(16))]
 pub struct Task {
     pub state: u8,
     pub cr3: u64,
@@ -49,6 +53,7 @@ pub struct Task {
     pub exit_code: i64,
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
+    pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
     pub kstack: [u8; KSTACK],
 }
 
@@ -74,6 +79,7 @@ impl Task {
             exit_code: 0,
             waking_at: 0,
             pref_cpu: 0,
+            fpu: FpuArea([0; 512]),
             kstack: [0; KSTACK],
         }
     }
@@ -87,6 +93,7 @@ pub static mut CURRENT: usize = 0;
 const MAX_CORES: usize = 8;
 static mut CUR_BY_CORE: [usize; MAX_CORES] = [0; MAX_CORES];
 static mut IDLE_KCTX: [u64; MAX_CORES] = [0; MAX_CORES];
+static mut IDLE_FPU: [FpuArea; MAX_CORES] = [const { FpuArea([0; 512]) }; MAX_CORES];
 static mut BOOT_CR3_BY_CORE: [u64; MAX_CORES] = [0; MAX_CORES];
 static mut IDLE_CR3: [u64; MAX_CORES] = [0; MAX_CORES];
 static AP_READY: [core::sync::atomic::AtomicBool; MAX_CORES] = [
@@ -142,8 +149,9 @@ pub fn is_active() -> bool {
 global_asm!(
     r#"
     .section .text
-    // fn switch_context(old_rsp: *mut u64, new_rsp: u64)
-    // Saves callee-saved registers + rsp into *old_rsp, loads new_rsp, restores.
+    // fn switch_context(old_rsp: *mut u64, new_rsp: u64,
+    //                   old_fpu: *mut u8, new_fpu: *const u8)
+    // Saves callee-saved GPRs + rsp + FPU/SSE state, loads the next task's.
     .global switch_context
 switch_context:
     push rbp
@@ -152,8 +160,12 @@ switch_context:
     push r13
     push r14
     push r15
+    // Save this task's x87/SSE state (rdi=old_rsp, rdx=old_fpu, rcx=new_fpu).
+    fxsave [rdx]
     mov [rdi], rsp
     mov rsp, rsi
+    // Restore the next task's x87/SSE state.
+    fxrstor [rcx]
     pop r15
     pop r14
     pop r13
@@ -165,7 +177,7 @@ switch_context:
 );
 
 extern "C" {
-    fn switch_context(old_rsp: *mut u64, new_rsp: u64);
+    fn switch_context(old_rsp: *mut u64, new_rsp: u64, old_fpu: *mut u8, new_fpu: *const u8);
 }
 
 // ---- Task bootstrap: first code a freshly scheduled task runs (in ring 0). ----
@@ -201,9 +213,17 @@ pub fn cur_tid() -> usize {
 }
 
 /// Pin a task to a specific core (used to place user work on APs).
+/// Pin `tid` to `cpu`. If it is RUNNABLE, move it to that core's ready queue.
+/// `cpu == 0xFF` means "pooled": leave it off any core queue; the BSP's
+/// balancing (`rebalance`) will place it on an idle AP.
 pub fn set_pref_cpu(tid: usize, cpu: u8) {
     let _l = crate::sync::SCHED.lock();
-    task_mut(tid).pref_cpu = cpu;
+    rq_remove_locked(tid);
+    let t = task_mut(tid);
+    t.pref_cpu = cpu;
+    if cpu != 0xFF && t.state == ST_RUNNABLE {
+        rq_push_locked(cpu as usize, tid);
+    }
 }
 
 /// Retire a demo task that no AP ever claimed. If an AP has claimed it (its
@@ -213,11 +233,34 @@ pub fn set_pref_cpu(tid: usize, cpu: u8) {
 /// pick_next find nothing (a spurious demo failure).
 pub fn retire_task(tid: usize) {
     let _l = crate::sync::SCHED.lock();
+    rq_remove_locked(tid);
     let t = task_mut(tid);
     let unclaimed = t.pref_cpu == 0xFF;
     if unclaimed && (t.state == ST_RUNNABLE || t.state == ST_BLOCKED) {
         t.state = ST_DEAD;
     }
+}
+
+/// Balance a pooled task (pref_cpu == 0xFF) onto a free AP core's ready queue.
+/// Called by the BSP after spawning a pool task: it walks the pool and hands
+/// each to a core that isn't the BSP, so APs pick it up from their own queue
+/// (no 0xFF sentinel is scanned by the APs anymore). Returns how many placed.
+pub fn rebalance(ap_cores: &[usize]) -> usize {
+    if ap_cores.is_empty() { return 0; }
+    let _l = crate::sync::SCHED.lock();
+    let mut placed = 0usize;
+    let mut rr = 0usize;
+    for i in 1..MAX_TASKS {
+        let t = task_mut(i);
+        if t.state == ST_RUNNABLE && t.pref_cpu == 0xFF {
+            let core = ap_cores[rr % ap_cores.len()];
+            rr += 1;
+            t.pref_cpu = core as u8;
+            rq_push_locked(core, i);
+            placed += 1;
+        }
+    }
+    placed
 }
 
 fn task_mut(i: usize) -> &'static mut Task {
@@ -227,24 +270,86 @@ fn task(i: usize) -> &'static Task {
     unsafe { &TASKS[i] }
 }
 
-fn pick_next(from: usize) -> usize {
-    let me = crate::smp::this_cpu() as u8;
-    // Prefer a runnable user task pinned to THIS core.
-    for i in 1..MAX_TASKS {
-        let t = task(i);
-        if t.state == ST_RUNNABLE && t.pref_cpu == me {
-            return i;
+// ---- Per-CPU ready queue (SMP stage 2) ----
+// A real run-queue per core instead of "scan the whole TASKS table for a magic
+// pool marker". `enqueue` is called by spawn / set_affinity / wake; a core pops
+// its own head. Guarded by `sync::SCHED`. Tasks pinned to a core go to that
+// core's queue; pooled tasks (any AP) are round-robined by the BSP when it
+// balances, so there is no 0xFF sentinel anymore.
+const RQ_MAX: usize = MAX_TASKS;
+static mut RQ: [[usize; RQ_MAX]; MAX_CORES] = [[usize::MAX; RQ_MAX]; MAX_CORES];
+static mut RQ_LEN: [usize; MAX_CORES] = [0; MAX_CORES];
+
+/// Push `tid` onto `core`'s ready queue if it is RUNNABLE and not already queued.
+/// Caller holds `sync::SCHED`.
+fn rq_push_locked(core: usize, tid: usize) {
+    let c = core & (MAX_CORES - 1);
+    unsafe {
+        let len = RQ_LEN[c];
+        if len >= RQ_MAX { return; }
+        for k in 0..len { if RQ[c][k] == tid { return; } }
+        RQ[c][len] = tid;
+        RQ_LEN[c] = len + 1;
+    }
+}
+
+/// Remove `tid` from every core's ready queue. Caller holds `sync::SCHED`.
+fn rq_remove_locked(tid: usize) {
+    unsafe {
+        for c in 0..MAX_CORES {
+            let mut w = 0usize;
+            let len = RQ_LEN[c];
+            for r in 0..len {
+                if RQ[c][r] != tid { RQ[c][w] = RQ[c][r]; w += 1; }
+            }
+            RQ_LEN[c] = w;
         }
     }
-    // BSP fallback: only accept runnable tasks pinned to core 0. Tasks pinned to
-    // another core belong to that AP; the BSP must not steal them (that would run
-    // the same task on two cores). All normal BSP tasks have pref_cpu == 0.
-    if me == 0 {
-        for i in 1..MAX_TASKS {
-            if task(i).state == ST_RUNNABLE && task(i).pref_cpu == 0 {
-                return i;
-            }
+}
+
+/// True if `core`'s queue has at least one runnable entry. Caller holds SCHED.
+fn rq_has_runnable_locked(core: usize) -> bool {
+    let c = core & (MAX_CORES - 1);
+    unsafe {
+        let len = RQ_LEN[c];
+        for k in 0..len {
+            let tid = RQ[c][k];
+            if tid < MAX_TASKS && TASKS[tid].state == ST_RUNNABLE { return true; }
         }
+    }
+    false
+}
+
+/// Pop the first runnable task from `core`'s queue (dropping stale entries).
+/// Caller holds `sync::SCHED`.
+fn rq_pop_locked(core: usize) -> usize {
+    let c = core & (MAX_CORES - 1);
+    unsafe {
+        loop {
+            let len = RQ_LEN[c];
+            if len == 0 { return 0; }
+            let tid = RQ[c][0];
+            // shift left
+            for k in 1..len { RQ[c][k - 1] = RQ[c][k]; }
+            RQ_LEN[c] = len - 1;
+            if tid < MAX_TASKS && TASKS[tid].state == ST_RUNNABLE { return tid; }
+        }
+    }
+}
+
+/// Enqueue a task onto the queue for its pinned core. Caller holds SCHED.
+fn rq_enqueue_locked(tid: usize) {
+    let cpu = unsafe { TASKS[tid].pref_cpu as usize };
+    rq_push_locked(cpu, tid);
+}
+
+/// Choose the next task for THIS core. Caller MUST hold `sync::SCHED`
+/// (`schedule()` does), so this must not take the lock again.
+fn pick_next(from: usize) -> usize {
+    let me = crate::smp::this_cpu() as u8;
+    let next = rq_pop_locked(me as usize);
+    if next != 0 {
+        return next;
     }
     let idle_kctx = unsafe { IDLE_KCTX[crate::smp::this_cpu() & (MAX_CORES - 1)] };
     if idle_kctx != 0 {
@@ -261,10 +366,16 @@ fn pick_next(from: usize) -> usize {
 /// and its own per-core current slot, so the brief unlocked tail is safe.
 pub fn schedule() {
     let me = crate::smp::this_cpu();
-    let mut switch: Option<(*mut u64, u64)> = None;
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let prev = cur();
+        // The running task was popped when it was last chosen. If it is still
+        // RUNNABLE — a voluntary yield, or a timer preemption (state untouched) —
+        // put it back so it can be scheduled again and is never lost.
+        if prev != 0 && task(prev).state == ST_RUNNABLE {
+            rq_enqueue_locked(prev);
+        }
         let next = pick_next(prev);
         if next != prev {
             unsafe {
@@ -289,12 +400,22 @@ pub fn schedule() {
                 } else {
                     &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
                 };
-                switch = Some((old_slot, new_rsp));
+                let old_fpu = if prev == 0 {
+                    &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
+                } else {
+                    &mut (*core::ptr::addr_of_mut!(TASKS[prev])).fpu as *mut FpuArea as *mut u8
+                };
+                let new_fpu = if next == 0 {
+                    &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
+                } else {
+                    &(*core::ptr::addr_of!(TASKS[next])).fpu as *const FpuArea as *const u8
+                };
+                switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
             }
         }
     }
-    if let Some((old_slot, new_rsp)) = switch {
-        unsafe { switch_context(old_slot, new_rsp) };
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
     }
 }
 
@@ -335,6 +456,7 @@ pub fn kill_current() -> ! {
 /// the CPU is actively using.
 pub fn reclaim_dead() {
     let active = paging::read_cr3();
+    let _l = crate::sync::SCHED.lock();
     for i in 1..MAX_TASKS {
         let t = task_mut(i);
         if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
@@ -359,6 +481,7 @@ fn wake(tid: usize) {
     let t = task_mut(tid);
     if t.state == ST_BLOCKED {
         t.state = ST_RUNNABLE;
+        rq_enqueue_locked(tid);
     }
 }
 
@@ -525,6 +648,7 @@ pub fn notify(id: u64) -> bool {
             let t = task_mut(w);
             if t.state == ST_BLOCKED {
                 t.state = ST_RUNNABLE;
+                rq_enqueue_locked(w);
             }
             true
         }
@@ -553,7 +677,10 @@ pub const BLK_NOTIFY: u8 = 5;
 /// Spawn a child of `parent` from an ELF image. Returns the new tid.
 pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
     let tid = spawn(image)?;
-    task_mut(tid).parent = parent as i16;
+    {
+        let _l = crate::sync::SCHED.lock();
+        task_mut(tid).parent = parent as i16;
+    }
     Some(tid)
 }
 
@@ -575,6 +702,7 @@ pub fn exit_with(code: i64) -> ! {
                 if pt.state == ST_BLOCKED && pt.blk_kind == BLK_WAIT {
                     pt.result = code as u64;
                     pt.state = ST_RUNNABLE;
+                    rq_enqueue_locked(p as usize);
                 }
             }
         }
@@ -598,9 +726,12 @@ pub fn wait(tid: usize) -> i64 {
         return task(tid).exit_code;
     }
     let me = cur();
-    let t = task_mut(me);
-    t.blk_kind = BLK_WAIT;
-    t.state = ST_BLOCKED;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let t = task_mut(me);
+        t.blk_kind = BLK_WAIT;
+        t.state = ST_BLOCKED;
+    }
     schedule();
     task(me).result as i64
 }
@@ -612,11 +743,14 @@ pub fn yield_now() {
 
 /// Sleep for `ticks` timer ticks.
 pub fn sleep(ticks: u64) {
-    let me = cur();
-    let t = task_mut(me);
-    t.waking_at = crate::clock::now() + ticks;
-    t.blk_kind = BLK_SLEEP;
-    t.state = ST_BLOCKED;
+    {
+        let _l = crate::sync::SCHED.lock();
+        let me = cur();
+        let t = task_mut(me);
+        t.waking_at = crate::clock::now() + ticks;
+        t.blk_kind = BLK_SLEEP;
+        t.state = ST_BLOCKED;
+    }
     schedule();
 }
 
@@ -629,6 +763,7 @@ pub fn wake_sleepers() {
         if t.state == ST_BLOCKED && t.blk_kind == BLK_SLEEP && t.waking_at != 0 && now >= t.waking_at {
             t.waking_at = 0;
             t.state = ST_RUNNABLE;
+            rq_enqueue_locked(i);
         }
     }
 }
@@ -678,6 +813,7 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
     }
     t.kctx = top - 56;
     t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
+    rq_enqueue_locked(tid);
     Some(tid)
 }
 
@@ -716,6 +852,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     t.kctx = top - 56;
     // Every task gets a READ-only capability to the shared clock page.
     t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
+    rq_enqueue_locked(tid);
     Some(tid)
 }
 
@@ -815,6 +952,10 @@ pub fn task_state(tid: usize) -> u8 {
     task(tid).state
 }
 
+pub fn task_exit_code(tid: usize) -> i64 {
+    task(tid).exit_code
+}
+
 /// Reserve a task slot for topology demos: no address space, never scheduled.
 /// Its capability table is fully usable by the declarative topology reconciler.
 pub fn spawn_user_stub() -> Option<usize> {
@@ -875,6 +1016,16 @@ pub fn run() {
     unsafe {
         for e in EPS.iter_mut() {
             *e = EMPTY_REND;
+        }
+        // Reset all per-core ready queues for a fresh round, then re-enqueue any
+        // task that is already RUNNABLE (tasks are spawned fresh each round, so
+        // this is normally empty, but it keeps run() self-consistent).
+        {
+            let _l = crate::sync::SCHED.lock();
+            for c in 0..MAX_CORES { RQ_LEN[c] = 0; }
+            for i in 1..MAX_TASKS {
+                if TASKS[i].state == ST_RUNNABLE { rq_enqueue_locked(i); }
+            }
         }
     }
     let boot_rsp: u64;
@@ -1057,10 +1208,11 @@ pub fn ap_sched_init(core: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
 }
 
-/// Per-CPU scheduler loop for an AP. Claims a runnable task (pinned to this core
-/// or pooled for any AP via pref_cpu==0xFF) under SCHED, then schedule() runs it;
-/// when it exits/blocks, schedule() returns to this core's idle context and we
-/// pick again. Task state is guarded by sync::SCHED (see schedule()).
+/// Per-CPU scheduler loop for an AP. Pops tasks from this core's run-queue
+/// (`RQ[core]`) via `schedule()`; when a task exits/blocks, `switch_context`
+/// returns to this core's idle context and the loop runs the next queued task.
+/// An AP is a permanent worker (never retired after one task) and preempts its
+/// own user tasks via the LAPIC timer. Task state is guarded by `sync::SCHED`.
 pub fn ap_scheduler_loop(core: usize) -> ! {
     let core = core & (MAX_CORES - 1);
     ap_sched_init(core);
@@ -1070,23 +1222,27 @@ pub fn ap_scheduler_loop(core: usize) -> ! {
         for _ in 0..1024 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
     }
     crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
+    // Enable this AP's LAPIC timer (vector 0x20, same as the BSP's PIT IRQ0) and
+    // unmask interrupts so the AP preempts its own user tasks symmetrically. The
+    // timer only matters while a user task runs (preempt() gates on from_user and
+    // SCHED_ACTIVE); between tasks the idle loop just burns its pause backoff.
+    crate::smp::enable_lapic_timer(0x20);
+    crate::cpu::enable_interrupts();
     loop {
-        let mut next: usize = 0;
-        {
+        // Run-queue driven: is there anything queued for this core?
+        let has_work = {
             let _l = crate::sync::SCHED.lock();
-            for i in 1..MAX_TASKS {
-                let t = task_mut(i);
-                if t.state != ST_RUNNABLE { continue; }
-                if t.pref_cpu as usize == core { next = i; break; }
-                if t.pref_cpu == 0xFF { t.pref_cpu = core as u8; next = i; break; }
-            }
-        }
-        if next != 0 {
+            unsafe { rq_has_runnable_locked(core) }
+        };
+        if has_work {
             crate::smp::AP_STAGE[core].store(12, Ordering::SeqCst);
+            // Run until the task exits/blocks; switch_context returns us to this
+            // core's idle context (the loop here) when nothing else is runnable.
             schedule();
-            crate::smp::AP_STAGE[core].store(13, Ordering::SeqCst);
-            loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
+            crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
         } else {
+            // No work queued for this core right now: idle, then re-check. An AP
+            // is a permanent worker — never retired after one task.
             for _ in 0..8192 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
         }
     }
