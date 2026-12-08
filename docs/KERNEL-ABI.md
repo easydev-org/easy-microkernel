@@ -276,12 +276,15 @@ cycles leak no per-cycle frames), ✓ **larger task table** (`TASKS[64]`, up fro
 — seL4 likewise sizes its TCB array at build time; a test proves >32 concurrent
 tasks), ✓ **untyped-backed task memory** (each task's kernel stack is carved from
 the PMM's untyped-managed pool at spawn and freed at teardown, not embedded in the
-TCB), ✓ **untyped-backed boot memory** (the kernel-as-root-task reserves a boot
-untyped pool and carves its internal image regions from it). Remaining honest
-follow-up: the TCB *metadata* array is still a bounded build-time array (the
-stacks are already untyped-backed) — allocating the TCB structs themselves from
-untyped would remove the last fixed bound, matching an seL4 that allocates TCBs
-from untyped rather than a static pool.
+TCB), ✓ **untyped-backed TCBs** (the TCB metadata structs are heap-allocated from
+the untyped-backed kernel heap, not a static array — `TASKS` is a pointer table;
+the array length stays bounded at `MAX_TASKS=64` exactly as seL4 bounds TCBs via
+`CONFIG_MAX_NUM_TCB`, but the TCB memory is untyped-backed), ✓ **untyped-backed
+boot memory** (the kernel-as-root-task reserves a boot untyped pool and carves its
+internal image regions from it). Remaining differences from seL4 are deliberate
+design choices, not gaps: the kernel uses a simpler bump allocator over untyped
+rather than a full retype-on-demand capability tree, and scheduling is
+priority + round-robin rather than MCS.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
