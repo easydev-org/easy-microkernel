@@ -56,6 +56,7 @@ pub mod sys {
     pub const TASK_RESUME: u64 = 84;
     pub const MAP_INTO: u64 = 85;
     pub const CAP_OBJID: u64 = 86;
+    pub const MSG_BADGE: u64 = 87;
 
     /// Raw syscall with up to 4 arguments (the 4th via r10).
     #[inline]
@@ -363,6 +364,25 @@ pub fn map_into(tid: usize, page_slot: usize, va: u64) -> Option<u64> {
 /// with `send`/`recv`). Returns None for slots without a backing object.
 pub fn cap_objid(cap_slot: usize) -> Option<u64> {
     let r = unsafe { sys::raw3(sys::CAP_OBJID, cap_slot as u64, 0, 0) };
+    if r == u64::MAX { None } else { Some(r) }
+}
+
+/// Badge of the sender of the most recently received message. Lets one server
+/// endpoint demultiplex many clients (each client holds a distinctly-badged cap
+/// to the same endpoint).
+pub fn msg_badge() -> u64 {
+    unsafe { sys::raw3(sys::MSG_BADGE, 0, 0, 0) }
+}
+
+/// Cap-kind tags for `cap_find`.
+pub const CAP_ENDPOINT: u64 = 0;
+pub const CAP_SHAREDPAGE: u64 = 1;
+pub const CAP_REGION: u64 = 3;
+
+/// Find a capability slot of the given kind tag, optionally matching an object id
+/// (`u64::MAX` = any). Returns the slot, or None.
+pub fn cap_find(tag: u64, id: u64) -> Option<u64> {
+    let r = unsafe { sys::raw3(sys::CAP_FIND, tag, id, 0) };
     if r == u64::MAX { None } else { Some(r) }
 }
 

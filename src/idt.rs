@@ -134,6 +134,7 @@ pub const SYS_TASK_KILL: u64 = 83; // kill task rdi (supervisor action)
 pub const SYS_TASK_RESUME: u64 = 84; // resume faulted task rdi (supervisor action)
 pub const SYS_MAP_INTO: u64 = 85; // map caller's shared page (slot rsi) into task rdi at VA rdx (supervisor action)
 pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpoint id, etc.) -> id or u64::MAX
+pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received message's sender
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -358,6 +359,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xE803 {
                 sched::EPOBJ_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xEB03 {
+                sched::BADGE_COUNT.fetch_add(1, Ordering::SeqCst);
             }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
@@ -814,6 +818,7 @@ fn syscall(f: &mut TrapFrame) {
                     let m = match (tag, c.kind) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
+                        (3, crate::cap::ObjKind::SharedRegion(x)) => any || x == id,
                         _ => false,
                     };
                     if m {
@@ -839,6 +844,7 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_PING => 0x1234,
+        SYS_MSG_BADGE => unsafe { sched::TASKS[tid].last_badge },
         SYS_SET_SUPERVISOR => {
             // rdi = child tid, rsi = caller's slot of the fault Notification cap.
             let child = f.rdi as usize;

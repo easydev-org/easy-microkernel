@@ -1147,6 +1147,55 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Badge demultiplexing (seL4-style): ONE server endpoint serves TWO clients
+    // that differ only by the badge of the capability they were granted to it.
+    // The server reads msg_badge() and replies to the matching client. Proves a
+    // single endpoint can safely serve many clients.
+    {
+        let srv = unsafe {
+            let s = &_binary_build_badgedsrv_rs_elf_start as *const u8;
+            let e = &_binary_build_badgedsrv_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cli = unsafe {
+            let s = &_binary_build_badgecli_rs_elf_start as *const u8;
+            let e = &_binary_build_badgecli_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        const BADGE_A: u64 = 0xA11CE;
+        const BADGE_B: u64 = 0xB0B;
+        let s = sched::spawn(srv);
+        let ca = sched::spawn(cli);
+        let cb = sched::spawn(cli);
+        if let (Some(s), Some(ca), Some(cb)) = (s, ca, cb) {
+            sched::give_cap(s, ObjKind::Endpoint(140), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(141), Rights::SEND, 0);
+            sched::give_cap(s, ObjKind::Endpoint(142), Rights::SEND, 0);
+            // Each client gets a cap to the SAME endpoint (140) with a distinct
+            // badge. The badge is the only difference the server sees.
+            sched::give_cap(ca, ObjKind::Endpoint(140), Rights::SEND, BADGE_A);
+            sched::give_cap(cb, ObjKind::Endpoint(140), Rights::SEND, BADGE_B);
+            sched::give_cap(ca, ObjKind::Endpoint(141), Rights::RECV, 0);
+            sched::give_cap(cb, ObjKind::Endpoint(142), Rights::RECV, 0);
+            // Per-client config page: [u64 reply_ep][u64 badge].
+            for (c, reply_ep, badge) in [(ca, 141u64, BADGE_A), (cb, 142u64, BADGE_B)] {
+                let rgn = object::create_region(1).expect("badge cfg region");
+                let (frame, _) = object::region_info(rgn).expect("badge cfg info");
+                unsafe {
+                    let p = frame as *mut u64;
+                    *p = reply_ep;
+                    *p.add(1) = badge;
+                }
+                sched::give_cap(c, ObjKind::SharedRegion(rgn), Rights::READ, 0);
+            }
+            sched::run();
+            pass(
+                sched::BADGE_COUNT.load(core::sync::atomic::Ordering::SeqCst) == 2,
+                "badge demultiplexing: one endpoint served two clients distinguished only by cap badge",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1780,6 +1829,10 @@ extern "C" {
     static _binary_build_epobjsrv_rs_elf_end: u8;
     static _binary_build_epobjcli_rs_elf_start: u8;
     static _binary_build_epobjcli_rs_elf_end: u8;
+    static _binary_build_badgedsrv_rs_elf_start: u8;
+    static _binary_build_badgedsrv_rs_elf_end: u8;
+    static _binary_build_badgecli_rs_elf_start: u8;
+    static _binary_build_badgecli_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

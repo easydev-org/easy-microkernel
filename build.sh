@@ -29,6 +29,8 @@ cp userland/build/faultsup_rs_elf.o "$OUT/faultsup_rs_elf.o"
 cp userland/build/faultchild_rs_elf.o "$OUT/faultchild_rs_elf.o"
 cp userland/build/epobjsrv_rs_elf.o "$OUT/epobjsrv_rs_elf.o"
 cp userland/build/epobjcli_rs_elf.o "$OUT/epobjcli_rs_elf.o"
+cp userland/build/badgedsrv_rs_elf.o "$OUT/badgedsrv_rs_elf.o"
+cp userland/build/badgecli_rs_elf.o "$OUT/badgecli_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -98,6 +100,8 @@ rustc \
   -C link-arg="$OUT/faultchild_rs_elf.o" \
   -C link-arg="$OUT/epobjsrv_rs_elf.o" \
   -C link-arg="$OUT/epobjcli_rs_elf.o" \
+  -C link-arg="$OUT/badgedsrv_rs_elf.o" \
+  -C link-arg="$OUT/badgecli_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \

@@ -57,6 +57,7 @@ pub struct Task {
     pub pend_caps: CapXfer,
     pub last_obj: u64, // id of the most recently created object (for destroy(0))
     pub last_recv_slot: i16, // slot of the most recently received transferred cap
+    pub last_badge: u64, // badge of the most recently received message's sender
     pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
     /// Fault delegation (seL4-style): if `sup_tid >= 0`, a fault in this task is
     /// reported to that supervisor (its notification cap at `sup_notif`) instead
@@ -93,6 +94,7 @@ impl Task {
             pend_caps: EMPTY_XFER,
             last_obj: 0,
             last_recv_slot: -1,
+            last_badge: 0,
             parent: -1,
             sup_tid: -1,
             sup_notif: -1,
@@ -176,6 +178,8 @@ pub static FAULT_DELEGATED: core::sync::atomic::AtomicBool = core::sync::atomic:
 /// Set when a client sent to a dynamically-created Endpoint object and got the
 /// reply (the object-id -> EPS-slot resolution path works end to end).
 pub static EPOBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Counts clients that verified the badge-demultiplexed reply (expect 2).
+pub static BADGE_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -757,15 +761,19 @@ pub struct Msg {
     pub words: [u64; MSG_WORDS],
     pub len: usize,
     pub xfer: CapXfer,
+    /// seL4-style delivery badge: the badge of the endpoint capability the sender
+    /// used to address the receiver. Lets one server endpoint demultiplex many
+    /// clients (each client is granted a distinctly-badged cap to the same ep).
+    pub badge: u64,
 }
 impl Msg {
     pub const fn empty() -> Self {
-        Msg { words: [0; MSG_WORDS], len: 0, xfer: EMPTY_XFER }
+        Msg { words: [0; MSG_WORDS], len: 0, xfer: EMPTY_XFER, badge: 0 }
     }
     pub fn one(word: u64) -> Self {
         let mut w = [0u64; MSG_WORDS];
         w[0] = word;
-        Msg { words: w, len: 1, xfer: EMPTY_XFER }
+        Msg { words: w, len: 1, xfer: EMPTY_XFER, badge: 0 }
     }
 }
 
@@ -876,6 +884,24 @@ pub fn resolve_ep(idx: u64) -> u64 {
 }
 
 /// Check that `tid` holds a capability for endpoint `idx` with `need` rights.
+/// The badge of the sender's endpoint capability for `idx` (0 if none). Used as
+/// the delivery badge so a receiver can identify the sender of a message on a
+/// shared endpoint (seL4-style).
+fn ep_cap_badge(tid: usize, idx: u64) -> u64 {
+    let t = task(tid);
+    let key = resolve_ep(idx);
+    for slot in 0..crate::cap::MAX_SLOTS {
+        if let Some(c) = t.caps.get(slot) {
+            if let ObjKind::Endpoint(x) = c.kind {
+                if resolve_ep(x) == key {
+                    return c.badge;
+                }
+            }
+        }
+    }
+    0
+}
+
 fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {
     let t = task(tid);
     // A cap stores the endpoint identifier in one of two forms: a small static
@@ -948,6 +974,7 @@ fn deliver(from: usize, rid: usize, msg: &Msg) {
     }
     rt.msg.len = take;
     rt.result = if take > 0 { rt.msg.words[0] } else { 0 };
+    rt.last_badge = msg.badge;
     if msg.xfer.n > 0 {
         install_xfer(rid, &msg.xfer, from);
     }
@@ -963,6 +990,11 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
         serial::write_str("\n");
         kill_current();
     }
+    // Capture the badge of the endpoint capability this sender used. The badge
+    // was attached when the server (or init) granted the client its cap, so the
+    // receiver can demultiplex many clients sharing one endpoint.
+    let mut msg = msg;
+    msg.badge = ep_cap_badge(tid, idx);
     let mut fastpath_to: Option<usize> = None;
     {
         let _l = crate::sync::SCHED.lock();
