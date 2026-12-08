@@ -1542,6 +1542,26 @@ pub fn map_shared_into(tid: usize, id: u64) -> Option<u64> {
     map_shared_with_rights(tid, id, Rights::READ | Rights::WRITE)
 }
 
+/// Map a Frame object (a 4 KiB page carved from untyped) into `tid` at a
+/// deterministic VA; returns the VA. Writable + user.
+pub fn map_frame_into(tid: usize, id: u64) -> Option<u64> {
+    let phys = crate::object::frame_info(id)?;
+    let cr3 = task(tid).cr3;
+    if cr3 == 0 {
+        return None;
+    }
+    let slot = (id % 256) as u64;
+    let va = crate::user::SHARED_VA_BASE + 0x80 * crate::user::SHARED_VA_STRIDE
+        + slot * crate::user::SHARED_VA_STRIDE;
+    crate::paging::map_page(
+        cr3,
+        va,
+        phys,
+        crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
+    );
+    Some(va)
+}
+
 /// Map a shared page with the given rights (W only if `rights` contains WRITE).
 /// The caller must have verified the cap grants at least READ.
 pub fn map_shared_with_rights(tid: usize, id: u64, rights: Rights) -> Option<u64> {

@@ -49,6 +49,8 @@ pub enum ObjKind {
     Device(u64),
     SharedRegion(u64),
     Notification(u64),
+    /// Untyped memory: a physical region retypeable into typed objects.
+    Untyped(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +72,7 @@ impl ObjKind {
             ObjKind::Device(x) => x == id,
             ObjKind::SharedRegion(x) => x == id,
             ObjKind::Notification(x) => x == id,
+            ObjKind::Untyped(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

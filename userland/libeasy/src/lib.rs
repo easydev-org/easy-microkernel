@@ -59,6 +59,9 @@ pub mod sys {
     pub const MSG_BADGE: u64 = 87;
     pub const SET_PRIORITY: u64 = 88;
     pub const REPLY: u64 = 89;
+    pub const UNTYPED_CREATE: u64 = 90;
+    pub const UNTYPED_RETYPE: u64 = 91;
+    pub const MAP_FRAME: u64 = 92;
 
     /// Raw syscall with up to 4 arguments (the 4th via r10).
     #[inline]
@@ -202,6 +205,26 @@ pub fn call(send_ep: u64, reply_ep: u64, word: u64) -> u64 {
 /// if a call was pending (single use).
 pub fn reply(word: u64) -> bool {
     (unsafe { sys::raw3(sys::REPLY, word, 0, 0) }) == 0
+}
+
+/// Create `pages` pages of untyped memory; returns a cap slot to the region
+/// (READ|WRITE|GRANT). Carve frames from it with `untyped_retype_frame`.
+pub fn untyped_create(pages: u64) -> Option<usize> {
+    let r = unsafe { sys::raw3(sys::UNTYPED_CREATE, pages, 0, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Carve a 4 KiB Frame from untyped `untyped_slot` at byte `offset`; returns a
+/// Frame cap slot (map it with `map_frame`).
+pub fn untyped_retype_frame(untyped_slot: usize, offset: u64) -> Option<usize> {
+    let r = unsafe { sys::raw3(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Map a Frame cap into this task; returns the VA (page-aligned), or None.
+pub fn map_frame(frame_slot: usize) -> Option<usize> {
+    let r = unsafe { sys::raw3(sys::MAP_FRAME, frame_slot as u64, 0, 0) };
+    if r == u64::MAX || r == 0 { None } else { Some(r as usize) }
 }
 
 /// Map the shared page behind `cap_slot`; returns the base address, or None.

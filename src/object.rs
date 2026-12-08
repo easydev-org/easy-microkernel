@@ -25,6 +25,11 @@ pub enum ObjType {
     SharedRegion,
     /// A notification object: a wake-up primitive, optionally bound to an IRQ.
     Notification,
+    /// seL4-style untyped memory: a contiguous physical region the holder may
+    /// carve into typed objects (currently frames) with SYS_UNTYPED_RETYPE.
+    Untyped,
+    /// A single 4 KiB page carved from an Untyped (does not own its memory).
+    Frame,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +182,96 @@ pub fn notification_for_irq(irq: u8) -> Option<u64> {
         }
     }
     None
+}
+
+/// Create an untyped memory region of `pages` frames (seL4-style); returns its id.
+/// The holder can carve frames out of it with `untyped_retype_frame`.
+pub fn create_untyped(pages: usize) -> Option<u64> {
+    if pages == 0 || pages > 256 {
+        return None;
+    }
+    let base = pmm::alloc_contiguous(pages)?;
+    if base == 0 {
+        return None;
+    }
+    unsafe { core::ptr::write_bytes(base as *mut u8, 0, pages * pmm::FRAME_SIZE) };
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                OBJS[i] = Entry {
+                    live: true,
+                    ty: ObjType::Untyped,
+                    frame: base,
+                    mmio_base: 0,
+                    mmio_len: (pages * pmm::FRAME_SIZE) as u64,
+                    pending: 0,
+                    waiter: -1,
+                    irq: 255,
+                    ep_slot: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// (base, total bytes) of an untyped region, or None.
+pub fn untyped_info(id: u64) -> Option<(u64, u64)> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Untyped {
+                Some((OBJS[i].frame, OBJS[i].mmio_len))
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
+}
+
+/// Carve a single 4 KiB Frame out of the untyped region `untyped_id` at byte
+/// offset `offset` (page-aligned, within the region). Creates a Frame object for
+/// that physical page; the caller maps it via SYS_MAP_FRAME.
+pub fn untyped_retype_frame(untyped_id: u64, offset: u64) -> Option<u64> {
+    let (base, len) = untyped_info(untyped_id)?;
+    if offset % pmm::FRAME_SIZE as u64 != 0 || offset + pmm::FRAME_SIZE as u64 > len {
+        return None;
+    }
+    let phys = base + offset;
+    unsafe {
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                OBJS[i] = Entry {
+                    live: true,
+                    ty: ObjType::Frame,
+                    frame: phys,
+                    mmio_base: 0,
+                    mmio_len: 0,
+                    pending: 0,
+                    waiter: -1,
+                    irq: 255,
+                    ep_slot: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// (physical base) of a Frame object, or None.
+pub fn frame_info(id: u64) -> Option<u64> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Frame {
+                Some(OBJS[i].frame)
+            } else {
+                None
+            }
+        },
+        None => None,
+    }
 }
 
 /// Create a contiguous shared region of `pages` frames; returns its id.
@@ -358,13 +453,13 @@ pub fn destroy(id: u64) -> usize {
         Some(i) => i,
         None => return 0,
     };
-    let (frame, is_region, region_len) = unsafe {
+    let (frame, ty, region_len) = unsafe {
         if !OBJS[i].live {
             return 0;
         }
         OBJS[i].live = false;
         let f = OBJS[i].frame;
-        let reg = OBJS[i].ty == ObjType::SharedRegion;
+        let t = OBJS[i].ty;
         let rl = OBJS[i].mmio_len;
         // Free the rendezvous slot so a destroyed endpoint's id can't keep
         // routing IPC (and the slot can be reused).
@@ -372,20 +467,31 @@ pub fn destroy(id: u64) -> usize {
             crate::sched::free_ep_slot(OBJS[i].ep_slot as usize);
         }
         OBJS[i].frame = 0;
-        (f, reg, rl)
+        (f, t, rl)
     };
     let n = crate::sched::revoke_object_everywhere(id);
     if frame != 0 {
-        if is_region {
-            let pages = (region_len as usize + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
-            for p in 0..pages {
-                let f = frame + (p * pmm::FRAME_SIZE) as u64;
-                crate::sched::unmap_frame_everywhere(f);
-                pmm::free_frame(f);
+        match ty {
+            // SharedRegion and Untyped own a contiguous physical range: unmap and
+            // free every page of it.
+            ObjType::SharedRegion | ObjType::Untyped => {
+                let pages = (region_len as usize + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
+                for p in 0..pages {
+                    let f = frame + (p * pmm::FRAME_SIZE) as u64;
+                    crate::sched::unmap_frame_everywhere(f);
+                    pmm::free_frame(f);
+                }
             }
-        } else {
-            crate::sched::unmap_frame_everywhere(frame);
-            pmm::free_frame(frame);
+            // A Frame carved from an Untyped does NOT own its physical memory
+            // (the parent Untyped does); just unmap it, don't free.
+            ObjType::Frame => {
+                crate::sched::unmap_frame_everywhere(frame);
+            }
+            // SharedPage owns a single frame.
+            _ => {
+                crate::sched::unmap_frame_everywhere(frame);
+                pmm::free_frame(frame);
+            }
         }
     }
     n

@@ -93,6 +93,8 @@ pub static INIT_RS_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 /// One-shot reply-capability test: set when the server replied only via the
 /// kernel-installed binding (first ok, second denied).
 pub static REPLY_CAP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Untyped/retype test: set when carved frames are real, distinct, usable memory.
+pub static UNTYPED_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -142,6 +144,9 @@ pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpo
 pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received message's sender
 pub const SYS_SET_PRIORITY: u64 = 88; // set task rdi's scheduling priority to rsi (0 = highest)
 pub const SYS_REPLY: u64 = 89; // reply to the caller of the last Call via the one-shot reply binding (rdi = word)
+pub const SYS_UNTYPED_CREATE: u64 = 90; // create untyped memory of rdi pages -> cap slot (READ|WRITE|GRANT on the region)
+pub const SYS_UNTYPED_RETYPE: u64 = 91; // rdi = untyped cap slot, rsi = byte offset -> new Frame cap slot
+pub const SYS_MAP_FRAME: u64 = 92; // rdi = Frame cap slot -> map it into caller, return VA
 #[repr(C, align(16))]
 struct IstStack([u8; 16384]);
 static mut IST1: IstStack = IstStack([0; 16384]);
@@ -380,6 +385,9 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xF102 {
                 REPLY_CAP_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xEA01 {
+                UNTYPED_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi >= 0xED11 && f.rdi <= 0xED13 {
                 let id = (f.rdi - 0xED10) as u32; // 1,2,3
@@ -675,6 +683,8 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Device => crate::cap::ObjKind::Device(id),
                         crate::object::ObjType::SharedRegion => crate::cap::ObjKind::SharedRegion(id),
                         crate::object::ObjType::Notification => crate::cap::ObjKind::Notification(id),
+                        crate::object::ObjType::Untyped => crate::cap::ObjKind::Untyped(id),
+                        crate::object::ObjType::Frame => crate::cap::ObjKind::Frame(id),
                     };
                     match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -896,6 +906,62 @@ fn syscall(f: &mut TrapFrame) {
             // kernel-installed one-shot binding — no endpoint argument, so the
             // server cannot target an arbitrary endpoint (no confused deputy).
             if sched::reply(tid, f.rdi) { 0 } else { u64::MAX }
+        }
+        SYS_UNTYPED_CREATE => {
+            // rdi = pages. Create untyped memory; install a cap in the caller.
+            match crate::object::create_untyped(f.rdi as usize) {
+                Some(id) => match unsafe {
+                    sched::TASKS[tid].caps.mint(
+                        crate::cap::ObjKind::Untyped(id),
+                        crate::cap::Rights::READ | crate::cap::Rights::WRITE | crate::cap::Rights::GRANT,
+                        0,
+                    )
+                } {
+                    Some(slot) => slot as u64,
+                    None => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_UNTYPED_RETYPE => {
+            // rdi = untyped cap slot, rsi = byte offset. Carve a 4 KiB Frame and
+            // install a Frame cap in the caller (must hold the untyped with WRITE).
+            let slot = f.rdi as usize;
+            let off = f.rsi;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
+                    crate::cap::ObjKind::Untyped(uid) => {
+                        match crate::object::untyped_retype_frame(uid, off) {
+                            Some(fid) => match unsafe {
+                                sched::TASKS[tid].caps.mint(
+                                    crate::cap::ObjKind::Frame(fid),
+                                    crate::cap::Rights::READ | crate::cap::Rights::WRITE,
+                                    0,
+                                )
+                            } {
+                                Some(s) => s as u64,
+                                None => u64::MAX,
+                            },
+                            None => u64::MAX,
+                        }
+                    }
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
+        }
+        SYS_MAP_FRAME => {
+            // rdi = Frame cap slot. Map the page into the caller; return its VA.
+            let slot = f.rdi as usize;
+            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::READ) => match c.kind {
+                    crate::cap::ObjKind::Frame(fid) => {
+                        sched::map_frame_into(tid, fid).unwrap_or(u64::MAX)
+                    }
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
         }
         SYS_SET_PRIORITY => {
             // rdi = target tid, rsi = priority (0 = highest). Affects scheduling
