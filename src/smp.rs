@@ -10,8 +10,6 @@ use crate::paging;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const APIC_BASE: u64 = 0xfee0_0000;
-const TRAMPOLINE_ADDR: u64 = 0x8000;
-const TRAMPOLINE_VEC: u32 = 0x08; // 0x8000 >> 12
 
 // Per-AP stack region: each AP gets 16 KiB, based near 0x9_0000 (identity mapped,
 // below 1 MiB). AP stacks grow downward from these tops.
@@ -50,6 +48,8 @@ pub static AP_STAGE: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
     core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
 ];
 pub static DIAG_HALT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Set by the BSP after bring_up; APs wait for it before touching shared TASKS.
+pub static AP_GO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Gate: the BSP sets this after all APs are up and the trampoline page is no
 /// longer being rewritten. An AP that took the handed-off task waits for it
 /// before entering ring-3, so the ring-3 handoff runs in a quiescent state
@@ -174,17 +174,37 @@ pub fn this_cpu_ap() -> usize {
 }
 
 /// Copy the trampoline to 0x8000 and write its fixed data slots.
-fn place_trampoline(cr3: u64, stack_top: u64) {
+/// Base of the first per-AP trampoline page. Each AP (core 1,2,...) gets its own
+/// page at TRAMPOLINE_BASE + (core-1)*0x1000, so the BSP never rewrites a page
+/// another AP is using — this eliminates the single-shared-page rewrite race
+/// (a late AP reading a half-rewritten GDT copy -> triple fault).
+const TRAMPOLINE_BASE: u64 = 0x8000;
+const PAGE: u64 = 0x1000;
+
+fn tramp_page(core: usize) -> u64 {
+    // core is 1-based for APs; page 0 at 0x8000, page 1 at 0x9000, ...
+    TRAMPOLINE_BASE + ((core - 1) as u64) * PAGE
+}
+fn tramp_vec(core: usize) -> u32 {
+    ((TRAMPOLINE_BASE + ((core - 1) as u64) * PAGE) >> 12) as u32
+}
+
+/// Copy the relocatable trampoline into `base` and fill its fixed data slots.
+fn place_trampoline_at(base: u64, cr3: u64, stack_top: u64) {
     unsafe {
         let s = &__trampoline_start as *const u8;
         let e = &__trampoline_end as *const u8;
         let len = e as usize - s as usize;
-        let dst = TRAMPOLINE_ADDR as *mut u8;
+        let dst = base as *mut u8;
         core::ptr::copy_nonoverlapping(s, dst, len);
-        // fixed slots the trampoline reads (see trampoline.S)
-        core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F0 - 0x8000) as *mut u64, cr3);
-        core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81F8 - 0x8000) as *mut u64, ap_main as usize as u64);
-        core::ptr::write_unaligned((TRAMPOLINE_ADDR + 0x81E0 - 0x8000) as *mut u64, stack_top);
+        // A copy of the REAL kernel GDT right after the trampoline code so the AP
+        // enters 64-bit already on the kernel's selectors (CS=0x08). The GDT
+        // image lives at base+0x400 and its lgdt descriptor at base+0x4B0.
+        crate::gdt::copy_gdt_to(base + 0x400);
+        // fixed slots the trampoline reads (see trampoline.S), base-relative.
+        core::ptr::write_unaligned((base + 0x1F0) as *mut u64, cr3);
+        core::ptr::write_unaligned((base + 0x1F8) as *mut u64, ap_main as usize as u64);
+        core::ptr::write_unaligned((base + 0x1E0) as *mut u64, stack_top);
     }
 }
 
@@ -194,14 +214,22 @@ pub extern "C" fn ap_main() -> ! {
     // Dedup by CPUID APIC id so a duplicate SIPI doesn't double-count AP_COUNT.
     let id = crate::cpu::lapic_id();
     let bit = 1u32 << (id & 31);
-    if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit == 0 {
-        let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        if core < MAX_CPUS {
-            crate::percpu::bump_work(core);
-            crate::smp::AP_STAGE[core].store(6, Ordering::SeqCst);
-        }
+    if AP_ID_BITS.fetch_or(bit, Ordering::SeqCst) & bit != 0 {
+        loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
     }
-    loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
+    let core = AP_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if core >= MAX_CPUS { loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } } }
+    crate::percpu::bump_work(core);
+    // Full per-CPU setup, then the per-CPU scheduler loop. (IPIs are now
+    // directed per-AP with per-AP trampoline pages, so bringing up one AP no
+    // longer resets the others — the old broadcast-IPI flake is gone.)
+    crate::gdt::adopt_kernel_gdt();
+    crate::idt::reload();
+    set_gs_core(core);
+    let stack_top = ap_stack_top(core);
+    crate::gdt::set_rsp0_for(core, stack_top);
+    crate::gdt::load_tr(core);
+    crate::sched::ap_scheduler_loop(core);
 }
 
 unsafe fn send_ipi(apic_id: u8, cmd: u32) {
@@ -232,34 +260,73 @@ unsafe fn delay() {
 pub fn bring_up(ids: &[u8], bsp_id: u8) -> usize {
     BSP_ID.store(bsp_id, Ordering::Relaxed);
     let cr3 = paging::read_cr3();
-    let mut sent = 0usize;
-    let mut stack_idx = 0u64;
+    // Phase 1: lay down EVERY AP's trampoline page up front. Pages are
+    // per-AP/independent, so this can't disturb any running AP; doing all
+    // placement before any SIPI also means an AP never starts while the BSP is
+    // still writing pages (removes the single-page rewrite race entirely).
+    let mut cores: [usize; 8] = [0; 8];
+    let mut n = 0usize;
+    let mut core_idx = 0usize;
     for &id in ids {
-        if id == bsp_id {
-            continue;
-        }
-        // There is only ONE trampoline page (0x8000). Place this AP's copy and
-        // wait until it has left the trampoline (checked in from ap_main) before
-        // the next iteration overwrites it — otherwise a slow AP executes a blob
-        // another AP already rewrote (wrong stack / duplicate APIC id).
-        let want = (AP_COUNT.load(Ordering::SeqCst) + 1) as usize;
-        let stack_top = ap_stack_top((stack_idx + 1) as usize);
-        place_trampoline(cr3, stack_top);
-        stack_idx += 1;
+        if id == bsp_id { continue; }
+        core_idx += 1;
+        if core_idx >= MAX_CPUS { break; }
+        cores[n] = core_idx;
+        place_trampoline_at(tramp_page(core_idx), cr3, ap_stack_top(core_idx));
+        n += 1;
+    }
+    // Phase 2: INIT each AP (assert/deassert with the spec-required delay).
+    for k in 0..n {
+        let id = apic_id_of(ids, bsp_id, cores[k]);
         unsafe {
-            send_ipi(id, 0x000C_4500); // INIT assert
+            send_ipi(id, 0x0000_4500); // INIT assert
             delay();
-            send_ipi(id, 0x000C_0500); // INIT deassert
+            send_ipi(id, 0x0000_0500); // INIT deassert
             delay();
-            send_ipi(id, 0x000C_4600 | TRAMPOLINE_VEC); // single SIPI
         }
-        // Wait (bounded) for this AP to check in before reusing the trampoline.
-        let mut spins = 0u64;
-        while AP_COUNT.load(Ordering::SeqCst) < want && spins < 2_000_000 {
-            core::hint::spin_loop();
-            spins += 1;
+    }
+    // Phase 3: SIPI each AP, then wait (with retries) for it to check in.
+    let mut sent = 0usize;
+    for k in 0..n {
+        let core = cores[k];
+        let id = apic_id_of(ids, bsp_id, core);
+        let vec = tramp_vec(core);
+        let want = AP_COUNT.load(Ordering::SeqCst) + 1;
+        let mut up = false;
+        for attempt in 0..5 {
+            unsafe { send_ipi(id, 0x0000_0600 | vec); }
+            let mut lo: u32; let mut hi: u32;
+            unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); }
+            let start = ((hi as u64) << 32) | lo as u64;
+            loop {
+                if AP_COUNT.load(Ordering::SeqCst) >= want { up = true; break; }
+                unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); }
+                let now = ((hi as u64) << 32) | lo as u64;
+                if now.wrapping_sub(start) > 300_000_000 { break; }
+                core::hint::spin_loop();
+            }
+            if up { break; }
+            if attempt < 4 {
+                unsafe {
+                    send_ipi(id, 0x0000_4500);
+                    delay();
+                    send_ipi(id, 0x0000_0500);
+                    delay();
+                }
+            }
         }
         sent += 1;
     }
     sent
+}
+
+/// The k-th non-BSP APIC id (matches the core ordering in `bring_up`).
+fn apic_id_of(ids: &[u8], bsp_id: u8, core: usize) -> u8 {
+    let mut idx = 0usize;
+    for &id in ids {
+        if id == bsp_id { continue; }
+        idx += 1;
+        if idx == core { return id; }
+    }
+    0
 }

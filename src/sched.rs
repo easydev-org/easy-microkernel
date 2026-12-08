@@ -195,13 +195,29 @@ fn cur() -> usize {
 
 /// This core's current task id (public accessor for syscall dispatch).
 pub fn cur_tid() -> usize {
-    if crate::smp::this_cpu_ap() != 0 { return unsafe { AP_LAST_TID.load(Ordering::Relaxed) as usize }; }
+    // Per-CPU current is maintained by schedule() in CUR_BY_CORE on every core,
+    // including APs, so it is the single source of truth everywhere.
     cur()
 }
 
 /// Pin a task to a specific core (used to place user work on APs).
 pub fn set_pref_cpu(tid: usize, cpu: u8) {
+    let _l = crate::sync::SCHED.lock();
     task_mut(tid).pref_cpu = cpu;
+}
+
+/// Retire a demo task that no AP ever claimed. If an AP has claimed it (its
+/// pref_cpu was changed from the pool marker 0xFF to a real core) we must NOT
+/// kill it: that AP is about to run it and will mark it DEAD on exit via
+/// exit_with/cur_tid. Killing a claimed task races the AP and makes the AP's
+/// pick_next find nothing (a spurious demo failure).
+pub fn retire_task(tid: usize) {
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    let unclaimed = t.pref_cpu == 0xFF;
+    if unclaimed && (t.state == ST_RUNNABLE || t.state == ST_BLOCKED) {
+        t.state = ST_DEAD;
+    }
 }
 
 fn task_mut(i: usize) -> &'static mut Task {
@@ -253,9 +269,20 @@ pub fn schedule() {
         if next != prev {
             unsafe {
                 CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
+                // Idle (task 0) uses this core's saved idle CR3, NOT TASKS[0].cr3:
+                // TASKS[0].cr3 is only meaningful on the BSP (set by run()); on an
+                // AP it is 0, and loading CR3=0 would fault. Each core has its own
+                // idle address space recorded in IDLE_CR3.
+                let new_cr3 = if next == 0 {
+                    IDLE_CR3[me & (MAX_CORES - 1)]
+                } else {
+                    task(next).cr3
+                };
                 let n = task(next);
                 gdt::set_rsp0(n.kstack_top);
-                paging::load_cr3(n.cr3);
+                if new_cr3 != 0 {
+                    paging::load_cr3(new_cr3);
+                }
                 let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
                 let old_slot = if prev == 0 {
                     &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
@@ -1028,6 +1055,41 @@ pub fn ap_sched_init(core: usize) {
         IDLE_KCTX[core & (MAX_CORES - 1)] = 0;
     }
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
+}
+
+/// Per-CPU scheduler loop for an AP. Claims a runnable task (pinned to this core
+/// or pooled for any AP via pref_cpu==0xFF) under SCHED, then schedule() runs it;
+/// when it exits/blocks, schedule() returns to this core's idle context and we
+/// pick again. Task state is guarded by sync::SCHED (see schedule()).
+pub fn ap_scheduler_loop(core: usize) -> ! {
+    let core = core & (MAX_CORES - 1);
+    ap_sched_init(core);
+    crate::smp::AP_STAGE[core].store(10, Ordering::SeqCst);
+    // Don't touch shared TASKS until the BSP has finished bring_up.
+    while !crate::smp::AP_GO.load(Ordering::SeqCst) {
+        for _ in 0..1024 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+    }
+    crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
+    loop {
+        let mut next: usize = 0;
+        {
+            let _l = crate::sync::SCHED.lock();
+            for i in 1..MAX_TASKS {
+                let t = task_mut(i);
+                if t.state != ST_RUNNABLE { continue; }
+                if t.pref_cpu as usize == core { next = i; break; }
+                if t.pref_cpu == 0xFF { t.pref_cpu = core as u8; next = i; break; }
+            }
+        }
+        if next != 0 {
+            crate::smp::AP_STAGE[core].store(12, Ordering::SeqCst);
+            schedule();
+            crate::smp::AP_STAGE[core].store(13, Ordering::SeqCst);
+            loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
+        } else {
+            for _ in 0..8192 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+        }
+    }
 }
 
 pub fn run_ap(core: usize) {
