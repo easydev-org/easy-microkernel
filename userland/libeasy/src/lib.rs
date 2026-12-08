@@ -68,6 +68,7 @@ pub mod sys {
     pub const UNMAP_FRAME: u64 = 99;
     pub const VSPACE_MAP: u64 = 100;
     pub const VSPACE_UNMAP: u64 = 101;
+    pub const UNTYPED_SPLIT: u64 = 102;
     pub const TICKS_RUN: u64 = 94;
     pub const MAP_FRAME: u64 = 92;
 
@@ -238,6 +239,14 @@ pub fn untyped_retype_tcb(untyped_slot: usize, offset: u64) -> Option<usize> {
 /// Retype a first-class SchedContext object (type=2) from untyped at `offset`.
 pub fn untyped_retype_sched_context(untyped_slot: usize, offset: u64) -> Option<usize> {
     let r = unsafe { sys::raw4(sys::UNTYPED_RETYPE, untyped_slot as u64, offset, 2, 0) };
+    if r == u64::MAX { None } else { Some(r as usize) }
+}
+
+/// Split a child Untyped object from a parent untyped (hierarchical retype):
+/// `pages` pages at byte `offset`. Returns the child untyped cap slot. Pages are
+/// returned to the parent when the child is destroyed.
+pub fn untyped_split(parent_slot: usize, offset: u64, pages: u64) -> Option<usize> {
+    let r = unsafe { sys::raw3(sys::UNTYPED_SPLIT, parent_slot as u64, offset, pages) };
     if r == u64::MAX { None } else { Some(r as usize) }
 }
 

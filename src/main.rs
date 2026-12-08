@@ -1419,7 +1419,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         sched::run();
         pass(
             idt::UNTYPED_OK.load(core::sync::atomic::Ordering::SeqCst),
-            "untyped memory + retype: carved frames/region from a memory cap, retype-on-demand, VSpace map+unmap",
+            "untyped: retype-on-demand, capability-graph split (child untyped), VSpace map/unmap",
         );
     }
 

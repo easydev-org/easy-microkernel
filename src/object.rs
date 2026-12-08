@@ -601,6 +601,71 @@ pub fn vspace_unmap(vspace_id: u64, frame_id: u64) -> u64 {
     crate::paging::unmap_frame(root, phys) as u64
 }
 
+/// Split off a child Untyped object from a parent untyped: the child covers
+/// `pages` pages at `offset` within the parent and becomes an independent untyped
+/// node (seL4's hierarchical retype — the untyped forms a capability graph, not a
+/// single flat bitmap). The child's pages are reserved in the parent's bitmap; on
+/// child destroy they're returned to the parent. Returns the child object id.
+pub fn untyped_split(parent_id: u64, offset: u64, pages: usize) -> Option<u64> {
+    let (base, len) = untyped_info(parent_id)?;
+    let bytes = (pages * pmm::FRAME_SIZE) as u64;
+    if pages == 0 || pages > 256
+        || offset % pmm::FRAME_SIZE as u64 != 0
+        || offset + bytes > len
+    {
+        return None;
+    }
+    let pidx = idx(parent_id)?;
+    let first = (offset / pmm::FRAME_SIZE as u64) as usize;
+    unsafe {
+        for p in 0..pages {
+            let pg = first + p;
+            if pg >= 256 || (UNTYPED_BITS[pidx][pg / 64] >> (pg % 64)) & 1 != 0 {
+                return None;
+            }
+        }
+        // Reserve the child's pages in the parent's bitmap (the parent now owns a
+        // sub-tree; these pages are accounted to the child).
+        for p in 0..pages {
+            let pg = first + p;
+            UNTYPED_BITS[pidx][pg / 64] |= 1 << (pg % 64);
+        }
+        for i in 0..MAX_OBJ {
+            if !OBJS[i].live {
+                UNTYPED_BITS[i] = [0; 4];
+                OBJS[i] = Entry {
+                    live: true,
+                    ty: ObjType::Untyped,
+                    frame: base + offset,
+                    mmio_base: parent_id, // back-pointer: capability-graph parent
+                    mmio_len: bytes,
+                    pending: 0,
+                    waiter: -1,
+                    irq: 255,
+                    ep_slot: 0,
+                    from_untyped: true,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Parent untyped id of a (possibly split) untyped child, or None for a root
+/// untyped. Lets callers walk the untyped capability graph.
+pub fn untyped_parent(id: u64) -> Option<u64> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if OBJS[i].live && OBJS[i].ty == ObjType::Untyped && OBJS[i].mmio_base != 0 {
+                Some(OBJS[i].mmio_base)
+            } else { None }
+        },
+        None => None,
+    }
+}
+
 /// Clear the untyped allocation bits covering [frame, frame+pages*4K) in whichever
 /// untyped owns that physical range (retype-on-demand reclaim on destroy).
 fn clear_untyped_bits_for(frame: u64, pages: usize) {

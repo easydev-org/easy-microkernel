@@ -117,6 +117,7 @@ pub const SYS_SELF: u64 = 98;  // return the caller's task id
 pub const SYS_UNMAP_FRAME: u64 = 99; // rdi = Frame cap slot -> unmap it from caller; returns #mappings cleared
 pub const SYS_VSPACE_MAP: u64 = 100; // rdi=VSpace cap, rsi=Frame cap, rdx=vaddr -> map frame into vspace
 pub const SYS_VSPACE_UNMAP: u64 = 101; // rdi=VSpace cap, rsi=Frame cap -> unmap; returns #cleared
+pub const SYS_UNTYPED_SPLIT: u64 = 102; // rdi=parent untyped cap, rsi=offset, rdx=pages -> child untyped cap (hierarchical retype)
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -946,7 +947,12 @@ fn syscall(f: &mut TrapFrame) {
                     | crate::cap::ObjKind::SharedPage(x)
                     | crate::cap::ObjKind::Device(x)
                     | crate::cap::ObjKind::SharedRegion(x)
-                    | crate::cap::ObjKind::Notification(x) => x,
+                    | crate::cap::ObjKind::Notification(x)
+                    | crate::cap::ObjKind::Untyped(x)
+                    | crate::cap::ObjKind::Frame(x)
+                    | crate::cap::ObjKind::Tcb(x)
+                    | crate::cap::ObjKind::SchedContext(x)
+                    | crate::cap::ObjKind::VSpace(x) => x,
                     _ => u64::MAX,
                 },
                 None => u64::MAX,
@@ -992,6 +998,31 @@ fn syscall(f: &mut TrapFrame) {
                 (Some(crate::cap::ObjKind::VSpace(vid)), Some(crate::cap::ObjKind::Frame(fid))) => {
                     crate::object::vspace_unmap(vid, fid)
                 }
+                _ => u64::MAX,
+            }
+        }
+        SYS_UNTYPED_SPLIT => {
+            // rdi = parent untyped cap, rsi = offset, rdx = pages. Carve a child
+            // Untyped node (hierarchical retype); install its cap in the caller.
+            match unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
+                    crate::cap::ObjKind::Untyped(uid) => {
+                        match crate::object::untyped_split(uid, f.rsi, f.rdx as usize) {
+                            Some(child) => match unsafe {
+                                sched::task_mut_ref(tid).caps.mint(
+                                    crate::cap::ObjKind::Untyped(child),
+                                    crate::cap::Rights::READ | crate::cap::Rights::WRITE | crate::cap::Rights::GRANT,
+                                    0,
+                                )
+                            } {
+                                Some(s) => s as u64,
+                                None => u64::MAX,
+                            },
+                            None => u64::MAX,
+                        }
+                    }
+                    _ => u64::MAX,
+                },
                 _ => u64::MAX,
             }
         }

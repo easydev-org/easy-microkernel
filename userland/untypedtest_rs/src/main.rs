@@ -77,8 +77,35 @@ pub extern "C" fn _start() -> ! {
         freed > 0 && again.is_some()
     };
 
-    if content_ok && overlap_refused && reclaim_ok && map_ok && unmap_ok {
-        e::log(0xEA01); // UNTYPED_OK: retype + reclaim + map/unmap (VSpace)
+    // Capability-graph untyped (hierarchical retype): split a child untyped of 2
+    // pages (pages 2..4 now free after the reclaim above), retype a frame from the
+    // CHILD, then destroy the child and confirm the parent can retype those pages
+    // again (pages returned to the parent through the untyped tree).
+    let tree_ok = {
+        // Use a fresh untyped so no prior carving overlaps.
+        let ut2 = match e::untyped_create(4) {
+            Some(s) => s,
+            None => { e::log(0xECD0); e::exit(1) }
+        };
+        let child = e::untyped_split(ut2, 0x1000, 2);
+        if child.is_none() { e::log(0xECD1); e::exit(1) }
+        let carved_from_child = child
+            .and_then(|c| e::untyped_retype_frame(c, 0)) // child page 0 == ut2 offset 0x1000
+            .is_some();
+        if !carved_from_child { e::log(0xECD2); e::exit(1) }
+        let child_freed = match child.and_then(|c| e::cap_objid(c)) {
+            Some(oid) => e::obj_destroy(oid) > 0,
+            None => false,
+        };
+        if !child_freed { e::log(0xECD3); e::exit(1) }
+        // After destroying the child, the parent owns those pages again.
+        let parent_reuse = e::untyped_retype_frame(ut2, 0x1000).is_some();
+        if !parent_reuse { e::log(0xECD4); e::exit(1) }
+        carved_from_child && child_freed && parent_reuse
+    };
+
+    if content_ok && overlap_refused && reclaim_ok && map_ok && unmap_ok && tree_ok {
+        e::log(0xEA01); // UNTYPED_OK: retype + reclaim + VSpace map/unmap + untyped tree
     } else {
         e::log(0xEAB9);
     }
