@@ -85,13 +85,16 @@ rights; `revoke` is recursive over the derivation subtree.
     *entry* is not the bottleneck — the **address-space switch** is (CR3 reload →
     TLB flush + GPR/FPU save). Switching `int 0x80`→`syscall`/`sysret` would save
     <600/op at high ABI risk, so it was deliberately **not** done.
-  - **Global pages (CR4.PGE) — the real lever.** The kernel (low 1 GiB identity
-    map + LAPIC) is mapped byte-identically in every address space, so its TLB
-    entries are valid globally. Marking those mappings `PTE_GLOBAL` + enabling
-    `CR4.PGE` means `mov cr3` no longer flushes them. Measured: context switch
-    **~3950 → ~2780 cycles (−30%)**, IPC round-trip **~7220 → ~5945 (−18%)**.
-    Safer than PCID and exploits the kernel's identical-everywhere mapping; user
-    pages stay non-global so per-page `invlpg` still works for them.
+  - **Global pages (CR4.PGE) — measured win, but NOT shipped (reverted).** The
+    kernel (low 1 GiB identity map + LAPIC) is mapped byte-identically in every
+    address space, so its TLB entries are valid globally; marking them
+    `PTE_GLOBAL` + `CR4.PGE` measured **~3950 → ~2780 cycles/switch (−30%)** and
+    **IPC ~7220 → ~5945 (−18%)** on the dev KVM host. **However it halted CI's
+    CPU right after AP bring-up** (boot stopped after "multiple cores executing"),
+    so it was reverted as non-portable. A portable version must verify PGE/PCID
+    support via CPUID and gate on it (and/or use PCID with correct global-page
+    invalidation) before shipping. The finding — the switch, not the syscall
+    entry, is the cost — stands.
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
