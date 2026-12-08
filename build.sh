@@ -23,6 +23,8 @@ cp userland/build/capserver_rs_elf.o "$OUT/capserver_rs_elf.o"
 cp userland/build/capclient_rs_elf.o "$OUT/capclient_rs_elf.o"
 cp userland/build/capidl_srv_elf.o "$OUT/capidl_srv_elf.o"
 cp userland/build/capidl_cli_elf.o "$OUT/capidl_cli_elf.o"
+cp userland/build/shmsvc_rs_elf.o "$OUT/shmsvc_rs_elf.o"
+cp userland/build/shmcli_rs_elf.o "$OUT/shmcli_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -86,6 +88,8 @@ rustc \
   -C link-arg="$OUT/capclient_rs_elf.o" \
   -C link-arg="$OUT/capidl_srv_elf.o" \
   -C link-arg="$OUT/capidl_cli_elf.o" \
+  -C link-arg="$OUT/shmsvc_rs_elf.o" \
+  -C link-arg="$OUT/shmcli_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \

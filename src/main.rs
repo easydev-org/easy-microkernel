@@ -1052,6 +1052,35 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Variable-length data across messages: a client fills a SharedPage with 200
+    // bytes (> one IPC message), transfers the page cap, and the server maps the
+    // same frame zero-copy and sums it — arbitrary-size transfer.
+    {
+        let cs = unsafe {
+            let s = &_binary_build_shmsvc_rs_elf_start as *const u8;
+            let e = &_binary_build_shmsvc_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cc = unsafe {
+            let s = &_binary_build_shmcli_rs_elf_start as *const u8;
+            let e = &_binary_build_shmcli_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv = sched::spawn(cs);
+        let cli = sched::spawn(cc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            sched::give_cap(s, ObjKind::Endpoint(126), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(127), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(126), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(127), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::SHM_XFER_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "variable-length data: 200 bytes moved via a transferred shared-page cap",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1673,6 +1702,10 @@ extern "C" {
     static _binary_build_capidl_srv_elf_end: u8;
     static _binary_build_capidl_cli_elf_start: u8;
     static _binary_build_capidl_cli_elf_end: u8;
+    static _binary_build_shmsvc_rs_elf_start: u8;
+    static _binary_build_shmsvc_rs_elf_end: u8;
+    static _binary_build_shmcli_rs_elf_start: u8;
+    static _binary_build_shmcli_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

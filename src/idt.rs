@@ -329,6 +329,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xD010 {
                 sched::CAPD_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0xE010 {
+                sched::SHM_XFER_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }

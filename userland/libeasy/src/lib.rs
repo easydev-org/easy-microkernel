@@ -144,6 +144,13 @@ pub fn create_endpoint(rights: u8) -> Option<usize> {
     if s == u64::MAX { None } else { Some(s as usize) }
 }
 
+/// Create a SharedPage object; returns its capability slot, or None. Map it with
+/// `map_shared` to get a writable/readable view (one 4 KiB frame).
+pub fn create_shared_page(rights: u8) -> Option<usize> {
+    let s = unsafe { sys::raw3(sys::OBJ_CREATE, 1 /*SharedPage*/, rights as u64, 0) };
+    if s == u64::MAX { None } else { Some(s as usize) }
+}
+
 /// Send `word` on `ep` transferring the capability in `cap_slot`. Used to hand a
 /// capability to a peer over IPC (the reply of a capability-bearing RPC).
 pub fn send_cap(ep: u64, word: u64, cap_slot: usize) {
@@ -379,6 +386,21 @@ impl Session {
             full[1 + i] = in_words[i];
         }
         self.callv(&full[..1 + n], in_caps, out, out_caps).unwrap_or(0)
+    }
+
+    /// Transfer a shared page by capability and call: the caller fills a SharedPage
+    /// (created via `create_shared_page`, mapped via `SharedPage::map`) with up to
+    /// a page of data, then this sends (op, len) + the page's cap to the server,
+    /// which maps the SAME frame (zero-copy) and reads `len` bytes. This carries
+    /// arbitrary data larger than one IPC message. Returns the reply word.
+    pub fn call_shared(&self, op: u32, page_slot: usize, len: usize) -> u64 {
+        let mut out = [0u64; 1];
+        let mut inw = [len as u64];
+        let _ = self.rpc_v_caps(op, {
+            inw[0] = len as u64;
+            &inw
+        }, &[page_slot], &mut out, &mut []);
+        out[0]
     }
 }
 
