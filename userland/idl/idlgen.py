@@ -138,7 +138,7 @@ def gen(name, methods, structs, enums, width):
 
     # ---- structs ----
     for sname, fields in structs.items():
-        a("#[derive(Clone, Copy, PartialEq, Eq, Default)]")
+        a("#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]")
         a(f"pub struct {sname} {{")
         for fn_, ft in fields:
             a(f"    pub {fn_}: {ft},")
@@ -181,7 +181,7 @@ def gen(name, methods, structs, enums, width):
 
     # ---- enums ----
     for en, variants in enums.items():
-        a("#[derive(Clone, Copy, PartialEq, Eq)]")
+        a("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
         a("#[repr(u32)]")
         a(f"pub enum {en} {{")
         for i, v in enumerate(variants):
@@ -198,7 +198,7 @@ def gen(name, methods, structs, enums, width):
         a(f"pub fn unpack_{en}(x: u32) -> {en} {{ {en}::from_u32(x).unwrap_or({en}::{variants[0]}) }}")
 
     # ---- Op enum ----
-    a("#[derive(Clone, Copy, PartialEq, Eq)]")
+    a("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
     a("#[repr(u32)]")
     a("pub enum Op {")
     for mth in methods:
@@ -214,7 +214,7 @@ def gen(name, methods, structs, enums, width):
             if e not in errs:
                 errs.append(e)
     if errs:
-        a("#[derive(Clone, Copy, PartialEq, Eq)]")
+        a("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
         a("#[repr(u8)]")
         a("pub enum Error {")
         for i, e in enumerate(errs, 1):
@@ -240,7 +240,7 @@ def gen(name, methods, structs, enums, width):
 
     # A cap-typed value in generated code is a typed slot handle.
     a("/// A capability slot handle transferred over RPC.")
-    a("#[derive(Clone, Copy, PartialEq, Eq, Default)]")
+    a("#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]")
     a("pub struct CapSlot(pub u64);")
     def repr(t):
         # client-side type: buffer param is &[u8]
