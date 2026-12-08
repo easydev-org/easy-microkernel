@@ -1447,6 +1447,28 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Task-table capacity: prove the table holds >32 concurrently-occupied slots
+    // (previously the hard limit was 32; seL4 likewise sizes its TCB array at
+    // build time via CONFIG_MAX_NUM_TCB). Allocate stubs up to MAX_TASKS-1.
+    {
+        let mut n = 0usize;
+        let mut slots = [0usize; 64];
+        while n < 40 {
+            match sched::spawn_user_stub() {
+                Some(t) => { slots[n] = t; n += 1; }
+                None => break,
+            }
+        }
+        // Free the stubs (mark UNUSED so later tests have slots).
+        for &t in slots[..n].iter() {
+            sched::free_stub(t);
+        }
+        pass(
+            n == 40 && sched::MAX_TASKS >= 40,
+            "task table: >32 concurrent task slots available (MAX_TASKS raised past the old 32 limit)",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {

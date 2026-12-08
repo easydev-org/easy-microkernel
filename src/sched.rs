@@ -18,7 +18,7 @@ use crate::paging;
 use crate::serial;
 use crate::user;
 
-pub const MAX_TASKS: usize = 32;
+pub const MAX_TASKS: usize = 64;
 const KSTACK: usize = 32768;
 
 pub const ST_UNUSED: u8 = 0;
@@ -1633,6 +1633,19 @@ pub fn spawn_user_stub() -> Option<usize> {
         }
     }
     None
+}
+
+/// Release a stub task created by `spawn_user_stub` (back to UNUSED).
+pub fn free_stub(tid: usize) {
+    if tid == 0 || tid >= MAX_TASKS {
+        return;
+    }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    if t.cr3 == 0 && t.state == ST_DEAD {
+        t.state = ST_UNUSED;
+        t.caps = crate::cap::CapTable::new();
+    }
 }
 
 pub fn cap_count(tid: usize) -> usize {
