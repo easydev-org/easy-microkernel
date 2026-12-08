@@ -262,10 +262,12 @@ diagnostics** and a one-byte `SYS_CONSOLE_PUT`.
 (rendezvous + fastpath + `Call`), ✓ reply-recv registration, ✓ **badges** for
 endpoint demultiplexing, ✓ **notification bitmaps** (multi-source), ✓ **fault
 endpoints** (a ring-3 supervisor inspects/resumes/kills a faulted task), ✓
-**priorities**. Documented gaps still open (honest): protected one-shot reply
-capabilities (seL4), per-task resource domains/untyped retype, and moving the
-boot `init` policy fully out of the kernel (the self-test still spawns services
-from kernel code; a userspace `init` exists via `SYS_SPAWN`).
+**priorities**. A **userspace init** (`init_rs`) now reads a manifest, spawns
+services, grants them capabilities, and supervises them by fault delegation — the
+Genode/seL4 root-task structure. Documented gaps still open (honest): protected
+one-shot reply capabilities (seL4's confused-deputy defence; our `Call` uses a
+client-held reply endpoint), untyped memory / retype (we allocate kernel-chosen
+regions), and dynamic task/cap tables (fixed `TASKS[32]`/`MAX_SLOTS`).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
