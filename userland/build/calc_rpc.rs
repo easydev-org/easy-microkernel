@@ -38,6 +38,9 @@ pub enum Error {
     DivByZero = 1,
 }
 
+/// A capability slot handle transferred over RPC.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct CapSlot(pub u64);
 pub fn args_add(a: u16, b: u16) -> u32 {
     let mut v: u32 = 0;
     v |= ((a as u32) & 0xFFFF) << 16;
@@ -105,6 +108,7 @@ pub fn write_val_u32(v: u32, out: &mut [u64]) -> usize {
 pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
     fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
+    fn rpc_v_caps(&self, op: u32, in_words: &[u64], in_caps: &[usize], out: &mut [u64], out_caps: &mut [usize]) -> usize;
     fn add(&self, a: u16, b: u16) -> u32 {
         let reply = self.rpc(Op::Add.code(), args_add(a, b));
         reply as u32
@@ -176,3 +180,4 @@ pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -
         _ => Some(0),
     }
 }
+

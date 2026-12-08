@@ -1,0 +1,5 @@
+interface capd {
+    ping(x: u16) -> u32;
+    getcap(id: u8) -> cap;
+    stop;
+}

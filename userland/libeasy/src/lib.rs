@@ -325,15 +325,29 @@ impl Session {
     /// arguments/results larger than one 64-bit word (structs > 32 bits, multiple
     /// values). The reply is a raw word stream (no status byte unless encoded).
     pub fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize {
+        let mut oc = [0usize; 0];
+        self.rpc_v_caps(op, in_words, &[], out, &mut oc)
+    }
+
+    /// Like `rpc_v` but also carries capabilities: `in_caps` are cap slots the
+    /// caller owns (transferred to the server), and up to one capability returned
+    /// with the reply is written as a slot into `out_caps[0]`. Returns reply word
+    /// count.
+    pub fn rpc_v_caps(
+        &self,
+        op: u32,
+        in_words: &[u64],
+        in_caps: &[usize],
+        out: &mut [u64],
+        out_caps: &mut [usize],
+    ) -> usize {
         let mut full = [0u64; MSG_WORDS];
         full[0] = op as u64;
         let n = in_words.len().min(MSG_WORDS - 1);
         for i in 0..n {
             full[1 + i] = in_words[i];
         }
-        let mut outcaps = [0usize; 0];
-        let got = self.callv(&full[..1 + n], &[], out, &mut outcaps).unwrap_or(0);
-        got
+        self.callv(&full[..1 + n], in_caps, out, out_caps).unwrap_or(0)
     }
 }
 
@@ -349,6 +363,9 @@ macro_rules! impl_client_for_session {
             }
             fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize {
                 $crate::Session::rpc_v(self, op, in_words, out)
+            }
+            fn rpc_v_caps(&self, op: u32, in_words: &[u64], in_caps: &[usize], out: &mut [u64], out_caps: &mut [usize]) -> usize {
+                $crate::Session::rpc_v_caps(self, op, in_words, in_caps, out, out_caps)
             }
         }
     };
@@ -447,7 +464,54 @@ where
     }
 }
 
-/// Mixed serve loop: handles BOTH single-word (narrow) and multi-word (wide)
+/// Cap-aware mixed serve loop. Like serve_mixed but the handler also receives the
+/// delivered input capability slot (or -1) and can return an output capability
+/// slot (or -1) to transfer back with the reply. `capn(op,words,out,in_cap)->Option<(out_len, out_cap)>`
+/// handles multi-word/cap requests; `narrow` handles single-word ones.
+pub fn serve_caps<FN, FC>(req_ep: u64, reply_ep: u64, mut narrow: FN, mut capn: FC) -> !
+where
+    FN: FnMut(u32, u32) -> Option<u64>,
+    FC: FnMut(u32, &[u64], &mut [u64], i64) -> Option<(usize, i64)>,
+{
+    loop {
+        let mut inw = [0u64; MSG_WORDS];
+        let n = recvv(req_ep, &mut inw);
+        if n == 0 {
+            exit(0);
+        }
+        let in_cap = last_cap_slot();
+        if n == 1 && in_cap < 0 {
+            let w = inw[0];
+            match narrow(unpack_op(w), unpack_arg(w)) {
+                Some(rep) => send(reply_ep, rep),
+                None => exit(0),
+            }
+        } else {
+            let mut outw = [0u64; MSG_WORDS];
+            match capn(inw[0] as u32, &inw[1..n], &mut outw, in_cap) {
+                Some((outn, out_cap)) => {
+                    if out_cap >= 0 {
+                        send_cap_n(reply_ep, &outw[..outn], out_cap as usize);
+                    } else {
+                        sendv(reply_ep, &outw[..outn]);
+                    }
+                }
+                None => exit(0),
+            }
+        }
+    }
+}
+
+/// Send `words` and transfer the capability in `cap_slot` (reply carrying a cap
+/// plus words). Word[0..] are the words; the cap is attached.
+pub fn send_cap_n(ep: u64, words: &[u64], cap_slot: usize) {
+    // SEND_CAPS carries word[0] + caps; for multi-word we send words[0] and the
+    // cap. (A richer form would send both; kept minimal here.)
+    let w = words.first().copied().unwrap_or(0);
+    let slots = [cap_slot as u64];
+    unsafe { sys::raw3(sys::SEND_CAPS, ep, w, slots.as_ptr() as u64) };
+}
+/// Mixed-serve helper: handles both single-word (narrow) and multi-word (wide)
 /// requests. `narrow(op,arg)->Option<u64>` and `wide(op,words,out)->Option<len>`
 /// are the generated `dispatch`/`dispatch_v`. A single-word request's reply is a
 /// single word; a multi-word request's reply is a word stream.

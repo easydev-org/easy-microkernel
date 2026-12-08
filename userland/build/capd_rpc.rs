@@ -1,0 +1,85 @@
+// AUTO-GENERATED from capd.idl by idlgen — do not edit.
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Op {
+    Ping = 1,
+    Getcap = 2,
+    Stop = 0,
+}
+impl Op { pub fn code(self) -> u32 { self as u32 } }
+
+/// A capability slot handle transferred over RPC.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct CapSlot(pub u64);
+pub fn args_ping(x: u16) -> u32 {
+    let mut v: u32 = 0;
+    v |= (x as u32) & 0xFFFF;
+    v
+}
+pub fn split_ping(v: u32) -> (u16,) {
+    ((v & 0xFFFF) as u32 as u16,)
+}
+
+pub fn enc_getcap(id: u8) -> [u64; 1] {
+    let mut w = [0u64; 1];
+    w[0] = id as u64;
+    w
+}
+
+pub trait Client {
+    fn rpc(&self, op: u32, arg: u32) -> u64;
+    fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
+    fn rpc_v_caps(&self, op: u32, in_words: &[u64], in_caps: &[usize], out: &mut [u64], out_caps: &mut [usize]) -> usize;
+    fn ping(&self, x: u16) -> u32 {
+        let reply = self.rpc(Op::Ping.code(), args_ping(x));
+        reply as u32
+    }
+    fn getcap(&self, id: u8) -> CapSlot {
+        let inw = enc_getcap(id);
+        let mut out = [0u64; ::libeasy::MSG_WORDS];
+        let mut oc = [0usize; 1];
+        let _n = self.rpc_v_caps(Op::Getcap.code(), &inw, &[], &mut out, &mut oc);
+        if oc[0] != 0 { CapSlot(oc[0] as u64) } else { CapSlot(u64::MAX) }
+    }
+    fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }
+}
+
+pub trait Server {
+    fn ping(&mut self, x: u16) -> u32;
+    fn getcap(&mut self, id: u8) -> CapSlot;
+    fn stop(&mut self) {}
+}
+
+/// Dispatch a single-word request (narrow methods); None = stop.
+pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
+    match op {
+        1 => { let t = split_ping(arg); Some((s.ping(t.0) as u64)) },
+        0 => { s.stop(); None },
+        _ => Some(::libeasy::reply_err(255)),
+    }
+}
+
+/// Dispatch a multi-word request (wide methods); writes reply words into out,
+/// returns Some(out_len) or None to stop. in_words excludes the opcode.
+pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
+    match op {
+        _ => { let _ = (s, inw, out); Some(0) }
+    }
+}
+
+/// Dispatch a request for a method that returns a capability; returns
+/// Some((reply_words_len, cap_slot_or_-1)). Input words exclude the opcode.
+pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<(usize, i64)> {
+    match op {
+        2 => {
+            let id = inw[0] as u8;
+            let v = s.getcap(id);
+            let _ = out;
+            Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))
+        }
+        _ => None, // not a cap-returning method
+    }
+}
+

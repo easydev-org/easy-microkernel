@@ -1024,6 +1024,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Capability as an IDL type: `getcap() -> cap` generated from capd.idl; the
+    // server returns a CapSlot, the codegen transfers the cap over the reply.
+    {
+        let cs = unsafe {
+            let s = &_binary_build_capidl_srv_elf_start as *const u8;
+            let e = &_binary_build_capidl_srv_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cc = unsafe {
+            let s = &_binary_build_capidl_cli_elf_start as *const u8;
+            let e = &_binary_build_capidl_cli_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv = sched::spawn(cs);
+        let cli = sched::spawn(cc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            sched::give_cap(s, ObjKind::Endpoint(124), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(125), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(124), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(125), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::CAPD_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "capability as IDL type: getcap() -> cap returned a transferred CapSlot",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1641,6 +1669,10 @@ extern "C" {
     static _binary_build_capserver_rs_elf_end: u8;
     static _binary_build_capclient_rs_elf_start: u8;
     static _binary_build_capclient_rs_elf_end: u8;
+    static _binary_build_capidl_srv_elf_start: u8;
+    static _binary_build_capidl_srv_elf_end: u8;
+    static _binary_build_capidl_cli_elf_start: u8;
+    static _binary_build_capidl_cli_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
