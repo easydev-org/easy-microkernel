@@ -996,6 +996,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Capability as an RPC value: a server mints an Endpoint and transfers a cap
+    // to it back to the client over IPC; the client's table grows by one.
+    {
+        let cs = unsafe {
+            let s = &_binary_build_capserver_rs_elf_start as *const u8;
+            let e = &_binary_build_capserver_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cc = unsafe {
+            let s = &_binary_build_capclient_rs_elf_start as *const u8;
+            let e = &_binary_build_capclient_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv = sched::spawn(cs);
+        let cli = sched::spawn(cc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            sched::give_cap(s, ObjKind::Endpoint(121), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(122), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(121), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(122), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::CAP_XFER_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "capability as RPC value: server transferred a cap to the client over IPC",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1609,6 +1637,10 @@ extern "C" {
     static _binary_build_vecserver_rs_elf_end: u8;
     static _binary_build_vecclient_rs_elf_start: u8;
     static _binary_build_vecclient_rs_elf_end: u8;
+    static _binary_build_capserver_rs_elf_start: u8;
+    static _binary_build_capserver_rs_elf_end: u8;
+    static _binary_build_capclient_rs_elf_start: u8;
+    static _binary_build_capclient_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

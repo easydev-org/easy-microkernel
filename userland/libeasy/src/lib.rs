@@ -133,6 +133,34 @@ pub fn recvv(ep: u64, out: &mut [u64]) -> usize {
     (unsafe { sys::raw3(sys::RECVV, ep, out.as_mut_ptr() as u64, out.len() as u64) }) as usize
 }
 
+/// Slot of the most recently received transferred capability, or -1.
+pub fn last_cap_slot() -> i64 {
+    (unsafe { sys::raw3(sys::CAP_LAST, 0, 0, 0) }) as i64
+}
+
+/// Create an Endpoint object; returns its capability slot, or None.
+pub fn create_endpoint(rights: u8) -> Option<usize> {
+    let s = unsafe { sys::raw3(sys::OBJ_CREATE, 0 /*Endpoint*/, rights as u64, 0) };
+    if s == u64::MAX { None } else { Some(s as usize) }
+}
+
+/// Send `word` on `ep` transferring the capability in `cap_slot`. Used to hand a
+/// capability to a peer over IPC (the reply of a capability-bearing RPC).
+pub fn send_cap(ep: u64, word: u64, cap_slot: usize) {
+    let slots = [cap_slot as u64];
+    unsafe { sys::raw3(sys::SEND_CAPS, ep, word, slots.as_ptr() as u64) };
+}
+
+/// Send multiple words on `ep` transferring `cap_slots` (a reply carrying caps).
+pub fn sendv_caps(ep: u64, words: &[u64], cap_slots: &[usize]) {
+    // SENDV carries only words; for caps we use SEND_CAPS with word[0] and words
+    // are not supported together, so for the IDL cap path we send word[0] + caps.
+    let _ = words;
+    if let Some(&c) = cap_slots.first() {
+        send_cap(ep, words.first().copied().unwrap_or(0), c);
+    }
+}
+
 /// Atomic Call: send `word` on `send_ep`, receive the reply on `reply_ep`.
 pub fn call(send_ep: u64, reply_ep: u64, word: u64) -> u64 {
     unsafe { sys::raw3(sys::CALL, send_ep, reply_ep, word) }
