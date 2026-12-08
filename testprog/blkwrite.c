@@ -18,7 +18,7 @@
 #define PAGE_SLOT 1
 #define DRV_REQ 60
 #define DRV_REP 61
-#define SECTOR 5
+#define SECTOR 1800  /* scratch sector, well past the easyfs data (sectors 0..~10) */
 
 static inline long sc1(long n, long a) {
     long r;
