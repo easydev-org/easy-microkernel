@@ -170,3 +170,14 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DPEER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/yieldbench_peer.elf" yieldbench.c
 ld -r -b binary -o "$OUT/yieldbench_elf.o" "$OUT/yieldbench.elf"
 ld -r -b binary -o "$OUT/yieldbench_peer_elf.o" "$OUT/yieldbench_peer.elf"
+# Memory bandwidth microbenchmark.
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/membench.elf" membench.c
+ld -r -b binary -o "$OUT/membench_elf.o" "$OUT/membench.elf"
+# Minimal POSIX server + POSIX-workload benchmark (open/read/close over caps).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/posixserver.elf" posixserver.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/posixbench.elf" posixbench.c
+ld -r -b binary -o "$OUT/posixserver_elf.o" "$OUT/posixserver.elf"
+ld -r -b binary -o "$OUT/posixbench_elf.o" "$OUT/posixbench.elf"

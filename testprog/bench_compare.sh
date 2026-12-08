@@ -35,6 +35,7 @@ kill $PEER 2>/dev/null
 OUR_SYS=$(grep -a "syscall ping" "$WORK/ours.log" | sed -E 's/.*entry-only\)=([0-9]+).*/\1/')
 OUR_IPC=$(grep -a "ipc round-trip cycles/op=" "$WORK/ours.log" | sed -E 's/.*=([0-9]+).*/\1/')
 OUR_SW=$(grep -a "switch-only cycles/op=" "$WORK/ours.log" | sed -E 's/.*=([0-9]+).*/\1/')
+OUR_POSIX=$(grep -a "posix open+read+close cycles/op=" "$WORK/ours.log" | sed -E 's/.*=([0-9]+).*/\1/')
 echo "  our: syscall=$OUR_SYS switch=$OUR_SW ipc=$OUR_IPC   (boot: P=$(grep -ac PASS "$WORK/ours.log"))"
 
 echo "=== [2/3] Linux reference: inject static benchmark into Debian qcow2 ==="
@@ -68,6 +69,7 @@ timeout 90 qemu-system-x86_64 -machine q35,accel=kvm -cpu "$CPU" -m 1G -smp 2 -n
 LIN=$(grep -a "EASYOS_LINUX_BENCH" "$WORK/linux.log" | head -1)
 LIN_SYS=$(echo "$LIN" | sed -E 's/.*syscall_getpid=([0-9]+).*/\1/')
 LIN_IPC=$(echo "$LIN" | sed -E 's/.*pipe_roundtrip=([0-9]+).*/\1/')
+LIN_OPEN=$(echo "$LIN" | sed -E 's/.*open_read_close=([0-9]+).*/\1/')
 
 echo
 echo "================ RESULT (cycles/op, cpu=$CPU) ================"
@@ -75,4 +77,5 @@ printf "%-16s %14s %14s\n" "operation" "easyos" "linux-6.12"
 printf "%-16s %14s %14s\n" "syscall rt" "$OUR_SYS" "$LIN_SYS"
 printf "%-16s %14s %14s\n" "IPC rt"     "$OUR_IPC" "$LIN_IPC"
 printf "%-16s %14s %14s\n" "ctx switch" "$OUR_SW"  "(in pipe)"
+printf "%-16s %14s %14s\n" "posix open+rd+cl" "$OUR_POSIX" "$LIN_OPEN"
 echo "note: our IPC = endpoint send/recv; linux IPC = pipe write+read round-trip."

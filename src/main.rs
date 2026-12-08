@@ -43,6 +43,8 @@ fn pass(cond: bool, name: &str) {
 
 /// after the scheduler round finishes.
 
+/// after the scheduler round finishes.
+
 #[no_mangle]
 pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::init();
@@ -578,6 +580,48 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             serial::write_str("[mk]   switch-only cycles/op=");
             serial::write_u64(sched::task_exit_code(y) as u64);
             serial::write_str("\n");
+        }
+        // Memory bandwidth (bytes/cycle*1000; frequency-independent).
+        let mb = unsafe { rd(&_binary_build_membench_elf_start, &_binary_build_membench_elf_end) };
+        if let Some(t) = sched::spawn(mb) {
+            sched::run();
+            let packed = sched::task_exit_code(t) as u64;
+            let w = (packed & 0xFFFF_FFFF) as u32;
+            let c = (packed >> 32) as u32;
+            serial::write_str("[mk]   membench write_bpcx1000=");
+            serial::write_u32(w);
+            serial::write_str(" copy_bpcx1000=");
+            serial::write_u32(c);
+            serial::write_str("\n");
+        }
+    }
+    // Minimal POSIX server: isolated round (open->read->close over capability IPC;
+    // only server+client run, so rdtsc measures the real workload cost).
+    {
+        let ps = unsafe { core::slice::from_raw_parts(
+            &_binary_build_posixserver_elf_start as *const u8,
+            &_binary_build_posixserver_elf_end as *const u8 as usize - &_binary_build_posixserver_elf_start as *const u8 as usize) };
+        let pb = unsafe { core::slice::from_raw_parts(
+            &_binary_build_posixbench_elf_start as *const u8,
+            &_binary_build_posixbench_elf_end as *const u8 as usize - &_binary_build_posixbench_elf_start as *const u8 as usize) };
+        let srv = sched::spawn(ps);
+        let cli = sched::spawn(pb);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            let pg = object::create(object::ObjType::SharedPage).expect("posix data page");
+            sched::give_cap(s, ObjKind::SharedPage(pg), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(c, ObjKind::SharedPage(pg), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(s, ObjKind::Endpoint(90), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(91), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(90), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(91), Rights::RECV, 0);
+            sched::run();
+            let code = sched::task_exit_code(c) as u64;
+            let ok = (code >> 32) & 1;
+            let per = code & 0xFFFF_FFFF;
+            serial::write_str("[mk]   posix open+read+close cycles/op=");
+            serial::write_u64(per);
+            serial::write_str("\n");
+            pass(ok == 1 && per > 0, "POSIX server: open+read+close workload ran over capability IPC");
         }
     }
     let clk_ticks = unsafe { *(clock::phys() as *const u64).add(1) }; // ticks field (offset 8)
@@ -1305,6 +1349,12 @@ extern "C" {
     static _binary_build_yieldbench_elf_end: u8;
     static _binary_build_yieldbench_peer_elf_start: u8;
     static _binary_build_yieldbench_peer_elf_end: u8;
+    static _binary_build_membench_elf_start: u8;
+    static _binary_build_membench_elf_end: u8;
+    static _binary_build_posixserver_elf_start: u8;
+    static _binary_build_posixserver_elf_end: u8;
+    static _binary_build_posixbench_elf_start: u8;
+    static _binary_build_posixbench_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

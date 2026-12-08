@@ -99,11 +99,13 @@ rights; `revoke` is recursive over the derivation subtree.
   - **Compared to a Linux reference (same host, same QEMU, same `-cpu host`,
     cycles/op via rdtsc):**
 
-    | operation | easyos | Linux 6.12 |
+    | operation (cycles/op) | easyos | Linux 6.12 |
     |---|---|---|
-    | syscall round-trip | ~594 (`int 0x80`) | ~303 (`syscall`) |
-    | IPC round-trip | **~6,077** (endpoint send/recv) | ~16,888 (`pipe` write+read) |
-    | context switch | ~2,785 | (in pipe) |
+    | syscall round-trip | ~590 (`int 0x80`) | ~270 (`syscall`) |
+    | IPC round-trip | **~5,996** (endpoint send/recv) | ~18,687 (`pipe` write+read) |
+    | context switch | ~2,824 | (in pipe) |
+    | mem write / copy | 16.3 / 6.3 bytes/cycle | (not measured) |
+    | POSIX open+read+close | ~18,778 (user-space server) | ~3,890 (VFS) |
 
     Reading: our single-syscall entry is ~2× slower (int 0x80 + full GPR save),
     but our **IPC round-trip is ~2.8× faster** than Linux's `pipe` — the
@@ -114,6 +116,15 @@ rights; `revoke` is recursive over the derivation subtree.
     Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
     no-POSIX microkernel does not provide by design).
+  - **Minimal POSIX server (user space).** `testprog/posixserver.c` is a ring-3
+    service that owns a tiny ramfs and exposes a POSIX-shaped API (open/read/
+    write/close) over capability IPC (control on endpoints 90/91, data in a
+    shared page) — the MINIX/Hurd pattern: the kernel stays POSIX-free and a
+    server provides the interface. `testprog/posixbench.c` runs an
+    open->read->close workload through it (measured above: ~18.8k cycles/op,
+    slower than Linux VFS because each op is several blocking IPC round-trips).
+    This is a *mechanism demonstration* of putting POSIX in user space, not a
+    general POSIX/libc implementation (that would re-create an OS).
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
