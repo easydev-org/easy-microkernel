@@ -59,7 +59,13 @@ rights; `revoke` is recursive over the derivation subtree.
 
 ## Object kinds (`ObjKind`)
 
-- `Endpoint(id)` — synchronous rendezvous IPC endpoint.
+- `Endpoint(id)` — synchronous rendezvous IPC endpoint with **per-endpoint waiting
+  queues**: a send meets the oldest blocked receiver (direct handoff) or queues
+  the sender; a receive meets the oldest queued sender or queues. Messages are
+  **multi-word** (`MSG_WORDS = 8`), stored in the sending task's TCB (seL4-style
+  message registers), so concurrent senders never overwrite each other; up to
+  `MAX_XFER_CAPS` capabilities ride along. (`SYS_SENDV`/`SYS_RECVV` for word
+  arrays; `SYS_SEND`/`SYS_RECV` remain single-word compatible.)
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
