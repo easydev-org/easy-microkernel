@@ -45,7 +45,8 @@ pub enum Op {
     Norm = 4,
     Make = 5,
     Next_color = 6,
-    Dist2 = 7,
+    Count_bytes = 7,
+    Dist2 = 8,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -117,6 +118,17 @@ pub fn split_next_color(v: u32) -> (Color,) {
     (unpack_Color((v & 0xFFFFFFFF) as u32),)
 }
 
+pub fn enc_count_bytes(data: &[u8]) -> [u64; 8] {
+    let mut w = [0u64; 8];
+    let n = data.len().min(56);
+    w[0] = n as u64;
+    let mut i = 0usize; while i < n { w[0 + 1 + i/8] |= (data[i] as u64) << ((i % 8) * 8); i += 1; }
+    w
+}
+pub fn dec_count_bytes(w: &[u64]) -> u32 {
+    w[0] as u32
+}
+
 pub fn enc_dist2(p: Point, q: Point) -> [u64; 2] {
     let mut w = [0u64; 2];
     w[0] = pack_Point(p) as u64;
@@ -165,6 +177,13 @@ pub trait Client {
         let reply = self.rpc(Op::Next_color.code(), args_next_color(c));
         unpack_Color(reply as u32)
     }
+    fn count_bytes(&self, data: &[u8]) -> u32 {
+        let inw = enc_count_bytes(data);
+        let mut out = [0u64; ::libeasy::MSG_WORDS];
+        let n = self.rpc_v(Op::Count_bytes.code(), &inw, &mut out);
+        if n == 0 { return Default::default(); }
+        dec_count_bytes(&out[..n])
+    }
     fn dist2(&self, p: Point, q: Point) -> u32 {
         let inw = enc_dist2(p, q);
         let mut out = [0u64; ::libeasy::MSG_WORDS];
@@ -182,6 +201,7 @@ pub trait Server {
     fn norm(&mut self, p: Point) -> u32;
     fn make(&mut self, x: u16, y: u16) -> Point;
     fn next_color(&mut self, c: Color) -> Color;
+    fn count_bytes(&mut self, data: ::libeasy::Buffer) -> u32;
     fn dist2(&mut self, p: Point, q: Point) -> u32;
     fn stop(&mut self) {}
 }
@@ -205,6 +225,14 @@ pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
 pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
         7 => {
+            let n_data = inw[0] as usize;
+            let mut buf_data = [0u8; 56];
+            let mut i = 0usize; while i < n_data.min(56) { buf_data[i] = (inw[0 + 1 + i/8] >> ((i % 8) * 8)) as u8; i += 1; }
+            let data = ::libeasy::Buffer::from_bytes(&buf_data[..n_data.min(56)]);
+            let v = s.count_bytes(data);
+            Some(write_val_u32(v, out))
+        }
+        8 => {
             let p = unpack_Point(inw[0] as u32);
             let q = unpack_Point(inw[1] as u32);
             let v = s.dist2(p, q);

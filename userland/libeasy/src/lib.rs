@@ -177,6 +177,37 @@ pub fn map_shared(cap_slot: usize) -> Option<usize> {
 }
 
 /// A shared page mapped into this task. Constructing one requires a cap slot that
+/// A bounded variable-length byte buffer carried inside an RPC message — the
+/// safe analogue of Genode's Rpc_in_buffer/Rpc_out_buffer. Up to BUFFER_MAX
+/// bytes travel in the multi-word message itself; larger data should use a
+/// shared page (zero-copy) instead.
+pub const BUFFER_MAX: usize = (MSG_WORDS - 1) * 8; // 56 bytes
+
+#[derive(Clone, Copy)]
+pub struct Buffer {
+    data: [u8; BUFFER_MAX],
+    len: usize,
+}
+
+impl Buffer {
+    pub const fn new() -> Buffer {
+        Buffer { data: [0; BUFFER_MAX], len: 0 }
+    }
+    pub fn from_bytes(s: &[u8]) -> Buffer {
+        let mut b = Buffer::new();
+        let n = s.len().min(BUFFER_MAX);
+        b.data[..n].copy_from_slice(&s[..n]);
+        b.len = n;
+        b
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+}
+
 /// refers to a SharedPage; the resulting `bytes`/`bytes_mut` are safe to use for
 /// the life of the `SharedPage` (the kernel keeps the frame mapped until the
 /// task exits). The single unsafe (raw pointer) is here, with its invariant:

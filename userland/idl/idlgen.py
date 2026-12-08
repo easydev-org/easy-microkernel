@@ -67,8 +67,8 @@ def parse(text):
     name, body = m.group(1), m.group(2)
 
     def width(t):
-        if t == "cap":
-            raise SystemExit("idlgen: `cap` has no numeric width (handled specially)")
+        if t == "cap" or t == "buffer":
+            raise SystemExit(f"idlgen: `{t}` has no numeric width (handled specially)")
         if t in W:
             return W[t]
         if t in enums:
@@ -78,7 +78,7 @@ def parse(text):
         raise SystemExit(f"idlgen: unknown type {t}")
 
     def valid(t):
-        return t == "cap" or t in W or t in structs or t in enums
+        return t == "cap" or t == "buffer" or t in W or t in structs or t in enums
 
     methods = []
     for line in body.split(";"):
@@ -226,11 +226,14 @@ def gen(name, methods, structs, enums, width):
     def has_cap(mth):
         return (mth.ret == "cap") or any(t == "cap" for _, t in mth.params)
 
+    def has_buf(mth):
+        return (mth.ret == "buffer") or any(t == "buffer" for _, t in mth.params)
+
     def is_wide(mth):
         if mth.stop:
             return False
-        if has_cap(mth):
-            return True  # cap is always transported via the cap array (wide)
+        if has_cap(mth) or has_buf(mth):
+            return True
         pw = sum(width(t) for _, t in mth.params)
         rw = width(mth.ret)
         return pw > 32 or rw > 32
@@ -240,7 +243,12 @@ def gen(name, methods, structs, enums, width):
     a("#[derive(Clone, Copy, PartialEq, Eq, Default)]")
     a("pub struct CapSlot(pub u64);")
     def repr(t):
-        return "CapSlot" if t == "cap" else t
+        # client-side type: buffer param is &[u8]
+        return "CapSlot" if t == "cap" else ("&[u8]" if t == "buffer" else t)
+
+    def repr_s(t):
+        # server-side type: buffer is owned Buffer
+        return "CapSlot" if t == "cap" else ("::libeasy::Buffer" if t == "buffer" else t)
 
     # ---- per-method arg encoders ----
     # nar row: packed u32; wide: word arrays assembled by client/server directly.
@@ -282,11 +290,14 @@ def gen(name, methods, structs, enums, width):
             continue
         params = mth.params
         # build words: scalar -> 1 word; narrow struct -> 1 word (packed u32); wide struct -> N words
+        has_buffer = any(pt == "buffer" for _, pt in params)
         words = []
         for pn, pt in params:
             if pt == "cap":
                 continue  # cap params travel in in_caps, not words
-            if is_struct(pt) and wide_struct(pt):
+            if pt == "buffer":
+                words.append(("buffer", pn, pt, 8))
+            elif is_struct(pt) and wide_struct(pt):
                 words.append(("struct_w", pn, pt, len(structs[pt])))
             else:
                 words.append(("one", pn, pt, 1))
@@ -296,6 +307,13 @@ def gen(name, methods, structs, enums, width):
         a(f"    let mut w = [0u64; {total_words}];")
         idx = 0
         for kind, pn, pt, cnt in words:
+            if kind == "buffer":
+                # buffer param is &[u8]: w[idx]=len, then packed bytes at idx+1..
+                a(f"    let n = {pn}.len().min(56);")
+                a(f"    w[{idx}] = n as u64;")
+                a(f"    let mut i = 0usize; while i < n {{ w[{idx} + 1 + i/8] |= ({pn}[i] as u64) << ((i % 8) * 8); i += 1; }}")
+                idx += cnt
+                continue
             if kind == "struct_w":
                 a(f"    let t = pack_{pt}_w({pn});")
                 a(f"    w[{idx}..{idx+cnt}].copy_from_slice(&t);")
@@ -428,7 +446,7 @@ def gen(name, methods, structs, enums, width):
         if mth.stop:
             a("    fn stop(&mut self) {}")
             continue
-        sig = ", ".join(f"{pn}: {repr(pt)}" for pn, pt in mth.params)
+        sig = ", ".join(f"{pn}: {repr_s(pt)}" for pn, pt in mth.params)
         if mth.throws:
             a(f"    fn {mth.name}(&mut self, {sig}) -> Result<{repr(mth.ret)}, Error>;")
         else:
@@ -471,6 +489,15 @@ def gen(name, methods, structs, enums, width):
                 decls.append(f"let {pn} = CapSlot({in_cap_expr} as u64);")
                 args.append(pn)
                 # cap params consume no word
+            elif pt == "buffer":
+                # w[idx]=len, then packed bytes; build a Buffer.
+                a_len = f"let n_{pn} = {arr}[{idx}] as usize;"
+                decls.append(a_len)
+                decls.append(f"let mut buf_{pn} = [0u8; 56];")
+                decls.append(f"let mut i = 0usize; while i < n_{pn}.min(56) {{ buf_{pn}[i] = ({arr}[{idx} + 1 + i/8] >> ((i % 8) * 8)) as u8; i += 1; }}")
+                decls.append(f"let {pn} = ::libeasy::Buffer::from_bytes(&buf_{pn}[..n_{pn}.min(56)]);")
+                args.append(pn)
+                idx += 8
             elif is_struct(pt) and wide_struct(pt):
                 nf = len(structs[pt])
                 decls.append(f"let {pn} = unpack_{pt}_w(&{arr}[{idx}..{idx+nf}]);")

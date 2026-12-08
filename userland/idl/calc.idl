@@ -23,6 +23,7 @@ interface calc {
     norm(p: Point) -> u32;              // struct param (32 bits, fits one word)
     make(x: u16, y: u16) -> Point;      // struct return
     next_color(c: Color) -> Color;      // enum param + return
+    count_bytes(data: buffer) -> u32;   // variable-length buffer param
     dist2(p: Point, q: Point) -> u32;   // WIDE
     stop;
 }

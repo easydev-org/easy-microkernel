@@ -37,6 +37,9 @@ impl calc_rpc::Server for Calc {
     fn make(&mut self, x: u16, y: u16) -> calc_rpc::Point {
         calc_rpc::Point { x, y }
     }
+    fn count_bytes(&mut self, data: ::libeasy::Buffer) -> u32 {
+        data.len() as u32
+    }
     fn next_color(&mut self, c: calc_rpc::Color) -> calc_rpc::Color {
         match c {
             calc_rpc::Color::Red => calc_rpc::Color::Green,
