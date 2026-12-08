@@ -269,12 +269,14 @@ reply capability** (`SYS_REPLY` — the server replies only through the
 kernel-installed binding, no endpoint argument, single-use: seL4's confused-deputy
 defence), ✓ **untyped memory + retype** (`SYS_UNTYPED_CREATE` / `SYS_UNTYPED_RETYPE`
 / `SYS_MAP_FRAME` — a task carves frames from a memory capability at chosen
-offsets), ✓ **GRANT-gated cap copy**. Remaining honest follow-ups: frame reclaim
-in the teardown path (`free_frame`) is conservative (turning on full reclaim
-surfaces a latent double-free in `free_user_space`; tracked), the task table is
-still a fixed `TASKS[32]` (cap table grown to 256 slots, object table to 512), and
-kernel-chosen region allocation remains for the legacy `SYS_REGION_CREATE` path
-alongside the new untyped path.
+offsets), ✓ **GRANT-gated cap copy**, ✓ **frame reclaim** (recycled page-table
+frames are zeroed in `alloc_table`; `free_frame` correctly returns used frames to
+the PMM, guarded below `__kernel_end`; a steady-state SOAK proves 40 spawn/wait
+cycles leak no per-cycle frames), ✓ **larger task table** (`TASKS[64]`, up from 32
+— seL4 likewise sizes its TCB array at build time; a test proves >32 concurrent
+tasks). Remaining honest follow-ups: tasks are still a bounded build-time array
+(not heap-allocated TCBs from untyped), and kernel-chosen region allocation
+remains for the legacy `SYS_REGION_CREATE` path alongside the new untyped path.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
@@ -284,10 +286,11 @@ capability-native shell. New functionality is added here, not in the kernel.
 
 ## Known follow-ups (additive, non-breaking)
 
-- **Scheduler scalability.** The task table is a fixed `TASKS[32]` array whose
-  mutations are serialized by `sync::SCHED`; run-queues are fixed-size per-core
-  arrays. Fine at this scale; a production kernel would use dynamically sized
-  per-CPU run-queues (e.g. intrusive lists) and finer-grained locking.
+- **Scheduler scalability.** The task table is a fixed `TASKS[64]` array (up from
+  32; seL4 sizes its TCB array at build time too) whose mutations are serialized
+  by `sync::SCHED`; run-queues are fixed-size per-core arrays. Fine at this scale;
+  a production kernel would heap-allocate TCBs from untyped memory and use
+  dynamically sized per-CPU run-queues with finer-grained locking.
 - ~~A ring-3 console server and timer service~~ — **done.** `testprog/
   consoleserver.c` (console policy + buffering in user space; kernel keeps only
   a one-byte `SYS_CONSOLE_PUT` arch primitive) and `testprog/timerserver.c`
