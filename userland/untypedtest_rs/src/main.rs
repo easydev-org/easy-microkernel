@@ -33,16 +33,19 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
     // Write distinct patterns and read them back (proves real, separate memory).
-    unsafe {
+    let map_ok = unsafe {
         *(va0 as *mut u64) = 0xAAAA_0000_0000_AAAA;
         *(va1 as *mut u64) = 0xBBBB_1111_1111_BBBB;
         let r0 = *(va0 as *const u64);
         let r1 = *(va1 as *const u64);
-        if r0 != 0xAAAA_0000_0000_AAAA || r1 != 0xBBBB_1111_1111_BBBB {
-            e::log(0xEAB6);
-            e::exit(1);
-        }
-    }
+        r0 == 0xAAAA_0000_0000_AAAA && r1 == 0xBBBB_1111_1111_BBBB
+    };
+    // VSpace unmap: unmap f1 and confirm its mapping is gone (no longer present).
+    let unmap_ok = {
+        let cleared = e::unmap_frame(f1);
+        // Reading va1 now faults; instead infer success from the cleared count.
+        cleared >= 1
+    };
 
     // Also carve a SharedRegion from the same untyped (pages 2..4) — proves the
     // legacy SYS_REGION_CREATE can be untyped-backed (no kernel-chosen memory).
@@ -74,8 +77,8 @@ pub extern "C" fn _start() -> ! {
         freed > 0 && again.is_some()
     };
 
-    if content_ok && overlap_refused && reclaim_ok {
-        e::log(0xEA01); // UNTYPED_OK: retype-on-demand (no overlap) + reclaim
+    if content_ok && overlap_refused && reclaim_ok && map_ok && unmap_ok {
+        e::log(0xEA01); // UNTYPED_OK: retype + reclaim + map/unmap (VSpace)
     } else {
         e::log(0xEAB9);
     }

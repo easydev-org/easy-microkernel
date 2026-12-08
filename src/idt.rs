@@ -112,6 +112,7 @@ pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word 
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
 pub const SYS_SELF: u64 = 98;  // return the caller's task id
+pub const SYS_UNMAP_FRAME: u64 = 99; // rdi = Frame cap slot -> unmap it from caller; returns #mappings cleared
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -945,6 +946,24 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_PING => 0x1234,
         SYS_SELF => tid as u64,
+        SYS_UNMAP_FRAME => {
+            // rdi = Frame cap slot. Unmap that physical frame from the caller's
+            // address space (VSpace map/unmap semantics) and return the number of
+            // mappings cleared.
+            match unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) } {
+                Some(c) if c.rights.contains(crate::cap::Rights::READ) => match c.kind {
+                    crate::cap::ObjKind::Frame(fid) => match crate::object::frame_info(fid) {
+                        Some(phys) => {
+                            let cr3 = unsafe { sched::task_mut_ref(tid).cr3 };
+                            if cr3 == 0 { u64::MAX } else { crate::paging::unmap_frame(cr3, phys) as u64 }
+                        }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
+        }
         SYS_MSG_BADGE => unsafe { sched::task_mut_ref(tid).last_badge },
         SYS_REPLY => {
             // rdi = reply word. Replies ONLY to the caller of the last Call via the

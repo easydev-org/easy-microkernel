@@ -65,6 +65,7 @@ pub mod sys {
     pub const SC_CONFIGURE: u64 = 96;
     pub const TCB_BIND_RUN: u64 = 97;
     pub const SELF: u64 = 98;
+    pub const UNMAP_FRAME: u64 = 99;
     pub const TICKS_RUN: u64 = 94;
     pub const MAP_FRAME: u64 = 92;
 
@@ -263,6 +264,12 @@ pub fn self_tid() -> u64 {
 pub fn map_frame(frame_slot: usize) -> Option<usize> {
     let r = unsafe { sys::raw3(sys::MAP_FRAME, frame_slot as u64, 0, 0) };
     if r == u64::MAX || r == 0 { None } else { Some(r as usize) }
+}
+
+/// Unmap a Frame cap's physical page from this task (VSpace unmap); returns the
+/// number of mappings cleared, or u64::MAX on error.
+pub fn unmap_frame(frame_slot: usize) -> u64 {
+    unsafe { sys::raw3(sys::UNMAP_FRAME, frame_slot as u64, 0, 0) }
 }
 
 /// Carve a SharedRegion of `pages` pages from untyped `untyped_slot` at byte
