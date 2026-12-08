@@ -18,17 +18,21 @@ Freeze rules:
 
 ## Syscalls
 
+**ABI version: 1** (frozen 2026-12; see top of this document).
+
 | # | Name | Args | Returns |
 |---|---|---|---|
 | 1 | `SYS_LOG` | rdi=tag | 0 |
 | 2 | `SYS_EXIT` | rdi=exit code | (does not return) |
 | 10 | `SYS_SEND` | rdi=ep, rsi=word, rdx=cap slot or -1 | 0 |
-| 11 | `SYS_RECV` | rdi=ep | word |
+| 11 | `SYS_RECV` | rdi=ep, rcx=nwords(0/1=single) | word |
+| 12 | `SYS_GRANT` | (legacy no-op) | 0 |
 | 20 | `SYS_OBJ_CREATE` | rdi=type(0 ep,1 page,2 block,3 net,5 notif), rsi=rights | cap slot |
 | 21 | `SYS_OBJ_DESTROY` | rdi=object id (0 = last created) | revoked count |
 | 22 | `SYS_CAP_COUNT` | — | count of held caps |
 | 24 | `SYS_SHARED_MAP` | rdi=cap slot | user VA |
 | 27 | `SYS_PUTS` | rdi=ptr to NUL-terminated string | 0 |
+| 28 | `SYS_CONSOLE_PUT` | rdi=char | 0 (one-byte console primitive) |
 | 32 | `SYS_CAP_FIND` | rdi=kind tag, rsi=id (u64::MAX=any) | slot |
 | 33 | `SYS_CAP_LAST` | — | slot of last received transferred cap |
 | 34 | `SYS_SEND_CAPS` | rdi=ep, rsi=word, rdx=slot array ptr, rcx=count | 0 |
@@ -39,6 +43,10 @@ Freeze rules:
 | 51 | `SYS_WAIT` | rdi=child tid | exit code |
 | 52 | `SYS_YIELD` | — | 0 |
 | 53 | `SYS_SLEEP` | rdi=ticks | 0 |
+| 55 | `SYS_SENDV` | rdi=ep, rsi=word-array ptr, rdx=count | 0 |
+| 56 | `SYS_RECVV` | rdi=ep, rsi=out-array ptr, rdx=count | nwords |
+| 57 | `SYS_PING` | — | 0x1234 (benchmark no-op) |
+| 58 | `SYS_CALL` | rdi=send_ep, rsi=reply_ep, rdx=word | reply word (atomic send+recv) |
 | 60 | `SYS_REGION_CREATE` | rdi=pages | SharedRegion cap slot |
 | 61 | `SYS_REGION_MAP` | rdi=region cap slot | user VA |
 | 62 | `SYS_REGION_PHYS` | rdi=region cap slot | physical base |
@@ -48,9 +56,11 @@ Freeze rules:
 | 73 | `SYS_CAP_DERIVE` | rdi=src slot, rsi=rights | new slot |
 | 74 | `SYS_CAP_REVOKE` | rdi=slot | revoked count |
 | 75 | `SYS_CAP_COPY` | rdi=src slot, rsi=target tid, rdx=rights | new slot in target |
+| 80 | `SYS_TASK_CREATE` | rdi=entry, rsi=stack, rdx=segments ptr, rcx=nseg | tid |
 
-Reserved (self-test only, not for user programs): 23 `SYS_TOPO_APPLY`,
-28 `SYS_TOPO_SWITCH`, 29 `SYS_TOPO_ROLLBACK`, 12 `SYS_GRANT`.
+`SYS_CALL` (58) is the seL4-style atomic send+reply-recv: the caller is
+pre-registered as the reply receiver, sends once, blocks once; the server's plain
+`send(reply_ep)` fastpaths the result back.
 
 ## Rights (bitmask)
 
@@ -235,6 +245,21 @@ very first user process.
   writable-fs client exited on an early error without stopping its server; it now
   always sends the `-1` stop.)
 
+## Kernel / server split (the minimal-kernel boundary)
+
+**In the kernel (mechanisms only):** scheduling + per-CPU run-queues, virtual
+memory + address spaces (PCID-free; global pages for the kernel map), capability
+tables + derivation/revoke, synchronous endpoint IPC (+ fastpath, Call), the
+object table, notifications + IRQ binding, per-CPU TSS/GS, and the arch
+primitives a server cannot do itself: **boot/panic diagnostics** and a one-byte
+`SYS_CONSOLE_PUT`.
+
+**In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
+timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
+POSIX file API (open/read/write/close — `posixserver.c`), virtio-blk and virtio-net
+drivers (device-as-capability), the random/clock/fs/net service chain, and the
+capability-native shell. New functionality is added here, not in the kernel.
+
 ## Known follow-ups (additive, non-breaking)
 
 - **Scheduler scalability.** The task table is a fixed `TASKS[32]` array whose
@@ -249,3 +274,8 @@ very first user process.
   in-kernel by necessity. Fixed a latent bug found here: `object::bind_irq` now
   steals the IRQ from any prior binding (one IRQ -> one notification).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
+- **Robustness testing.** A soak test (`soakinit.c`, 40x spawn/wait) now runs and
+  caught a real bug (task slots exhausted under churn; fixed by reaping DEAD slots
+  inline in `spawn`). Not yet covered: long-duration soak, fault injection (bad
+  user pointers, cap abuse, resource exhaustion), and a security review of cap
+  isolation. These are the main maturity items before multi-application use.
