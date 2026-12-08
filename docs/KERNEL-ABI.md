@@ -275,8 +275,10 @@ the PMM, guarded below `__kernel_end`; a steady-state SOAK proves 40 spawn/wait
 cycles leak no per-cycle frames), ✓ **larger task table** (`TASKS[64]`, up from 32
 — seL4 likewise sizes its TCB array at build time; a test proves >32 concurrent
 tasks). Remaining honest follow-ups: tasks are still a bounded build-time array
-(not heap-allocated TCBs from untyped), and kernel-chosen region allocation
-remains for the legacy `SYS_REGION_CREATE` path alongside the new untyped path.
+(not heap-allocated TCBs from untyped), and `SYS_REGION_CREATE`'s legacy
+kernel-chosen form is retained only for the boot self-test's internal image
+regions (the kernel acting as root task); user-code region creation is now
+untyped-backed (`region_create_from_untyped`).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
