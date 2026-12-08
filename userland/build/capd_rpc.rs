@@ -1,7 +1,7 @@
 // AUTO-GENERATED from capd.idl by idlgen — do not edit.
 pub const VERSION: u32 = 1;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Op {
     Ping = 1,
@@ -12,7 +12,7 @@ pub enum Op {
 impl Op { pub fn code(self) -> u32 { self as u32 } }
 
 /// A capability slot handle transferred over RPC.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct CapSlot(pub u64);
 pub fn args_ping(x: u16) -> u32 {
     let mut v: u32 = 0;
@@ -77,37 +77,37 @@ pub trait Server {
 }
 
 /// Dispatch a single-word request (narrow methods); None = stop.
-pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
+pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
-        1 => { let t = split_ping(arg); Some((s.ping(t.0) as u64)) },
-        0 => { s.stop(); None },
+        1 => { let t = split_ping(arg); Some((srv.ping(t.0) as u64)) },
+        0 => { srv.stop(); None },
         _ => Some(::libeasy::reply_err(255)),
     }
 }
 
 /// Dispatch a multi-word request (wide methods); writes reply words into out,
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
-pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
+pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
-        _ => { let _ = (s, inw, out); Some(0) }
+        _ => { let _ = (srv, inw, out); Some(0) }
     }
 }
 
 /// Dispatch a capability-bearing request. `in_cap` is the input capability
 /// slot delivered with the request (-1 if none). Returns Some((reply_word_len,
 /// out_cap_slot_or_-1)). Input words (inw) exclude the opcode and any caps.
-pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {
+pub fn dispatch_cap<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {
     match op {
         2 => {
             let id = inw[0] as u8;
-            let v = s.getcap(id);
+            let v = srv.getcap(id);
             let _ = out;
             Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))
         }
         3 => {
             let c = CapSlot(in_cap as u64);
             let x = inw[0] as u16;
-            let v = s.usecap(c, x);
+            let v = srv.usecap(c, x);
             Some((write_val_u32(v, out), -1))
         }
         _ => None, // not a capability-bearing method

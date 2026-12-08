@@ -46,6 +46,17 @@ def main():
             return sum(width(ft) for _, ft in structs[t])
         return 0
 
+    def val_expr(ft):
+        if ft in W:
+            return f"r.{ft}()"
+        if ft in enums:
+            vs = enums[ft]
+            return f"{ft}::from_u32((r.u32() as usize % {len(vs)}) as u32).unwrap()"
+        if ft in structs:
+            inner = ", ".join(f"{fn}: {val_expr(t)}" for fn, t in structs[ft])
+            return f"{ft} {{ {inner} }}"
+        return "0"
+
     m = re.search(r"interface\s+(\w+)\s*\{(.*?)\}", text, re.S)
     methods = []
     for line in m.group(2).split(";"):
@@ -79,19 +90,14 @@ def main():
         if width(s) <= 32:
             a("#[test]")
             a(f"fn rt_struct_{s}() {{ let mut r=R::new(); for _ in 0..10000 {{")
-            scalar_fields = [(fn, ft) for fn, ft in fields if ft in W]
-            if len(scalar_fields) != len(fields):
-                a(f"    // skipped: struct {s} has non-scalar fields")
-                a("    } }")
-                continue
-            init = ", ".join(f"{fn}: r.{ft}()" for fn, ft in scalar_fields)
+            init = ", ".join(f"{fn}: {val_expr(ft)}" for fn, ft in fields)
             a(f"    let v = {s} {{ {init} }};")
             a(f"    assert_eq!(unpack_{s}(pack_{s}(v)), v);")
             a("} }")
         else:
             a("#[test]")
             a(f"fn rt_struct_{s}_w() {{ let mut r=R::new(); for _ in 0..10000 {{")
-            a(f"    let v = {s} {{ {', '.join(f'{fn}: r.{ft}()' for fn, ft in fields if ft in W)} }};")
+            a(f"    let v = {s} {{ {', '.join(f'{fn}: {val_expr(ft)}' for fn, ft in fields)} }};")
             a(f"    let w = pack_{s}_w(v); assert_eq!(unpack_{s}_w(&w), v);")
             a("} }")
     # enum round-trip

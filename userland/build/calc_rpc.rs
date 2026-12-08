@@ -1,7 +1,7 @@
 // AUTO-GENERATED from calc.idl by idlgen — do not edit.
 pub const VERSION: u32 = 1;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Point {
     pub x: u16,
     pub y: u16,
@@ -14,12 +14,30 @@ pub fn pack_Point(s: Point) -> u32 {
 }
 pub fn unpack_Point(v: u32) -> Point {
     let mut s = Point::default();
-    s.x = ((v >> 16) & 0xFFFF) as u16;
-    s.y = (v & 0xFFFF) as u16;
+    s.x = ((v >> 16) & 0xFFFF) as u32 as u16;
+    s.y = (v & 0xFFFF) as u32 as u16;
     s
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Seg {
+    pub a: Point,
+    pub b: Point,
+}
+pub fn pack_Seg_w(s: Seg) -> [u64; 2] {
+    let mut w = [0u64; 2];
+    w[0] = pack_Point(s.a) as u64;
+    w[1] = pack_Point(s.b) as u64;
+    w
+}
+pub fn unpack_Seg_w(w: &[u64]) -> Seg {
+    let mut s = Seg::default();
+    s.a = unpack_Point(w[0] as u32);
+    s.b = unpack_Point(w[1] as u32);
+    s
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Color {
     Red = 0,
@@ -36,7 +54,7 @@ impl Color {
 }
 pub fn pack_Color(v: Color) -> u32 { v as u32 }
 pub fn unpack_Color(x: u32) -> Color { Color::from_u32(x).unwrap_or(Color::Red) }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Op {
     Add = 1,
@@ -46,19 +64,20 @@ pub enum Op {
     Make = 5,
     Next_color = 6,
     Count_bytes = 7,
-    Dist2 = 8,
+    Seg_len2 = 8,
+    Dist2 = 9,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Error {
     DivByZero = 1,
 }
 
 /// A capability slot handle transferred over RPC.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct CapSlot(pub u64);
 pub fn args_add(a: u16, b: u16) -> u32 {
     let mut v: u32 = 0;
@@ -129,6 +148,16 @@ pub fn dec_count_bytes(w: &[u64]) -> u32 {
     w[0] as u32
 }
 
+pub fn enc_seg_len2(s: Seg) -> [u64; 2] {
+    let mut w = [0u64; 2];
+    let t = pack_Seg_w(s);
+    w[0..2].copy_from_slice(&t);
+    w
+}
+pub fn dec_seg_len2(w: &[u64]) -> u32 {
+    w[0] as u32
+}
+
 pub fn enc_dist2(p: Point, q: Point) -> [u64; 2] {
     let mut w = [0u64; 2];
     w[0] = pack_Point(p) as u64;
@@ -184,6 +213,13 @@ pub trait Client {
         if n == 0 { return Default::default(); }
         dec_count_bytes(&out[..n])
     }
+    fn seg_len2(&self, s: Seg) -> u32 {
+        let inw = enc_seg_len2(s);
+        let mut out = [0u64; ::libeasy::MSG_WORDS];
+        let n = self.rpc_v(Op::Seg_len2.code(), &inw, &mut out);
+        if n == 0 { return Default::default(); }
+        dec_seg_len2(&out[..n])
+    }
     fn dist2(&self, p: Point, q: Point) -> u32 {
         let inw = enc_dist2(p, q);
         let mut out = [0u64; ::libeasy::MSG_WORDS];
@@ -202,40 +238,46 @@ pub trait Server {
     fn make(&mut self, x: u16, y: u16) -> Point;
     fn next_color(&mut self, c: Color) -> Color;
     fn count_bytes(&mut self, data: ::libeasy::Buffer) -> u32;
+    fn seg_len2(&mut self, s: Seg) -> u32;
     fn dist2(&mut self, p: Point, q: Point) -> u32;
     fn stop(&mut self) {}
 }
 
 /// Dispatch a single-word request (narrow methods); None = stop.
-pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
+pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
-        1 => { let t = split_add(arg); Some((s.add(t.0, t.1) as u64)) },
-        2 => { let t = split_mul(arg); Some((s.mul(t.0, t.1) as u64)) },
-        3 => { let t = split_div(arg); let r = s.div(t.0, t.1); Some(match r { Ok(v) => ::libeasy::reply_ok((v as u64)), Err(e) => ::libeasy::reply_err(e as u8) }) },
-        4 => { let t = split_norm(arg); Some((s.norm(t.0) as u64)) },
-        5 => { let t = split_make(arg); Some(pack_Point(s.make(t.0, t.1)) as u64) },
-        6 => { let t = split_next_color(arg); Some(pack_Color(s.next_color(t.0)) as u64) },
-        0 => { s.stop(); None },
+        1 => { let t = split_add(arg); Some((srv.add(t.0, t.1) as u64)) },
+        2 => { let t = split_mul(arg); Some((srv.mul(t.0, t.1) as u64)) },
+        3 => { let t = split_div(arg); let r = srv.div(t.0, t.1); Some(match r { Ok(v) => ::libeasy::reply_ok((v as u64)), Err(e) => ::libeasy::reply_err(e as u8) }) },
+        4 => { let t = split_norm(arg); Some((srv.norm(t.0) as u64)) },
+        5 => { let t = split_make(arg); Some(pack_Point(srv.make(t.0, t.1)) as u64) },
+        6 => { let t = split_next_color(arg); Some(pack_Color(srv.next_color(t.0)) as u64) },
+        0 => { srv.stop(); None },
         _ => Some(::libeasy::reply_err(255)),
     }
 }
 
 /// Dispatch a multi-word request (wide methods); writes reply words into out,
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
-pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
+pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
         7 => {
             let n_data = inw[0] as usize;
             let mut buf_data = [0u8; 56];
             let mut i = 0usize; while i < n_data.min(56) { buf_data[i] = (inw[0 + 1 + i/8] >> ((i % 8) * 8)) as u8; i += 1; }
             let data = ::libeasy::Buffer::from_bytes(&buf_data[..n_data.min(56)]);
-            let v = s.count_bytes(data);
+            let v = srv.count_bytes(data);
             Some(write_val_u32(v, out))
         }
         8 => {
+            let s = unpack_Seg_w(&inw[0..2]);
+            let v = srv.seg_len2(s);
+            Some(write_val_u32(v, out))
+        }
+        9 => {
             let p = unpack_Point(inw[0] as u32);
             let q = unpack_Point(inw[1] as u32);
-            let v = s.dist2(p, q);
+            let v = srv.dist2(p, q);
             Some(write_val_u32(v, out))
         }
         _ => Some(0),

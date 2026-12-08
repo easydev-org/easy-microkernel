@@ -16,6 +16,11 @@ struct Point {
     y: u16,
 }
 
+struct Seg {
+    a: Point,
+    b: Point,
+}
+
 interface calc {
     add(a: u16, b: u16) -> u32;
     mul(a: u16, b: u16) -> u32;
@@ -24,6 +29,7 @@ interface calc {
     make(x: u16, y: u16) -> Point;      // struct return
     next_color(c: Color) -> Color;      // enum param + return
     count_bytes(data: buffer) -> u32;   // variable-length buffer param
+    seg_len2(s: Seg) -> u32;            // nested struct (Seg contains Points)
     dist2(p: Point, q: Point) -> u32;   // WIDE
     stop;
 }

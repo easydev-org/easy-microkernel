@@ -132,12 +132,45 @@ def gen(name, methods, structs, enums, width):
     def wide_struct(t):
         return is_struct(t) and width(t) > 32
 
+    def nwords_of(t):
+        # words a type occupies in the wide (_w) layout. A narrow (<=32b) struct
+        # or enum occupies one word (packed); a wide struct spans its fields.
+        if t in structs:
+            if width(t) <= 32:
+                return 1
+            return sum(nwords_of(ft) for _, ft in structs[t])
+        return 1
+
     a(f"// AUTO-GENERATED from {name}.idl by idlgen — do not edit.")
     a(f"pub const VERSION: u32 = 1;")
     a("")
 
-    # ---- structs ----
-    for sname, fields in structs.items():
+    # ---- structs (topologically ordered so nested structs are emitted first) ----
+    order = []
+    seen = set()
+    def visit(sn):
+        if sn in seen or sn not in structs:
+            return
+        seen.add(sn)
+        for _, ft in structs[sn]:
+            if ft in structs:
+                visit(ft)
+        order.append(sn)
+    for sn in structs:
+        visit(sn)
+
+    def field_width(ft):
+        # width of a field type (scalar/enum/nested struct)
+        if ft in W:
+            return W[ft]
+        if ft in enums:
+            return 32
+        if ft in structs:
+            return width(ft)
+        return 0
+
+    for sname in order:
+        fields = structs[sname]
         a("#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]")
         a(f"pub struct {sname} {{")
         for fn_, ft in fields:
@@ -145,37 +178,73 @@ def gen(name, methods, structs, enums, width):
         a("}")
         if width(sname) <= 32:
             total = width(sname)
-            # pack into u32
+            # pack into u32: shift down the total; nested struct packs recursively.
             a(f"pub fn pack_{sname}(s: {sname}) -> u32 {{")
             a("    let mut v: u32 = 0;")
             sh = total
             for fn_, ft in fields:
-                w = width(ft); sh -= w; mask = (1 << w) - 1
-                if sh:
-                    a(f"    v |= ((s.{fn_} as u32) & 0x{mask:X}) << {sh};")
+                w = field_width(ft); sh -= w; mask = (1 << w) - 1
+                if ft in structs:
+                    expr = f"pack_{ft}(s.{fn_})"
+                elif ft in enums:
+                    expr = f"pack_{ft}(s.{fn_})"
                 else:
-                    a(f"    v |= (s.{fn_} as u32) & 0x{mask:X};")
+                    expr = f"(s.{fn_} as u32)"
+                if sh:
+                    a(f"    v |= ({expr} & 0x{mask:X}) << {sh};")
+                else:
+                    a(f"    v |= {expr} & 0x{mask:X};")
             a("    v")
             a("}")
             a(f"pub fn unpack_{sname}(v: u32) -> {sname} {{")
             a(f"    let mut s = {sname}::default();")
             sh = total
             for fn_, ft in fields:
-                w = width(ft); sh -= w; mask = (1 << w) - 1
-                if sh:
-                    a(f"    s.{fn_} = ((v >> {sh}) & 0x{mask:X}) as {ft};")
+                w = field_width(ft); sh -= w; mask = (1 << w) - 1
+                raw = (f"((v >> {sh}) & 0x{mask:X}) as u32" if sh else f"(v & 0x{mask:X}) as u32")
+                if ft in structs or ft in enums:
+                    a(f"    s.{fn_} = unpack_{ft}({raw});")
                 else:
-                    a(f"    s.{fn_} = (v & 0x{mask:X}) as {ft};")
+                    a(f"    s.{fn_} = {raw} as {ft};")
             a("    s")
             a("}")
         else:
-            # one u64 per field
-            nw = len(fields)
+            # multi-word: one u64 per scalar/enum field; a nested struct spans its
+            # own word count (flattened). Emit pack_/unpack_ via a temp word buffer.
+            nw = 0
+            layout = []
+            for fn_, ft in fields:
+                if ft in structs:
+                    cnt = nwords_of(ft)
+                else:
+                    cnt = 1
+                layout.append((fn_, ft, cnt, nw))
+                nw += cnt
             a(f"pub fn pack_{sname}_w(s: {sname}) -> [u64; {nw}] {{")
-            a(f"    [{', '.join(f's.{fn_} as u64' for fn_, _ in fields)}]")
+            a(f"    let mut w = [0u64; {nw}];")
+            for fn_, ft, cnt, off in layout:
+                if ft in structs and wide_struct(ft):
+                    a(f"    let t = pack_{ft}_w(s.{fn_}); w[{off}..{off+cnt}].copy_from_slice(&t);")
+                elif ft in structs:
+                    a(f"    w[{off}] = pack_{ft}(s.{fn_}) as u64;")
+                elif ft in enums:
+                    a(f"    w[{off}] = pack_{ft}(s.{fn_}) as u64;")
+                else:
+                    a(f"    w[{off}] = s.{fn_} as u64;")
+            a("    w")
             a("}")
             a(f"pub fn unpack_{sname}_w(w: &[u64]) -> {sname} {{")
-            a(f"    {sname} {{ {', '.join(f'{fn_}: w[{i}] as {ft}' for i, (fn_, ft) in enumerate(fields))} }}")
+            a(f"    let mut s = {sname}::default();")
+            for fn_, ft, cnt, off in layout:
+                if ft in structs and wide_struct(ft):
+                    a(f"    s.{fn_} = unpack_{ft}_w(&w[{off}..{off+cnt}]);")
+                elif ft in structs:
+                    a(f"    s.{fn_} = unpack_{ft}(w[{off}] as u32);")
+                elif ft in enums:
+                    a(f"    s.{fn_} = unpack_{ft}(w[{off}] as u32);")
+                else:
+                    a(f"    s.{fn_} = w[{off}] as {ft};")
+            a("    s")
             a("}")
         a("")
 
@@ -298,7 +367,7 @@ def gen(name, methods, structs, enums, width):
             if pt == "buffer":
                 words.append(("buffer", pn, pt, 8))
             elif is_struct(pt) and wide_struct(pt):
-                words.append(("struct_w", pn, pt, len(structs[pt])))
+                words.append(("struct_w", pn, pt, nwords_of(pt)))
             else:
                 words.append(("one", pn, pt, 1))
         total_words = sum(w[3] for w in words)
@@ -456,11 +525,11 @@ def gen(name, methods, structs, enums, width):
 
     # ---- dispatch (narrow: single word) ----
     a("/// Dispatch a single-word request (narrow methods); None = stop.")
-    a("pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {")
+    a("pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {")
     a("    match op {")
     for mth in methods:
         if mth.stop:
-            a(f"        {mth.op} => {{ s.stop(); None }},")
+            a(f"        {mth.op} => {{ srv.stop(); None }},")
             continue
         if is_wide(mth):
             continue  # handled by dispatch_v
@@ -468,9 +537,9 @@ def gen(name, methods, structs, enums, width):
         rt = mth.ret
         if mth.throws:
             encv = f"pack_{rt}(v) as u64" if is_packable(rt) else f"(v as u64)"
-            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = s.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({encv}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
+            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = srv.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({encv}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
         else:
-            encv = f"pack_{rt}(s.{mth.name}({call})) as u64" if is_packable(rt) else f"(s.{mth.name}({call}) as u64)"
+            encv = f"pack_{rt}(srv.{mth.name}({call})) as u64" if is_packable(rt) else f"(srv.{mth.name}({call}) as u64)"
             a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); Some({encv}) }},")
     a("        _ => Some(::libeasy::reply_err(255)),")
     a("    }")
@@ -499,7 +568,7 @@ def gen(name, methods, structs, enums, width):
                 args.append(pn)
                 idx += 8
             elif is_struct(pt) and wide_struct(pt):
-                nf = len(structs[pt])
+                nf = nwords_of(pt)
                 decls.append(f"let {pn} = unpack_{pt}_w(&{arr}[{idx}..{idx+nf}]);")
                 args.append(pn)
                 idx += nf
@@ -515,7 +584,7 @@ def gen(name, methods, structs, enums, width):
 
     a("/// Dispatch a multi-word request (wide methods); writes reply words into out,")
     a("/// returns Some(out_len) or None to stop. in_words excludes the opcode.")
-    a("pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {")
+    a("pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {")
     a("    match op {")
     have_wide = False
     for mth in methods:
@@ -529,17 +598,17 @@ def gen(name, methods, structs, enums, width):
             a(f"            {d}")
         call = ", ".join(args)
         if mth.throws:
-            a(f"            let r = s.{mth.name}({call});")
+            a(f"            let r = srv.{mth.name}({call});")
             a("            match r {")
             a("                Ok(v) => { out[0] = 0; Some(1 + " + f"write_val_{rt}(v, &mut out[1..])" + ") }")
             a("                Err(e) => { out[0] = (e as u8 as u64) << 56; Some(1) }")
             a("            }")
         else:
-            a(f"            let v = s.{mth.name}({call});")
+            a(f"            let v = srv.{mth.name}({call});")
             a(f"            Some(write_val_{rt}(v, out))")
         a("        }")
     if not have_wide:
-        a("        _ => { let _ = (s, inw, out); Some(0) }")
+        a("        _ => { let _ = (srv, inw, out); Some(0) }")
     else:
         a("        _ => Some(0),")
     a("    }")
@@ -554,7 +623,7 @@ def gen(name, methods, structs, enums, width):
         a("/// Dispatch a capability-bearing request. `in_cap` is the input capability")
         a("/// slot delivered with the request (-1 if none). Returns Some((reply_word_len,")
         a("/// out_cap_slot_or_-1)). Input words (inw) exclude the opcode and any caps.")
-        a("pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {")
+        a("pub fn dispatch_cap<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {")
         a("    match op {")
         for mth in cap_methods:
             decls, args = wide_decode_params(mth, in_cap_expr="in_cap")
@@ -564,11 +633,11 @@ def gen(name, methods, structs, enums, width):
             call = ", ".join(args)
             rt = mth.ret
             if rt == "cap":
-                a(f"            let v = s.{mth.name}({call});")
+                a(f"            let v = srv.{mth.name}({call});")
                 a("            let _ = out;")
                 a("            Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))")
             else:
-                a(f"            let v = s.{mth.name}({call});")
+                a(f"            let v = srv.{mth.name}({call});")
                 a(f"            Some((write_val_{rt}(v, out), -1))")
             a("        }")
         a("        _ => None, // not a capability-bearing method")

@@ -37,6 +37,11 @@ impl calc_rpc::Server for Calc {
     fn make(&mut self, x: u16, y: u16) -> calc_rpc::Point {
         calc_rpc::Point { x, y }
     }
+    fn seg_len2(&mut self, s: calc_rpc::Seg) -> u32 {
+        let dx = s.b.x as i32 - s.a.x as i32;
+        let dy = s.b.y as i32 - s.a.y as i32;
+        (dx * dx + dy * dy) as u32
+    }
     fn count_bytes(&mut self, data: ::libeasy::Buffer) -> u32 {
         data.len() as u32
     }

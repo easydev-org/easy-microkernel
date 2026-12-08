@@ -33,11 +33,16 @@ pub extern "C" fn _start() -> ! {
     let made = sess.make(7, 9); // Point{x:7,y:9}
     let nc = sess.next_color(calc_rpc::Color::Red); // -> Green
     let blen = sess.count_bytes(b"hello buffer");   // variable-length buffer -> 12
+    let seg = calc_rpc::Seg {
+        a: calc_rpc::Point { x: 0, y: 0 },
+        b: calc_rpc::Point { x: 3, y: 4 },
+    };
+    let segd = sess.seg_len2(seg); // nested struct -> 25
     // WIDE method: 2 structs (64 bits) via SYS_CALLV multi-word transport.
     let d2 = sess.dist2(calc_rpc::Point { x: 0, y: 0 }, calc_rpc::Point { x: 3, y: 4 }); // 25
 
     if sum == 42 && prod == 42 && div_ok && div_err && norm == 25
-        && made == (calc_rpc::Point { x: 7, y: 9 }) && d2 == 25 && nc == calc_rpc::Color::Green && blen == 12
+        && made == (calc_rpc::Point { x: 7, y: 9 }) && d2 == 25 && nc == calc_rpc::Color::Green && blen == 12 && segd == 25
     {
         e::log(0x9710); // CALC_OK
     } else {
