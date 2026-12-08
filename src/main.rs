@@ -542,9 +542,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         let sb = unsafe { rd(&_binary_build_sysbench_elf_start, &_binary_build_sysbench_elf_end) };
         if let Some(t) = sched::spawn(sb) {
             sched::run();
-            let cheap = sched::task_exit_code(t) as u64;
-            serial::write_str("[mk]   cheap-syscall cycles/op=");
-            serial::write_u64(cheap);
+            let packed = sched::task_exit_code(t) as u64;
+            let ping = (packed >> 48) & 0xFFFF;
+            let cap = packed & 0xFFFF_FFFF_FFFF;
+            serial::write_str("[mk]   syscall ping (entry-only)=");
+            serial::write_u64(ping);
+            serial::write_str(" capcount=");
+            serial::write_u64(cap);
+            serial::write_str("\n");
+        }
+        // Pure context-switch cost (yield ping-pong, no IPC).
+        let yp = unsafe { rd(&_binary_build_yieldbench_peer_elf_start, &_binary_build_yieldbench_peer_elf_end) };
+        let yc = unsafe { rd(&_binary_build_yieldbench_elf_start, &_binary_build_yieldbench_elf_end) };
+        sched::spawn(yp);
+        let y = sched::spawn(yc);
+        sched::run();
+        if let Some(y) = y {
+            serial::write_str("[mk]   switch-only cycles/op=");
+            serial::write_u64(sched::task_exit_code(y) as u64);
             serial::write_str("\n");
         }
     }
@@ -1269,6 +1284,10 @@ extern "C" {
     static _binary_build_ipcbench_srv_elf_end: u8;
     static _binary_build_sysbench_elf_start: u8;
     static _binary_build_sysbench_elf_end: u8;
+    static _binary_build_yieldbench_elf_start: u8;
+    static _binary_build_yieldbench_elf_end: u8;
+    static _binary_build_yieldbench_peer_elf_start: u8;
+    static _binary_build_yieldbench_peer_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

@@ -163,3 +163,10 @@ readelf -l "$OUT/hello.elf" | grep -E "LOAD|INTERP|DYNAMIC" || true
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/sysbench.elf" sysbench.c
 ld -r -b binary -o "$OUT/sysbench_elf.o" "$OUT/sysbench.elf"
+# Pure context-switch cost benchmark (yield ping-pong).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/yieldbench.elf" yieldbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DPEER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/yieldbench_peer.elf" yieldbench.c
+ld -r -b binary -o "$OUT/yieldbench_elf.o" "$OUT/yieldbench.elf"
+ld -r -b binary -o "$OUT/yieldbench_peer_elf.o" "$OUT/yieldbench_peer.elf"

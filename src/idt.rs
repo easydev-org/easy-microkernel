@@ -82,6 +82,7 @@ pub const SYS_SEND: u64 = 10;
 pub const SYS_RECV: u64 = 11;
 pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
 pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
+pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -695,6 +696,7 @@ fn syscall(f: &mut TrapFrame) {
             }
             found
         }
+        SYS_PING => 0x1234,
         n => {
             serial::write_str("[mk]   unknown syscall ");
             serial::write_u32(n as u32);

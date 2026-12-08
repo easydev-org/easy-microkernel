@@ -22,8 +22,15 @@ long _start(void) {
     unsigned long long t0 = rdtsc();
     for (int i = 0; i < N; i++) sc1(SYS_CAP_COUNT);
     unsigned long long t1 = rdtsc();
-    unsigned long long per = (t1 - t0) / N;
-    sc1((long)0); /* keep shape */
-    __asm__ volatile("int $0x80" :: "a"(SYS_EXIT), "D"(per) : "memory", "rcx", "r11");
+    unsigned long long per_cap = (t1 - t0) / N;
+
+    t0 = rdtsc();
+    for (int i = 0; i < N; i++) sc1(57 /*SYS_PING*/);
+    t1 = rdtsc();
+    unsigned long long per_ping = (t1 - t0) / N;
+
+    /* high16 = ping (pure entry+prologue), low48 = capcount (entry+64-slot scan) */
+    unsigned long long packed = ((per_ping & 0xFFFF) << 48) | (per_cap & 0xFFFFFFFFFFFF);
+    __asm__ volatile("int $0x80" :: "a"(SYS_EXIT), "D"(packed) : "memory", "rcx", "r11");
     for (;;) {}
 }
