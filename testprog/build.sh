@@ -195,3 +195,7 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/timerclient.elf" timerclient.c
 ld -r -b binary -o "$OUT/timerserver_elf.o" "$OUT/timerserver.elf"
 ld -r -b binary -o "$OUT/timerclient_elf.o" "$OUT/timerclient.elf"
+# Soak test: repeated spawn/wait (task-table + addrspace + cap teardown stress).
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/soakinit.elf" soakinit.c
+ld -r -b binary -o "$OUT/soakinit_elf.o" "$OUT/soakinit.elf"

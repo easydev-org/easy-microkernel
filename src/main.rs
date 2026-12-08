@@ -820,6 +820,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "IRQ (timer) delivered to a ring-3 task via a Notification capability",
     );
 
+    // Soak: repeated spawn/wait to stress task-table, address-space and cap
+    // teardown over many task lifecycles (leak / corruption check).
+    serial::write_str("[mk] SOAK: repeated spawn/wait stress\n");
+    {
+        let init_img = unsafe {
+            let s = &_binary_build_soakinit_elf_start as *const u8;
+            let e = &_binary_build_soakinit_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let child_s = unsafe { &_binary_build_p1child_elf_start as *const u8 };
+        let child_e = unsafe { &_binary_build_p1child_elf_end as *const u8 };
+        let child_len = child_e as usize - child_s as usize;
+        let pages = (child_len + 8 + 4095) / 4096;
+        let img = object::create_region(pages).expect("soak image region");
+        let (frame, _rlen) = object::region_info(img).expect("soak region info");
+        unsafe {
+            let p = frame as *mut u8;
+            core::ptr::write_unaligned(p as *mut u64, child_len as u64);
+            core::ptr::copy_nonoverlapping(child_s, p.add(8), child_len);
+        }
+        let init = sched::spawn(init_img).expect("spawn soak init");
+        sched::give_cap(init, ObjKind::SharedRegion(img), Rights::READ | Rights::WRITE, 0);
+        serial::write_str("[mk]   soak session:\n");
+        sched::run();
+        pass(
+            sched::task_exit_code(init) == 0x9501,
+            "SOAK: 40x spawn/wait cycles completed (no leak/corruption)",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1413,6 +1443,8 @@ extern "C" {
     static _binary_build_timerserver_elf_end: u8;
     static _binary_build_timerclient_elf_start: u8;
     static _binary_build_timerclient_elf_end: u8;
+    static _binary_build_soakinit_elf_start: u8;
+    static _binary_build_soakinit_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

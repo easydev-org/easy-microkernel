@@ -1072,6 +1072,23 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
                 break;
             }
         }
+        // Task table full? Reap any DEAD slots inline (a spawn/wait loop never
+        // returns to the idle reclaim path, so dead tasks would otherwise pile up
+        // and exhaust the table).
+        if found.is_none() {
+            let active = paging::read_cr3();
+            for i in 1..MAX_TASKS {
+                let t = &mut *core::ptr::addr_of_mut!(TASKS[i]);
+                if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
+                    paging::free_user_space(t.cr3);
+                    t.cr3 = 0;
+                    t.state = ST_UNUSED;
+                    t.caps = CapTable::new();
+                    found = Some(i);
+                    break;
+                }
+            }
+        }
         found?
     };
     let t = task_mut(tid);
