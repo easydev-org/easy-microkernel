@@ -409,7 +409,7 @@ fn syscall(f: &mut TrapFrame) {
             let slot = f.rdi as usize;
             // rsi = bits to OR into the notification (0 => bit 0, back-compat).
             let bits = if f.rsi == 0 { 1 } else { f.rsi };
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
                         sched::notify_bits(id, bits);
@@ -422,7 +422,7 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_WAIT_NOTIFY => {
             let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
                         // Return the accumulated pending bits (seL4-style word).
@@ -436,7 +436,7 @@ fn syscall(f: &mut TrapFrame) {
         SYS_IRQ_BIND => {
             let slot = f.rdi as usize;
             let irq = f.rsi as u8;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
                         if crate::object::bind_irq(id, irq) { 0 } else { u64::MAX }
@@ -458,7 +458,7 @@ fn syscall(f: &mut TrapFrame) {
                 // legacy kernel-chosen allocation
                 crate::object::create_region(pages)
             } else {
-                match unsafe { sched::TASKS[tid].caps.get(uslot as usize) } {
+                match unsafe { sched::task_mut_ref(tid).caps.get(uslot as usize) } {
                     Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
                         crate::cap::ObjKind::Untyped(uid) => {
                             crate::object::untyped_retype_region(uid, off, pages)
@@ -469,7 +469,7 @@ fn syscall(f: &mut TrapFrame) {
                 }
             };
             match carved {
-                Some(id) => match unsafe { sched::TASKS[tid].caps.mint(crate::cap::ObjKind::SharedRegion(id), crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
+                Some(id) => match unsafe { sched::task_mut_ref(tid).caps.mint(crate::cap::ObjKind::SharedRegion(id), crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
                     Some(slot) => slot as u64,
                     None => u64::MAX,
                 },
@@ -478,7 +478,7 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_REGION_MAP => {
             let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedRegion(id) => {
                         if c.rights.contains(crate::cap::Rights::READ) {
@@ -494,7 +494,7 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_REGION_PHYS => {
             let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedRegion(id) => sched::region_phys(id).unwrap_or(u64::MAX),
                     _ => u64::MAX,
@@ -574,7 +574,7 @@ fn syscall(f: &mut TrapFrame) {
             let cap = if f.rdx == u64::MAX {
                 None
             } else {
-                unsafe { sched::TASKS[tid].caps.get(f.rdx as usize) }
+                unsafe { sched::task_mut_ref(tid).caps.get(f.rdx as usize) }
             };
             sched::send(tid, ep, word, cap);
             0
@@ -634,7 +634,7 @@ fn syscall(f: &mut TrapFrame) {
             let cap_n = (d.in_ncaps as usize).min(sched::MAX_XFER_CAPS);
             for i in 0..cap_n {
                 let slot = unsafe { *(d.in_caps as *const u64).add(i) } as usize;
-                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                if let Some(c) = unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     m.xfer.push(c);
                 }
             }
@@ -648,7 +648,7 @@ fn syscall(f: &mut TrapFrame) {
             }
             // A capability delivered with the reply was minted into this task's
             // table by install_xfer; expose its slot (the most recent one).
-            let last_slot = unsafe { sched::TASKS[tid].last_recv_slot };
+            let last_slot = unsafe { sched::task_mut_ref(tid).last_recv_slot };
             if last_slot >= 0 && (d.out_ncaps as usize) >= 1 {
                 unsafe { *(d.out_caps as *mut u64) = last_slot as u64; }
             }
@@ -660,14 +660,14 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_CAP_DERIVE => {
             // rdi = src slot, rsi = rights bits -> new slot (weaker) or u64::MAX.
-            match unsafe { sched::TASKS[tid].caps.derive(f.rdi as usize, crate::cap::Rights(f.rsi as u8)) } {
+            match unsafe { sched::task_mut_ref(tid).caps.derive(f.rdi as usize, crate::cap::Rights(f.rsi as u8)) } {
                 Some(s) => s as u64,
                 None => u64::MAX,
             }
         }
         SYS_CAP_REVOKE => {
             // rdi = slot; recursively revoke. Returns count or u64::MAX.
-            let n = unsafe { sched::TASKS[tid].caps.revoke(f.rdi as usize) };
+            let n = unsafe { sched::task_mut_ref(tid).caps.revoke(f.rdi as usize) };
             if n == 0 { u64::MAX } else { n as u64 }
         }
         SYS_CAP_COPY => {
@@ -676,13 +676,13 @@ fn syscall(f: &mut TrapFrame) {
             let src = f.rdi as usize;
             let target = f.rsi as usize;
             let rights = crate::cap::Rights(f.rdx as u8);
-            match unsafe { sched::TASKS[tid].caps.get(src) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(src) } {
                 // No amplification (rights ⊆ source) AND the source must carry
                 // GRANT to be handed to another task (seL4 rule).
                 Some(c) if c.rights.contains(rights)
                     && c.rights.contains(crate::cap::Rights::GRANT)
                     && target != 0 && target < sched::MAX_TASKS => {
-                    match unsafe { sched::TASKS[target].caps.mint(c.kind, rights, tid as u64) } {
+                    match unsafe { sched::task_mut_ref(target).caps.mint(c.kind, rights, tid as u64) } {
                         Some(s) => s as u64,
                         None => u64::MAX,
                     }
@@ -711,9 +711,9 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Untyped => crate::cap::ObjKind::Untyped(id),
                         crate::object::ObjType::Frame => crate::cap::ObjKind::Frame(id),
                     };
-                    match unsafe { sched::TASKS[tid].caps.mint(kind, rights, 0) } {
+                    match unsafe { sched::task_mut_ref(tid).caps.mint(kind, rights, 0) } {
                         Some(slot) => {
-                            unsafe { sched::TASKS[tid].last_obj = id };
+                            unsafe { sched::task_mut_ref(tid).last_obj = id };
                             slot as u64
                         }
                         None => u64::MAX,
@@ -726,7 +726,7 @@ fn syscall(f: &mut TrapFrame) {
             // rdi = object id, or 0 to mean "the object this task last created".
             let by_last = f.rdi == 0;
             let id = if by_last {
-                unsafe { sched::TASKS[tid].last_obj }
+                unsafe { sched::task_mut_ref(tid).last_obj }
             } else {
                 f.rdi
             };
@@ -739,7 +739,7 @@ fn syscall(f: &mut TrapFrame) {
         SYS_CAP_COUNT => {
             let mut n = 0u64;
             for slot in 0..crate::cap::MAX_SLOTS {
-                if unsafe { sched::TASKS[tid].caps.get(slot) }.is_some() {
+                if unsafe { sched::task_mut_ref(tid).caps.get(slot) }.is_some() {
                     n += 1;
                 }
             }
@@ -748,7 +748,7 @@ fn syscall(f: &mut TrapFrame) {
         SYS_SHARED_MAP => {
             // rdi = cap slot. If that cap references a shared-page object, map its
             // physical frame into the caller's address space; return the user VA.
-            let slot = f.rdi as usize;            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            let slot = f.rdi as usize;            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedPage(id) => {
                         // Rights enforcement: the cap must grant READ to map, and
@@ -797,7 +797,7 @@ fn syscall(f: &mut TrapFrame) {
             let mut x = sched::CapXfer::empty();
             for i in 0..count {
                 let slot = unsafe { *ptr.add(i) } as usize;
-                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                if let Some(c) = unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     x.push(c);
                 }
             }
@@ -814,9 +814,9 @@ fn syscall(f: &mut TrapFrame) {
                     match crate::object::create_full(crate::object::ObjType::Device, base, len) {
                         Some(id) => {
                             let kind = crate::cap::ObjKind::Device(id);
-                            match unsafe { sched::TASKS[tid].caps.mint(kind, crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
+                            match unsafe { sched::task_mut_ref(tid).caps.mint(kind, crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
                                 Some(slot) => {
-                                    unsafe { sched::TASKS[tid].last_obj = id };
+                                    unsafe { sched::task_mut_ref(tid).last_obj = id };
                                     slot as u64
                                 }
                                 None => u64::MAX,
@@ -833,7 +833,7 @@ fn syscall(f: &mut TrapFrame) {
             // caller's address space (user-accessible, cache disabled). Returns
             // the virtual address of the window (= physical, identity-mapped).
             let slot = f.rdi as usize;
-            let dev_id = match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            let dev_id = match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 // Rights enforcement: a device cap must grant READ or WRITE to map.
                 Some(c) if c.rights.contains(crate::cap::Rights::READ)
                     || c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
@@ -847,7 +847,7 @@ fn syscall(f: &mut TrapFrame) {
             } else {
                 match crate::object::device_mmio(dev_id) {
                     Some((base, len)) => {
-                        let cr3 = unsafe { sched::TASKS[tid].cr3 };
+                        let cr3 = unsafe { sched::task_mut_ref(tid).cr3 };
                         if cr3 == 0 {
                             u64::MAX
                         } else {
@@ -873,7 +873,7 @@ fn syscall(f: &mut TrapFrame) {
             // rdi = SharedPage cap slot. Returns the physical address of the
             // page (identity-mapped, so a ring-3 driver can put it in DMA rings).
             let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedPage(id) => {
                         crate::object::shared_frame(id).unwrap_or(u64::MAX)
@@ -884,7 +884,7 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_CAP_LAST => {
-            let s = unsafe { sched::TASKS[tid].last_recv_slot };
+            let s = unsafe { sched::task_mut_ref(tid).last_recv_slot };
             if s < 0 { u64::MAX } else { s as u64 }
         }
         SYS_CAP_FIND => {
@@ -894,7 +894,7 @@ fn syscall(f: &mut TrapFrame) {
             let any = id == u64::MAX;
             let mut found = u64::MAX;
             for slot in 0..crate::cap::MAX_SLOTS {
-                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                if let Some(c) = unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     let m = match (tag, c.kind) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
@@ -912,7 +912,7 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_CAP_OBJID => {
             // rdi = cap slot -> the object id behind it (Endpoint/SharedPage/etc).
-            match unsafe { sched::TASKS[tid].caps.get(f.rdi as usize) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(f.rdi as usize) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Endpoint(x)
                     | crate::cap::ObjKind::SharedPage(x)
@@ -925,7 +925,7 @@ fn syscall(f: &mut TrapFrame) {
             }
         }
         SYS_PING => 0x1234,
-        SYS_MSG_BADGE => unsafe { sched::TASKS[tid].last_badge },
+        SYS_MSG_BADGE => unsafe { sched::task_mut_ref(tid).last_badge },
         SYS_REPLY => {
             // rdi = reply word. Replies ONLY to the caller of the last Call via the
             // kernel-installed one-shot binding — no endpoint argument, so the
@@ -936,7 +936,7 @@ fn syscall(f: &mut TrapFrame) {
             // rdi = pages. Create untyped memory; install a cap in the caller.
             match crate::object::create_untyped(f.rdi as usize) {
                 Some(id) => match unsafe {
-                    sched::TASKS[tid].caps.mint(
+                    sched::task_mut_ref(tid).caps.mint(
                         crate::cap::ObjKind::Untyped(id),
                         crate::cap::Rights::READ | crate::cap::Rights::WRITE | crate::cap::Rights::GRANT,
                         0,
@@ -953,12 +953,12 @@ fn syscall(f: &mut TrapFrame) {
             // install a Frame cap in the caller (must hold the untyped with WRITE).
             let slot = f.rdi as usize;
             let off = f.rsi;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) if c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
                     crate::cap::ObjKind::Untyped(uid) => {
                         match crate::object::untyped_retype_frame(uid, off) {
                             Some(fid) => match unsafe {
-                                sched::TASKS[tid].caps.mint(
+                                sched::task_mut_ref(tid).caps.mint(
                                     crate::cap::ObjKind::Frame(fid),
                                     crate::cap::Rights::READ | crate::cap::Rights::WRITE,
                                     0,
@@ -978,7 +978,7 @@ fn syscall(f: &mut TrapFrame) {
         SYS_MAP_FRAME => {
             // rdi = Frame cap slot. Map the page into the caller; return its VA.
             let slot = f.rdi as usize;
-            match unsafe { sched::TASKS[tid].caps.get(slot) } {
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) if c.rights.contains(crate::cap::Rights::READ) => match c.kind {
                     crate::cap::ObjKind::Frame(fid) => {
                         sched::map_frame_into(tid, fid).unwrap_or(u64::MAX)
@@ -1037,11 +1037,11 @@ fn syscall(f: &mut TrapFrame) {
             if target == 0 || target >= sched::MAX_TASKS {
                 u64::MAX
             } else {
-                match unsafe { sched::TASKS[tid].caps.get(slot) } {
+                match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     Some(c) => match c.kind {
                         crate::cap::ObjKind::SharedPage(id) => match crate::object::shared_frame(id) {
                             Some(frame) => {
-                                let cr3 = unsafe { sched::TASKS[target].cr3 };
+                                let cr3 = unsafe { sched::task_mut_ref(target).cr3 };
                                 if cr3 == 0 {
                                     u64::MAX
                                 } else {

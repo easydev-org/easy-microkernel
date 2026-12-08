@@ -122,8 +122,27 @@ impl Task {
     }
 }
 
-pub static mut TASKS: [Task; MAX_TASKS] = [const { Task::new() }; MAX_TASKS];
+/// Task control blocks are heap-allocated (from the kernel heap, which draws
+/// frames from PMM/untyped) rather than embedded in a fixed array. `TASKS` is a
+/// table of pointers; a slot is allocated on first use and freed on teardown.
+/// The table length is still bounded (MAX_TASKS) — like seL4's TCB pool bound —
+/// but each TCB's memory is untyped-backed, matching the seL4 model where the
+/// root task retypes untyped into TCB objects.
+pub static mut TASKS: [*mut Task; MAX_TASKS] = [core::ptr::null_mut(); MAX_TASKS];
 pub static mut CURRENT: usize = 0;
+
+/// Return `*mut Task` for slot `i`, allocating (from the heap/untyped) on first
+/// use. Returns null on allocation failure.
+fn ensure_task(i: usize) -> *mut Task {
+    unsafe {
+        let slot = &mut TASKS[i];
+        if slot.is_null() {
+            let b = alloc::boxed::Box::new(Task::new());
+            *slot = alloc::boxed::Box::into_raw(b);
+        }
+        *slot
+    }
+}
 
 // Per-CPU scheduling state (SMP, stage 1). Each core has its own current-task
 // id and idle (boot) context; task placement is pinned by `Task::pref_cpu`.
@@ -254,7 +273,7 @@ pub extern "C" fn task_bootstrap() -> ! {
     }
     let me = cur();
     let (cr3, entry, user_rsp) = {
-        let t = unsafe { &TASKS[me] };
+        let t = task(me);
         (t.cr3, t.entry, t.user_rsp)
     };
     // Record that a user task is entering ring-3, and on which core.
@@ -328,10 +347,19 @@ pub fn rebalance(ap_cores: &[usize]) -> usize {
 }
 
 fn task_mut(i: usize) -> &'static mut Task {
-    unsafe { &mut TASKS[i] }
+    unsafe { &mut *ensure_task(i) }
 }
 fn task(i: usize) -> &'static Task {
-    unsafe { &TASKS[i] }
+    unsafe { &*ensure_task(i) }
+}
+
+/// Public accessors for the syscall layer (idt.rs), which manipulates TCB fields
+/// (cap tables, last_obj, etc.) by task id.
+pub fn task_ref(i: usize) -> &'static Task {
+    task(i)
+}
+pub fn task_mut_ref(i: usize) -> &'static mut Task {
+    task_mut(i)
 }
 
 /// Kernel stack size per task (bytes), and the number of frames it spans.
@@ -418,7 +446,7 @@ fn rq_has_runnable_locked(core: usize) -> bool {
         let len = RQ_LEN[c];
         for k in 0..len {
             let tid = RQ[c][k];
-            if tid < MAX_TASKS && TASKS[tid].state == ST_RUNNABLE { return true; }
+            if tid < MAX_TASKS && task(tid).state == ST_RUNNABLE { return true; }
         }
     }
     false
@@ -438,7 +466,7 @@ fn rq_pop_locked(core: usize) -> usize {
             let mut best_prio: u16 = u16::MAX;
             for k in 0..len {
                 let t = RQ[c][k];
-                let p = if t < MAX_TASKS { TASKS[t].prio as u16 } else { u16::MAX };
+                let p = if t < MAX_TASKS { task(t).prio as u16 } else { u16::MAX };
                 if p < best_prio {
                     best_prio = p;
                     best = k;
@@ -448,14 +476,14 @@ fn rq_pop_locked(core: usize) -> usize {
             // remove index `best` (shift left the tail)
             for k in (best + 1)..len { RQ[c][k - 1] = RQ[c][k]; }
             RQ_LEN[c] = len - 1;
-            if tid < MAX_TASKS && TASKS[tid].state == ST_RUNNABLE { return tid; }
+            if tid < MAX_TASKS && task(tid).state == ST_RUNNABLE { return tid; }
         }
     }
 }
 
 /// Enqueue a task onto the queue for its pinned core. Caller holds SCHED.
 fn rq_enqueue_locked(tid: usize) {
-    let cpu = unsafe { TASKS[tid].pref_cpu as usize };
+    let cpu = task(tid).pref_cpu as usize;
     rq_push_locked(cpu, tid);
 }
 
@@ -503,17 +531,17 @@ fn switch_to(next: usize, keep_prev: bool) {
             let old_slot = if prev == 0 {
                 &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
             } else {
-                &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
+                &mut task_mut(prev).kctx as *mut u64
             };
             let old_fpu = if prev == 0 {
                 &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
             } else {
-                &mut (*core::ptr::addr_of_mut!(TASKS[prev])).fpu as *mut FpuArea as *mut u8
+                &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
             };
             let new_fpu = if next == 0 {
                 &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
             } else {
-                &(*core::ptr::addr_of!(TASKS[next])).fpu as *const FpuArea as *const u8
+                &task(next).fpu as *const FpuArea as *const u8
             };
             switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
         }
@@ -562,17 +590,17 @@ pub fn schedule() {
                 let old_slot = if prev == 0 {
                     &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
                 } else {
-                    &mut (*core::ptr::addr_of_mut!(TASKS[prev])).kctx as *mut u64
+                    &mut task_mut(prev).kctx as *mut u64
                 };
                 let old_fpu = if prev == 0 {
                     &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
                 } else {
-                    &mut (*core::ptr::addr_of_mut!(TASKS[prev])).fpu as *mut FpuArea as *mut u8
+                    &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
                 };
                 let new_fpu = if next == 0 {
                     &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
                 } else {
-                    &(*core::ptr::addr_of!(TASKS[next])).fpu as *const FpuArea as *const u8
+                    &task(next).fpu as *const FpuArea as *const u8
                 };
                 switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
             }
@@ -1426,7 +1454,7 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
     let tid = unsafe {
         let mut found = None;
         for i in 1..MAX_TASKS {
-            if TASKS[i].state == ST_UNUSED {
+            if task(i).state == ST_UNUSED {
                 found = Some(i);
                 break;
             }
@@ -1456,7 +1484,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     let tid = unsafe {
         let mut found = None;
         for i in 1..MAX_TASKS {
-            if TASKS[i].state == ST_UNUSED {
+            if task(i).state == ST_UNUSED {
                 found = Some(i);
                 break;
             }
@@ -1467,7 +1495,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
         if found.is_none() {
             let active = paging::read_cr3();
             for i in 1..MAX_TASKS {
-                let t = &mut *core::ptr::addr_of_mut!(TASKS[i]);
+                let t = task_mut(i);
                 if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
                     paging::free_user_space(t.cr3);
                     free_kstack(t.kstack_phys);
@@ -1736,7 +1764,7 @@ pub fn run() {
             let _l = crate::sync::SCHED.lock();
             for c in 0..MAX_CORES { RQ_LEN[c] = 0; }
             for i in 1..MAX_TASKS {
-                if TASKS[i].state == ST_RUNNABLE { rq_enqueue_locked(i); }
+                if task(i).state == ST_RUNNABLE { rq_enqueue_locked(i); }
             }
         }
     }
@@ -1744,9 +1772,9 @@ pub fn run() {
     unsafe { asm!("mov {}, rsp", out(reg) boot_rsp, options(nostack, preserves_flags)) };
     let me = crate::smp::this_cpu();
     unsafe {
-        TASKS[0].state = ST_RUNNABLE;
-        TASKS[0].cr3 = boot_cr3;
-        TASKS[0].kstack_top = boot_rsp;
+        task_mut(0).state = ST_RUNNABLE;
+        task_mut(0).cr3 = boot_cr3;
+        task_mut(0).kstack_top = boot_rsp;
         CUR_BY_CORE[me & (MAX_CORES - 1)] = 0;
         IDLE_CR3[me & (MAX_CORES - 1)] = boot_cr3;
         CURRENT = 0;
