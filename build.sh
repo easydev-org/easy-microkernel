@@ -15,6 +15,8 @@ cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
 cp userland/build/hello_rs_elf.o "$OUT/hello_rs_elf.o"
 cp userland/build/consoleserver_rs_elf.o "$OUT/consoleserver_rs_elf.o"
 cp userland/build/timerserver_rs_elf.o "$OUT/timerserver_rs_elf.o"
+cp userland/build/calcserver_rs_elf.o "$OUT/calcserver_rs_elf.o"
+cp userland/build/calcclient_rs_elf.o "$OUT/calcclient_rs_elf.o"
 cp testprog/build/dynprog_elf.o "$OUT/dynprog_elf.o"
 cp testprog/build/user_elf.o "$OUT/user_elf.o"
 cp testprog/build/sender_elf.o "$OUT/sender_elf.o"
@@ -70,6 +72,8 @@ rustc \
   -C link-arg="$OUT/hello_rs_elf.o" \
   -C link-arg="$OUT/consoleserver_rs_elf.o" \
   -C link-arg="$OUT/timerserver_rs_elf.o" \
+  -C link-arg="$OUT/calcserver_rs_elf.o" \
+  -C link-arg="$OUT/calcclient_rs_elf.o" \
   -C link-arg="$OUT/dynprog_elf.o" \
   -C link-arg="$OUT/user_elf.o" \
   -C link-arg="$OUT/sender_elf.o" \

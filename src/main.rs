@@ -940,6 +940,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Session/RPC demo: a safe-Rust calc service + client speaking through a
+    // typed Session (shared opcode definition in libeasy::calc, atomic SYS_CALL).
+    {
+        let cs = unsafe {
+            let s = &_binary_build_calcserver_rs_elf_start as *const u8;
+            let e = &_binary_build_calcserver_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let cc = unsafe {
+            let s = &_binary_build_calcclient_rs_elf_start as *const u8;
+            let e = &_binary_build_calcclient_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv = sched::spawn(cs);
+        let cli = sched::spawn(cc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            sched::give_cap(s, ObjKind::Endpoint(95), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(96), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(95), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(96), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::CALC_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "Session/RPC: safe-Rust calc service answered Add+Mul over a typed Session",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1545,6 +1573,10 @@ extern "C" {
     static _binary_build_init_elf_end: u8;
     static _binary_build_hello_rs_elf_start: u8;
     static _binary_build_hello_rs_elf_end: u8;
+    static _binary_build_calcserver_rs_elf_start: u8;
+    static _binary_build_calcserver_rs_elf_end: u8;
+    static _binary_build_calcclient_rs_elf_start: u8;
+    static _binary_build_calcclient_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

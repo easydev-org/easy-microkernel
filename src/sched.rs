@@ -146,6 +146,7 @@ pub static AP_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 pub static IPCQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TIMER_SERVER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static RUST_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static CALC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -566,7 +567,7 @@ fn wake(tid: usize) {
 // TCB (like seL4 message registers), so concurrent senders never overwrite each
 // other. The old design had a single sender+receiver slot (a second concurrent
 // sender corrupted/lost the first) — this removes that hack.
-const MAX_EP: usize = 96;
+const MAX_EP: usize = 256;
 pub const MAX_XFER_CAPS: usize = 4;
 /// Words carried per IPC message (excludes transferred capabilities).
 pub const MSG_WORDS: usize = 8;

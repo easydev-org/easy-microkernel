@@ -1,0 +1,35 @@
+//! Calc client (ring 3, safe Rust). Uses the IDL-generated interface: the same
+//! generated `Client` trait the server's IDL defines, invoked through a Session.
+//! Verifies Add and Mul via typed calls.
+#![no_std]
+#![no_main]
+#![deny(unsafe_code)]
+
+use libeasy as e;
+
+mod calc_rpc {
+    include!("../../build/calc_rpc.rs");
+}
+use calc_rpc::Client;
+e::impl_client_for_session!(calc_rpc::Client);
+
+const REQ_EP: u64 = 95;
+const REPLY_EP: u64 = 96;
+
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn _start() -> ! {
+    let sess = e::Session::new(REQ_EP, REPLY_EP);
+
+    // Typed RPC calls provided by the generated Client trait.
+    let sum = sess.add(20, 22); // 42
+    let prod = sess.mul(6, 7); // 42
+
+    if sum == 42 && prod == 42 {
+        e::log(0x9710); // CALC_OK
+    } else {
+        e::log(0x97BAD);
+    }
+    sess.stop();
+    e::exit(0)
+}

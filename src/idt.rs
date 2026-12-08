@@ -300,6 +300,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xA0_0001 {
                 sched::RUST_USER_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x9710 {
+                sched::CALC_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }

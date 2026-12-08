@@ -17,6 +17,13 @@ COMMON=(
   -C debuginfo=0
 )
 
+echo "[userland] generating RPC code from IDL"
+for idl in idl/*.idl; do
+  [ -f "$idl" ] || continue
+  base=$(basename "$idl" .idl)
+  python3 idl/idlgen.py "$idl" "build/${base}_rpc.rs"
+done
+
 echo "[userland] building libeasy rlib"
 rustc "${COMMON[@]}" --crate-type=rlib --crate-name libeasy \
   -o "$OUT/libeasy.rlib" libeasy/src/lib.rs

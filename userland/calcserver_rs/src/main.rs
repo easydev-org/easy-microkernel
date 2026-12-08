@@ -1,0 +1,35 @@
+//! Calc service (ring 3, safe Rust) using IDL-generated RPC (see idl/calc.idl).
+//! The whole wire interface (opcodes, codecs, traits, dispatch) is generated from
+//! the one IDL definition and included here; the server only implements the typed
+//! handlers in the generated `Server` trait.
+#![no_std]
+#![no_main]
+#![deny(unsafe_code)]
+
+use libeasy as e;
+
+// Shared interface generated from idl/calc.idl (client includes the same file).
+mod calc_rpc {
+    include!("../../build/calc_rpc.rs");
+}
+
+const REQ_EP: u64 = 95;
+const REPLY_EP: u64 = 96;
+
+struct Calc;
+impl calc_rpc::Server for Calc {
+    fn add(&mut self, a: u16, b: u16) -> u32 {
+        a as u32 + b as u32
+    }
+    fn mul(&mut self, a: u16, b: u16) -> u32 {
+        a as u32 * b as u32
+    }
+}
+
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn _start() -> ! {
+    e::log(0x9700); // CALC_UP
+    let mut svc = Calc;
+    e::serve(REQ_EP, REPLY_EP, |op, arg| calc_rpc::dispatch(&mut svc, op, arg))
+}

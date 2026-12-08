@@ -1,0 +1,17 @@
+// Calc service interface (IDL). ONE definition; the generator emits shared Rust
+// (opcodes, arg packing, Client trait, Server trait, and a dispatch loop) that
+// both client and server include, so the two sides cannot drift (compile-checked).
+//
+// Grammar:
+//   interface NAME {
+//     name(p: u8|u16|u32, ...) -> u8|u16|u32|u64;   // params pack MSB-first into
+//     ...                                           // the 32-bit arg (sum <= 32b)
+//     stop;                                         // optional: server-exit op
+//   }
+// Opcode 0 is auto-assigned to `stop` (if present); other methods get 1,2,...
+
+interface calc {
+    add(a: u16, b: u16) -> u32;
+    mul(a: u16, b: u16) -> u32;
+    stop;
+}

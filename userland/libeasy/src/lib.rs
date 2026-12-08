@@ -209,3 +209,79 @@ pub fn irq_bind(notif_slot: usize, irq: u8) -> bool {
 pub fn wait_notify(notif_slot: usize) {
     unsafe { sys::raw3(sys::WAIT_NOTIFY, notif_slot as u64, 0, 0) };
 }
+
+// ---- Session / RPC abstraction (Genode-style) ----------------------------
+//
+// A `Session` is a typed handle to a service: a pair of endpoints (the service's
+// request endpoint + the client's reply endpoint) plus an RPC helper. Instead of
+// servers and clients hard-coding endpoint numbers and ad-hoc word layouts, they
+// speak through `Session::rpc(op, arg)` / `Server::serve`, which pack an opcode +
+// argument and use the atomic `SYS_CALL` (send + reply-recv in one syscall).
+//
+// This mirrors Genode's Session + RPC design at the level our kernel primitives
+// support: the capability that authorizes the session is the endpoint cap the
+// client holds (granted by init); the Session just wraps it in a typed API.
+
+/// A packed RPC request: opcode in the high 32 bits, argument in the low 32.
+#[inline]
+pub fn pack(op: u32, arg: u32) -> u64 {
+    ((op as u64) << 32) | (arg as u64)
+}
+#[inline]
+pub fn unpack_op(word: u64) -> u32 {
+    (word >> 32) as u32
+}
+#[inline]
+pub fn unpack_arg(word: u64) -> u32 {
+    (word & 0xFFFF_FFFF) as u32
+}
+
+/// Client-side handle to a service session.
+pub struct Session {
+    send_ep: u64,
+    reply_ep: u64,
+}
+
+impl Session {
+    /// Wrap a service endpoint pair (request ep the client sends to, reply ep the
+    /// client receives on). The client must hold SEND on `send_ep` and RECV on
+    /// `reply_ep` (granted by init).
+    pub const fn new(send_ep: u64, reply_ep: u64) -> Session {
+        Session { send_ep, reply_ep }
+    }
+
+    /// Perform one RPC round-trip: send (op, arg), return the reply word.
+    pub fn rpc(&self, op: u32, arg: u32) -> u64 {
+        call(self.send_ep, self.reply_ep, pack(op, arg))
+    }
+}
+
+/// Implement a generated service `Client` trait for `Session` by forwarding to
+/// `Session::rpc`. Usage (in client code):
+///   `e::impl_client_for_session!(calc_rpc::Client);`
+#[macro_export]
+macro_rules! impl_client_for_session {
+    ($client_trait:path) => {
+        impl $client_trait for $crate::Session {
+            fn rpc(&self, op: u32, arg: u32) -> u64 {
+                $crate::Session::rpc(self, op, arg)
+            }
+        }
+    };
+}
+
+/// Server-side serve loop helper. `req_ep` is the endpoint the server receives
+/// requests on; `reply_ep` is the endpoint it sends replies to. `handler` maps
+/// (op, arg) to a reply word. Runs until `handler` returns `None`.
+pub fn serve<F>(req_ep: u64, reply_ep: u64, mut handler: F) -> !
+where
+    F: FnMut(u32, u32) -> Option<u64>,
+{
+    loop {
+        let req = recv(req_ep);
+        match handler(unpack_op(req), unpack_arg(req)) {
+            Some(rep) => send(reply_ep, rep),
+            None => exit(0),
+        }
+    }
+}
