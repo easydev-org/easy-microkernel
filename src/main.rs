@@ -302,6 +302,27 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("\n");
     pass(sched::cap_count(recv_tid) >= 1 && sched::cap_count(send_tid) >= 2, "tasks hold endpoint caps");
 
+    // Multi-word + waiting-queue IPC: 3 concurrent senders each send a distinct
+    // 3-word message to one endpoint; one receiver must collect all 3. Proves the
+    // queue-based rendezvous (old single slot would lose senders) and multi-word.
+    {
+        let rd = |s: &u8, e: &u8| unsafe {
+            core::slice::from_raw_parts(s as *const u8, e as *const u8 as usize - s as *const u8 as usize)
+        };
+        let ra = unsafe { rd(&_binary_build_ipcsendA_elf_start, &_binary_build_ipcsendA_elf_end) };
+        let rb = unsafe { rd(&_binary_build_ipcsendB_elf_start, &_binary_build_ipcsendB_elf_end) };
+        let rc = unsafe { rd(&_binary_build_ipcsendC_elf_start, &_binary_build_ipcsendC_elf_end) };
+        let rq = unsafe { rd(&_binary_build_ipcqueue_elf_start, &_binary_build_ipcqueue_elf_end) };
+        for img in [ra, rb, rc] {
+            if let Some(t) = sched::spawn(img) {
+                sched::give_cap(t, ObjKind::Endpoint(5), Rights::SEND, 0);
+            }
+        }
+        if let Some(r) = sched::spawn(rq) {
+            sched::give_cap(r, ObjKind::Endpoint(5), Rights::RECV, 0);
+        }
+    }
+
     // Program the PIT at 100 Hz and enable interrupts for preemption.
     timer::init(100);
     clock::init(100);
@@ -475,6 +496,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pass(
         sched::task_exit_code(fpu_tid) == 0xE0A2,
         "SSE/FPU register state preserved across context switches",
+    );
+    pass(
+        sched::IPCQ_OK.load(core::sync::atomic::Ordering::SeqCst),
+        "queue-based multi-word IPC: 3 concurrent senders' messages all collected",
     );
 
     // M6: the clock page must have advanced during execution (vDSO-style).
@@ -1185,6 +1210,14 @@ extern "C" {
     static _binary_build_apworker_elf_end: u8;
     static _binary_build_fputest_elf_start: u8;
     static _binary_build_fputest_elf_end: u8;
+    static _binary_build_ipcsendA_elf_start: u8;
+    static _binary_build_ipcsendA_elf_end: u8;
+    static _binary_build_ipcsendB_elf_start: u8;
+    static _binary_build_ipcsendB_elf_end: u8;
+    static _binary_build_ipcsendC_elf_start: u8;
+    static _binary_build_ipcsendC_elf_end: u8;
+    static _binary_build_ipcqueue_elf_start: u8;
+    static _binary_build_ipcqueue_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

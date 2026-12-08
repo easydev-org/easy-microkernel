@@ -100,6 +100,19 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -Wl,-Ttext-segment=0x8000000000 \
     -o "$OUT/fputest.elf" fputest.c
 ld -r -b binary -o "$OUT/fputest_elf.o" "$OUT/fputest.elf"
+# Multi-word / queue IPC test: 3 distinct senders + 1 receiver.
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSENDER -DDATA=0xA0 \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcsendA.elf" ipcqueue.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSENDER -DDATA=0xB0 \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcsendB.elf" ipcqueue.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSENDER -DDATA=0xC0 \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcsendC.elf" ipcqueue.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcqueue.elf" ipcqueue.c
+ld -r -b binary -o "$OUT/ipcsendA_elf.o" "$OUT/ipcsendA.elf"
+ld -r -b binary -o "$OUT/ipcsendB_elf.o" "$OUT/ipcsendB.elf"
+ld -r -b binary -o "$OUT/ipcsendC_elf.o" "$OUT/ipcsendC.elf"
+ld -r -b binary -o "$OUT/ipcqueue_elf.o" "$OUT/ipcqueue.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"

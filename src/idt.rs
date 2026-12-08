@@ -80,6 +80,8 @@ pub const SYS_LOG: u64 = 1;
 pub const SYS_EXIT: u64 = 2;
 pub const SYS_SEND: u64 = 10;
 pub const SYS_RECV: u64 = 11;
+pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
+pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
 pub const SYS_OBJ_DESTROY: u64 = 21; // destroy an object + revoke all caps to it
@@ -272,6 +274,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xE0A1 {
                 sched::AP_USER_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x3001 {
+                sched::IPCQ_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }
@@ -424,9 +429,38 @@ fn syscall(f: &mut TrapFrame) {
             0
         }
         SYS_RECV => {
+            // rdi = ep, rcx = nwords (0/1 = single word for legacy callers).
             let ep = f.rdi;
-            let w = sched::recv(tid, ep);
+            let nwords = if f.rcx == 0 { 1 } else { f.rcx as usize };
+            let w = sched::recv_words(tid, ep, nwords);
             w
+        }
+        SYS_SENDV => {
+            // rdi = ep, rsi = user ptr to u64 words, rdx = count (<= MSG_WORDS).
+            let ep = f.rdi;
+            let ptr = f.rsi as *const u64;
+            let count = (f.rdx as usize).min(sched::MSG_WORDS);
+            let mut m = sched::Msg::empty();
+            for i in 0..count {
+                m.words[i] = unsafe { *ptr.add(i) };
+            }
+            m.len = count;
+            sched::send_words(tid, ep, m);
+            0
+        }
+        SYS_RECVV => {
+            // rdi = ep, rsi = user ptr to out u64 array, rdx = want count.
+            let ep = f.rdi;
+            let out = f.rsi as *mut u64;
+            let want = (f.rdx as usize).min(sched::MSG_WORDS);
+            sched::recv_words(tid, ep, want);
+            let mut m = sched::Msg::empty();
+            let n = sched::recv_message(tid, &mut m);
+            let ncopy = n.min(want);
+            for i in 0..ncopy {
+                unsafe { *out.add(i) = m.words[i]; }
+            }
+            ncopy as u64
         }
         SYS_GRANT => {
             // rdi = target tid, rsi = endpoint idx, rdx = rights bits

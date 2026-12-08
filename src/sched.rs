@@ -43,6 +43,11 @@ pub struct Task {
     pub blk_ep: u64,
     pub blk_kind: u8, // 0 none, 1 send, 2 recv
     pub result: u64,
+    /// Message this task wants to send (while blocked in SYS_SEND) or the message
+    /// delivered to it (after a matching send/receive). Lives in the TCB so many
+    /// concurrent senders each keep their own payload (no overwrite).
+    pub msg: Msg,
+    pub msg_nwords: usize, // how many words the caller asked to receive
     // pending delivered capabilities (sender -> receiver)
     pub has_cap: bool,
     pub pend_cap: Cap,
@@ -70,6 +75,8 @@ impl Task {
             blk_ep: 0,
             blk_kind: 0,
             result: 0,
+            msg: Msg::empty(),
+            msg_nwords: 0,
             has_cap: false,
             pend_cap: crate::cap::EMPTY_CAP,
             pend_caps: EMPTY_XFER,
@@ -133,6 +140,7 @@ pub static P2_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 pub static P4_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static P3_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static IPCQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -436,12 +444,24 @@ pub fn preempt(from_user: bool) {
 }
 
 /// Kill the current task and reschedule away (never returns to it).
+/// Remove `tid` from any endpoint wait-queue it might be sitting in (called when
+/// a task dies so a later peer can't wake a dead task). Caller holds SCHED.
+fn dequeue_from_eps_locked(tid: usize) {
+    unsafe {
+        for e in EPS.iter_mut() {
+            e.senders.remove(tid);
+            e.receivers.remove(tid);
+        }
+    }
+}
+
 pub fn kill_current() -> ! {
     {
         let _l = crate::sync::SCHED.lock();
         let c = cur();
         if c != 0 {
             TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+            dequeue_from_eps_locked(c);
             task_mut(c).state = ST_DEAD;
         }
     }
@@ -485,9 +505,22 @@ fn wake(tid: usize) {
     }
 }
 
-// ---- Rendezvous endpoints (kernel-managed mailboxes, one outstanding msg). ----
+// ---- Endpoints: message-passing rendezvous with WAITING QUEUES ----
+// (seL4-style) Each endpoint keeps a queue of blocked senders and a queue of
+// blocked receivers. A send meets the oldest waiting receiver (direct rendezvous)
+// or, if none, queues the sender; a receive meets the oldest queued sender or
+// queues the receiver. Messages are multi-word and live in the *sending task's*
+// TCB (like seL4 message registers), so concurrent senders never overwrite each
+// other. The old design had a single sender+receiver slot (a second concurrent
+// sender corrupted/lost the first) — this removes that hack.
 const MAX_EP: usize = 96;
 pub const MAX_XFER_CAPS: usize = 4;
+/// Words carried per IPC message (excludes transferred capabilities).
+pub const MSG_WORDS: usize = 8;
+/// Max tasks that can be simultaneously queued on one direction of an endpoint.
+/// A core can never have more waiting tasks than MAX_TASKS, so this is safe.
+const WAIT_MAX: usize = MAX_TASKS;
+
 #[derive(Clone, Copy)]
 pub struct CapXfer {
     pub caps: [Cap; MAX_XFER_CAPS],
@@ -506,18 +539,73 @@ impl CapXfer {
 }
 const EMPTY_XFER: CapXfer = CapXfer { caps: [crate::cap::EMPTY_CAP; MAX_XFER_CAPS], n: 0 };
 
+/// A multi-word IPC message plus any transferred capabilities.
 #[derive(Clone, Copy)]
-struct Rend {
-    sender: isize,   // -1 none, else tid
-    receiver: isize, // -1 none, else tid
-    msg: u64,
-    xfer: CapXfer,
+pub struct Msg {
+    pub words: [u64; MSG_WORDS],
+    pub len: usize,
+    pub xfer: CapXfer,
+}
+impl Msg {
+    pub const fn empty() -> Self {
+        Msg { words: [0; MSG_WORDS], len: 0, xfer: EMPTY_XFER }
+    }
+    pub fn one(word: u64) -> Self {
+        let mut w = [0u64; MSG_WORDS];
+        w[0] = word;
+        Msg { words: w, len: 1, xfer: EMPTY_XFER }
+    }
 }
 
-const EMPTY_REND: Rend = Rend { sender: -1, receiver: -1, msg: 0, xfer: EMPTY_XFER };
-static mut EPS: [Rend; MAX_EP] = [EMPTY_REND; MAX_EP];
+/// Fixed-size FIFO of waiting task ids (a ring). Safe against overflow because a
+/// core cannot have more than MAX_TASKS blocked tasks.
+#[derive(Clone, Copy)]
+struct WaitQ {
+    tids: [usize; WAIT_MAX],
+    head: usize,
+    len: usize,
+}
+impl WaitQ {
+    const fn new() -> Self { WaitQ { tids: [usize::MAX; WAIT_MAX], head: 0, len: 0 } }
+    fn push(&mut self, tid: usize) {
+        if self.len >= WAIT_MAX { return; }
+        let idx = (self.head + self.len) % WAIT_MAX;
+        self.tids[idx] = tid;
+        self.len += 1;
+    }
+    fn pop(&mut self) -> Option<usize> {
+        if self.len == 0 { return None; }
+        let tid = self.tids[self.head];
+        self.head = (self.head + 1) % WAIT_MAX;
+        self.len -= 1;
+        Some(tid)
+    }
+    fn is_empty(&self) -> bool { self.len == 0 }
+    fn remove(&mut self, tid: usize) {
+        let mut w = 0usize;
+        let n = self.len;
+        for k in 0..n {
+            let src = (self.head + k) % WAIT_MAX;
+            let t = self.tids[src];
+            if t != tid {
+                let dst = (self.head + w) % WAIT_MAX;
+                self.tids[dst] = t;
+                w += 1;
+            }
+        }
+        self.len = w;
+    }
+}
 
-fn ep(idx: u64) -> &'static mut Rend {
+#[derive(Clone, Copy)]
+struct Endpoint {
+    senders: WaitQ,   // tasks blocked trying to send
+    receivers: WaitQ, // tasks blocked trying to receive
+}
+const EMPTY_EP: Endpoint = Endpoint { senders: WaitQ::new(), receivers: WaitQ::new() };
+static mut EPS: [Endpoint; MAX_EP] = [EMPTY_EP; MAX_EP];
+
+fn ep(idx: u64) -> &'static mut Endpoint {
     // Endpoints are keyed by their id directly (must be < MAX_EP). Using modulo
     // would alias distinct endpoints (e.g. 52 vs 60) and corrupt IPC.
     unsafe { &mut EPS[idx as usize] }
@@ -563,16 +651,41 @@ fn install_xfer(tid: usize, xfer: &CapXfer, from: usize) {
 
 /// send(ep, word, optional single cap). Blocks until a receiver arrives.
 pub fn send(tid: usize, idx: u64, word: u64, cap: Option<Cap>) {
-    let mut x = EMPTY_XFER;
+    let mut m = Msg::one(word);
     if let Some(c) = cap {
-        x.caps[0] = c;
-        x.n = 1;
+        m.xfer.caps[0] = c;
+        m.xfer.n = 1;
     }
-    send_multi(tid, idx, word, x);
+    send_words(tid, idx, m);
 }
 
 /// send with up to MAX_XFER_CAPS capabilities attached. Blocks until a receiver.
 pub fn send_multi(tid: usize, idx: u64, word: u64, xfer: CapXfer) {
+    let mut m = Msg::one(word);
+    m.xfer = xfer;
+    send_words(tid, idx, m);
+}
+
+/// Deliver `msg` from `from` into `rid`'s result slots (capped by how many words
+/// the receiver asked for) and install any transferred capabilities.
+fn deliver(from: usize, rid: usize, msg: &Msg) {
+    let want = task(rid).msg_nwords;
+    let take = if want == 0 { msg.len } else { core::cmp::min(want, msg.len) };
+    let rt = task_mut(rid);
+    for i in 0..take {
+        rt.msg.words[i] = msg.words[i];
+    }
+    rt.msg.len = take;
+    rt.result = if take > 0 { rt.msg.words[0] } else { 0 };
+    if msg.xfer.n > 0 {
+        install_xfer(rid, &msg.xfer, from);
+    }
+}
+
+/// Send a multi-word message: direct-handoff to the oldest waiting receiver, or
+/// queue this sender (payload stays in its own TCB — concurrent senders don't
+/// overwrite each other). Blocks until a receiver rendezvouses.
+pub fn send_words(tid: usize, idx: u64, msg: Msg) {
     if !check_ep_cap(tid, idx, Rights::SEND) {
         serial::write_str("[mk]   IPC denied: no SEND cap for ep ");
         serial::write_u32(idx as u32);
@@ -582,28 +695,32 @@ pub fn send_multi(tid: usize, idx: u64, word: u64, xfer: CapXfer) {
     {
         let _l = crate::sync::SCHED.lock();
         let e = ep(idx);
-        if e.receiver >= 0 {
-            let rid = e.receiver as usize;
-            e.receiver = -1;
-            task_mut(rid).result = word;
-            if xfer.n > 0 {
-                install_xfer(rid, &xfer, tid);
-            }
+        if let Some(rid) = e.receivers.pop() {
+            // A receiver is already waiting: complete the rendezvous now.
+            deliver(tid, rid, &msg);
             wake(rid);
             IPC_MSGS.fetch_add(1, Ordering::SeqCst);
             return;
         }
-        e.sender = tid as isize;
-        e.msg = word;
-        e.xfer = xfer;
+        // No receiver waiting: park the sender with its payload in its own TCB.
+        task_mut(tid).msg = msg;
+        task_mut(tid).msg_nwords = msg.len;
+        e.senders.push(tid);
         block_current(idx, 1);
     }
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
 }
 
-/// recv(ep) -> word. Blocks until a sender arrives; installs any transferred caps.
+/// recv(ep, nwords) -> first word. Blocks until a sender arrives; the full
+/// message (up to `nwords`) and any transferred caps land in this task's TCB.
 pub fn recv(tid: usize, idx: u64) -> u64 {
+    recv_words(tid, idx, 1)
+}
+
+/// Multi-word receive: waits for a sender, copies up to `nwords` words into the
+/// caller's TCB, returns the first word. `MSG_WORDS` is the max.
+pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
     if !check_ep_cap(tid, idx, Rights::RECV) {
         serial::write_str("[mk]   IPC denied: no RECV cap for ep ");
         serial::write_u32(idx as u32);
@@ -613,26 +730,31 @@ pub fn recv(tid: usize, idx: u64) -> u64 {
     {
         let _l = crate::sync::SCHED.lock();
         let e = ep(idx);
-        if e.sender >= 0 {
-            let sid = e.sender as usize;
-            e.sender = -1;
-            let word = e.msg;
-            if e.xfer.n > 0 {
-                let x = e.xfer;
-                install_xfer(tid, &x, sid);
-                e.xfer = EMPTY_XFER;
-            }
+        if let Some(sid) = e.senders.pop() {
+            // A sender is already waiting: take its queued message now.
+            let m = task(sid).msg;
+            deliver(sid, tid, &m);
             wake(sid);
             IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-            return word;
+            return task(tid).result;
         }
-        e.receiver = tid as isize;
+        // No sender waiting: park the receiver, recording how many words it wants.
+        task_mut(tid).msg_nwords = nwords.min(MSG_WORDS);
+        e.receivers.push(tid);
         block_current(idx, 2);
     }
     schedule();
     IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    task(tid).result
+}
+
+/// The full message received by `tid` (after a `recv_words`) into `out`.
+pub fn recv_message(tid: usize, out: &mut Msg) -> usize {
     let t = task(tid);
-    t.result
+    let n = t.msg.len;
+    for i in 0..n { out.words[i] = t.msg.words[i]; }
+    out.len = n;
+    n
 }
 
 pub fn exit_current() -> ! {
@@ -694,6 +816,7 @@ pub fn exit_with(code: i64) -> ! {
         let _l = crate::sync::SCHED.lock();
         if c != 0 {
             TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
+            dequeue_from_eps_locked(c);
             task_mut(c).exit_code = code;
             task_mut(c).state = ST_DEAD;
             let p = task(c).parent;
@@ -1015,7 +1138,7 @@ pub fn run() {
     // stale queued message/sender/receiver, which would corrupt this round.
     unsafe {
         for e in EPS.iter_mut() {
-            *e = EMPTY_REND;
+            *e = EMPTY_EP;
         }
         // Reset all per-core ready queues for a fresh round, then re-enqueue any
         // task that is already RUNNABLE (tasks are spawned fresh each round, so
