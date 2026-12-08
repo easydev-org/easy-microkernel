@@ -1,3 +1,4 @@
+.att_syntax prefix
 /* Relocatable AP trampoline. Each AP gets its OWN page at
  *   TRAMPOLINE_BASE + (core-1)*0x1000
  * so the BSP never rewrites a page another AP is executing (the old single

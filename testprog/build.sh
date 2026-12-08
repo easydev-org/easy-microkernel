@@ -203,3 +203,10 @@ ld -r -b binary -o "$OUT/soakinit_elf.o" "$OUT/soakinit.elf"
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/badtask.elf" badtask.c
 ld -r -b binary -o "$OUT/badtask_elf.o" "$OUT/badtask.elf"
+# init / service manager + a minimal supervised service.
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/init.elf" init.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/svc.elf" svc.c
+ld -r -b binary -o "$OUT/init_elf.o" "$OUT/init.elf"
+ld -r -b binary -o "$OUT/svc_elf.o" "$OUT/svc.elf"

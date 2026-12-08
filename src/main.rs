@@ -5,6 +5,7 @@ extern crate alloc;
 
 use core::panic::PanicInfo;
 
+mod arch_asm;
 mod boot;
 mod acpi;
 mod cap;
@@ -875,6 +876,55 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // init / service manager: the kernel builds an initrd ([]) of the service
+    // ELF(s), spawns init, which spawns + supervises the services itself.
+    serial::write_str("[mk] INIT: user-space service manager\n");
+    {
+        let init_img = unsafe {
+            let s = &_binary_build_init_elf_start as *const u8;
+            let e = &_binary_build_init_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let svc = unsafe {
+            let s = &_binary_build_svc_elf_start as *const u8;
+            let e = &_binary_build_svc_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        // initrd = [u32 n=2][u64 len, bytes][u64 len, bytes]
+        let pad = (svc.len() + 7) & !7usize;
+        let total = 8 + 2 * (8 + pad);
+        let pages = (total + 4095) / 4096;
+        let rgn = object::create_region(pages).expect("initrd region");
+        let (frame, _rlen) = object::region_info(rgn).expect("initrd info");
+        unsafe {
+            let p = frame as *mut u8;
+            // Layout (8-byte aligned so each ELF starts on an 8-byte boundary —
+            // ElfHeader requires alignment, and SYS_SPAWN derefs it directly):
+            //   [u32 n][u32 pad][u64 len][bytes (pad to 8)] ...
+            core::ptr::write_unaligned(p as *mut u32, 2u32);
+            core::ptr::write_unaligned((p as *mut u32).add(1), 0u32);
+            let mut off = 8usize;
+            for _ in 0..2 {
+                core::ptr::write_unaligned(p.add(off) as *mut u64, svc.len() as u64);
+                off += 8;
+                core::ptr::copy_nonoverlapping(svc.as_ptr(), p.add(off), svc.len());
+                off += (svc.len() + 7) & !7; // pad to 8
+            }
+        }
+        let init = sched::spawn(init_img).expect("spawn init");
+        sched::give_cap(init, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
+        serial::write_hex(frame);
+        serial::write_str(" n=");
+        serial::write_u32(unsafe { *(frame as *const u32) });
+        serial::write_str("\n");
+        serial::write_str("[mk]   init session:\n");
+        sched::run();
+        pass(
+            sched::task_exit_code(init) == 0x97FF,
+            "init/service manager: spawned + supervised services in user space",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1472,6 +1522,10 @@ extern "C" {
     static _binary_build_soakinit_elf_end: u8;
     static _binary_build_badtask_elf_start: u8;
     static _binary_build_badtask_elf_end: u8;
+    static _binary_build_init_elf_start: u8;
+    static _binary_build_init_elf_end: u8;
+    static _binary_build_svc_elf_start: u8;
+    static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;

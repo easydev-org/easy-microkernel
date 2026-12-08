@@ -1,3 +1,4 @@
+.att_syntax prefix
 /* Interrupt/exception stubs (AT&T syntax).
  *
  * Uniform stack layout after isr_common pushes GPRs (low -> high address):

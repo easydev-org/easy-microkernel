@@ -1,3 +1,4 @@
+.att_syntax prefix
 /* Minimal PVH boot stub: 32-bit entry -> identity-map 1 GiB with 2 MiB pages ->
  * enter long mode -> jump to 64-bit Rust kmain.
  * QEMU `-machine microvm -kernel <elf>` scans the Xen PVH note for the 32-bit entry. */
