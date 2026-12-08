@@ -281,10 +281,13 @@ the untyped-backed kernel heap, not a static array — `TASKS` is a pointer tabl
 the array length stays bounded at `MAX_TASKS=64` exactly as seL4 bounds TCBs via
 `CONFIG_MAX_NUM_TCB`, but the TCB memory is untyped-backed), ✓ **untyped-backed
 boot memory** (the kernel-as-root-task reserves a boot untyped pool and carves its
-internal image regions from it). Remaining differences from seL4 are deliberate
-design choices, not gaps: the kernel uses a simpler bump allocator over untyped
-rather than a full retype-on-demand capability tree, and scheduling is
-priority + round-robin rather than MCS.
+internal image regions from it), ✓ **MCS scheduling contexts** (each TCB binds a
+budget/period scheduling context; the budget is charged per tick, replenished each
+period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`). Remaining
+difference from seL4 is a deliberate design choice, not a capability gap: the
+kernel uses a bump allocator over untyped rather than seL4's full retype-on-demand
+capability tree (untyped is exposed as a capability with `SYS_UNTYPED_RETYPE`, but
+allocation is a simple bump rather than an allocation-bitmap capability graph).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
