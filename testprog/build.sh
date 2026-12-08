@@ -199,3 +199,7 @@ ld -r -b binary -o "$OUT/timerclient_elf.o" "$OUT/timerclient.elf"
 gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/soakinit.elf" soakinit.c
 ld -r -b binary -o "$OUT/soakinit_elf.o" "$OUT/soakinit.elf"
+# Fault-injection: a task that faults; kernel must kill it and survive.
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/badtask.elf" badtask.c
+ld -r -b binary -o "$OUT/badtask_elf.o" "$OUT/badtask.elf"

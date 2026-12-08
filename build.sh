@@ -47,7 +47,7 @@ cp testprog/build/p3loader_elf.o "$OUT/p3loader_elf.o"
 cp testprog/build/p3child_elf.o "$OUT/p3child_elf.o"
 cp testprog/build/apworker_elf.o "$OUT/apworker_elf.o"
 cp testprog/build/fputest_elf.o "$OUT/fputest_elf.o"
-for x in ipcsendA ipcsendB ipcsendC ipcqueue ipcbench ipcbench_srv sysbench yieldbench yieldbench_peer membench posixserver posixbench consoleserver consoleclient timerserver timerclient soakinit; do cp testprog/build/${x}_elf.o "$OUT/${x}_elf.o"; done
+for x in ipcsendA ipcsendB ipcsendC ipcqueue ipcbench ipcbench_srv sysbench yieldbench yieldbench_peer membench posixserver posixbench consoleserver consoleclient timerserver timerclient soakinit badtask; do cp testprog/build/${x}_elf.o "$OUT/${x}_elf.o"; done
 cp testprog/build/blkdriver_elf.o "$OUT/blkdriver_elf.o"
 cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 
@@ -122,6 +122,7 @@ rustc \
   -C link-arg="$OUT/timerserver_elf.o" \
   -C link-arg="$OUT/timerclient_elf.o" \
   -C link-arg="$OUT/soakinit_elf.o" \
+  -C link-arg="$OUT/badtask_elf.o" \
   -C link-arg="$OUT/blkdriver_elf.o" \
   -C link-arg="$OUT/blkdrvclient_elf.o" \
   -o "$OUT/kernel.elf" \

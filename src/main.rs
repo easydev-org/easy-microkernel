@@ -850,6 +850,31 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Fault injection: a task deliberately writes an unmapped address. The
+    // kernel must kill only that task (via #PF) and keep running.
+    {
+        let img = unsafe {
+            let s = &_binary_build_badtask_elf_start as *const u8;
+            let e = &_binary_build_badtask_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let pf_before = idt::PAGE_FAULTS.load(core::sync::atomic::Ordering::SeqCst);
+        let bad = sched::spawn(img).expect("spawn badtask");
+        sched::run();
+        let pf_after = idt::PAGE_FAULTS.load(core::sync::atomic::Ordering::SeqCst);
+        let addr = idt::LAST_FAULT_ADDR.load(core::sync::atomic::Ordering::SeqCst);
+        // The task may already be reclaimed to ST_UNUSED by run()'s idle reclaim,
+        // so "killed" is proven by: a #PF at our address fired AND the kernel is
+        // still executing here (this assertion runs). The bad task did not exit
+        // cleanly (its exit code stays 0, not set by SYS_EXIT).
+        let state = sched::task_state(bad);
+        let gone = state == sched::ST_DEAD || state == sched::ST_UNUSED;
+        pass(
+            pf_after > pf_before && gone && addr == 0xdead0000,
+            "fault injection: bad task's #PF killed only it; kernel kept running",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1445,6 +1470,8 @@ extern "C" {
     static _binary_build_timerclient_elf_end: u8;
     static _binary_build_soakinit_elf_start: u8;
     static _binary_build_soakinit_elf_end: u8;
+    static _binary_build_badtask_elf_start: u8;
+    static _binary_build_badtask_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;
     static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;
