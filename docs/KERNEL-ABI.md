@@ -286,15 +286,21 @@ budget/period scheduling context; the budget is charged per tick, replenished ea
 period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`), ✓
 **retype-on-demand untyped** (a per-untyped allocation bitmap tracks which pages
 are subdivided; carving an already-used offset is refused, and destroying a carved
-object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`). At
-this point the seL4/Genode mechanism set the objective names is present and
-exercised: capabilities as sole authority, endpoints + badges + one-shot reply
-caps, fault endpoints, notification bitmaps, priorities + MCS scheduling contexts,
-untyped memory with retype-on-demand (backing TCBs, stacks, boot regions and
-user objects). The remaining differences are simplifications of degree, not absent
-mechanisms: the kernel heap is a bump allocator over untyped rather than a full
-capability-graph allocator, and configuration is build-time (no device-tree
-drivers).
+object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`), ✓
+**TCB and SchedContext as first-class objects retyped from untyped** (`SYS_UNTYPED_RETYPE`
+type 1/2 mints `ObjKind::Tcb`/`SchedContext`; `SYS_TCB_CONFIGURE`/`SYS_SC_CONFIGURE`/
+`SYS_TCB_BIND_RUN` configure and bind them to a live task — the seL4 model where the
+root task retypes untyped into TCB/SC objects, not heap structs), ✓ **Frame/VSpace
+capability map + unmap** (`SYS_MAP_FRAME` maps a Frame cap into a VSpace;
+`SYS_UNMAP_FRAME` unmaps it and reports cleared mappings). The seL4/Genode
+mechanism set the objective names is present and exercised: capabilities as sole
+authority, endpoints + badges + one-shot reply caps, fault endpoints, notification
+bitmaps, priorities + MCS scheduling contexts, untyped memory with retype-on-demand
+minting TCBs/SchedContexts/Frames/regions, and Frame map/unmap. The remaining
+differences are simplifications of degree, not absent mechanisms: the kernel heap
+is a bump allocator over untyped rather than a full capability-graph allocator
+(untyped is first-class and retype-on-demand, but subdivision is bitmap-based), and
+platform configuration is build-time (no device-tree-driven driver instantiation).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
