@@ -435,7 +435,13 @@ fn syscall(f: &mut TrapFrame) {
             let slot = f.rdi as usize;
             match unsafe { sched::TASKS[tid].caps.get(slot) } {
                 Some(c) => match c.kind {
-                    crate::cap::ObjKind::SharedRegion(id) => sched::map_region_into(tid, id).unwrap_or(u64::MAX),
+                    crate::cap::ObjKind::SharedRegion(id) => {
+                        if c.rights.contains(crate::cap::Rights::READ) {
+                            sched::map_region_with_rights(tid, id, c.rights).unwrap_or(u64::MAX)
+                        } else {
+                            u64::MAX
+                        }
+                    }
                     _ => u64::MAX,
                 },
                 None => u64::MAX,
@@ -694,9 +700,16 @@ fn syscall(f: &mut TrapFrame) {
             let slot = f.rdi as usize;            match unsafe { sched::TASKS[tid].caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::SharedPage(id) => {
-                        match sched::map_shared_into(tid, id) {
-                            Some(va) => va,
-                            None => u64::MAX,
+                        // Rights enforcement: the cap must grant READ to map, and
+                        // WRITE to be mapped writable (a READ-only cap is mapped
+                        // read-only — no privilege escalation via mapping).
+                        if !c.rights.contains(crate::cap::Rights::READ) {
+                            u64::MAX
+                        } else {
+                            match sched::map_shared_with_rights(tid, id, c.rights) {
+                                Some(va) => va,
+                                None => u64::MAX,
+                            }
                         }
                     }
                     _ => u64::MAX,
@@ -770,11 +783,13 @@ fn syscall(f: &mut TrapFrame) {
             // the virtual address of the window (= physical, identity-mapped).
             let slot = f.rdi as usize;
             let dev_id = match unsafe { sched::TASKS[tid].caps.get(slot) } {
-                Some(c) => match c.kind {
+                // Rights enforcement: a device cap must grant READ or WRITE to map.
+                Some(c) if c.rights.contains(crate::cap::Rights::READ)
+                    || c.rights.contains(crate::cap::Rights::WRITE) => match c.kind {
                     crate::cap::ObjKind::Device(id) => id,
                     _ => u64::MAX,
                 },
-                None => u64::MAX,
+                _ => u64::MAX,
             };
             let r = if dev_id == u64::MAX {
                 u64::MAX

@@ -1437,6 +1437,11 @@ pub fn give_device_cap(tid: usize, slot: u64) -> Option<usize> {
 
 /// Map a SharedRegion into `tid`'s space at a deterministic high VA; returns VA.
 pub fn map_region_into(tid: usize, id: u64) -> Option<u64> {
+    map_region_with_rights(tid, id, Rights::READ | Rights::WRITE)
+}
+
+/// Map a shared region; writable only if `rights` grants WRITE.
+pub fn map_region_with_rights(tid: usize, id: u64, rights: Rights) -> Option<u64> {
     let (base, len) = crate::object::region_info(id)?;
     let cr3 = task(tid).cr3;
     if cr3 == 0 {
@@ -1444,12 +1449,16 @@ pub fn map_region_into(tid: usize, id: u64) -> Option<u64> {
     }
     let va = crate::user::REGION_VA_BASE + (id & 0xffff) * 0x1_0000;
     let pages = (len as usize + crate::paging::PAGE as usize - 1) / crate::paging::PAGE as usize;
+    let mut flags = crate::paging::PTE_PRESENT | crate::paging::PTE_USER;
+    if rights.contains(Rights::WRITE) {
+        flags |= crate::paging::PTE_WRITE;
+    }
     for p in 0..pages {
         crate::paging::map_page(
             cr3,
             va + (p as u64) * crate::paging::PAGE,
             base + (p as u64) * crate::paging::PAGE,
-            crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
+            flags,
         );
     }
     Some(va)
@@ -1464,6 +1473,12 @@ pub fn region_phys(id: u64) -> Option<u64> {
 /// user-accessible) and return the user virtual address. Requires `tid` to hold a
 /// capability referencing `id` (checked by the caller/syscall).
 pub fn map_shared_into(tid: usize, id: u64) -> Option<u64> {
+    map_shared_with_rights(tid, id, Rights::READ | Rights::WRITE)
+}
+
+/// Map a shared page with the given rights (W only if `rights` contains WRITE).
+/// The caller must have verified the cap grants at least READ.
+pub fn map_shared_with_rights(tid: usize, id: u64, rights: Rights) -> Option<u64> {
     let frame = crate::object::shared_frame(id)?;
     let cr3 = task(tid).cr3;
     if cr3 == 0 {
@@ -1472,12 +1487,11 @@ pub fn map_shared_into(tid: usize, id: u64) -> Option<u64> {
     // Deterministic per-object slot so re-mapping yields the same VA.
     let slot = (id % 256) as u64;
     let va = crate::user::SHARED_VA_BASE + slot * crate::user::SHARED_VA_STRIDE;
-    crate::paging::map_page(
-        cr3,
-        va,
-        frame,
-        crate::paging::PTE_PRESENT | crate::paging::PTE_WRITE | crate::paging::PTE_USER,
-    );
+    let mut flags = crate::paging::PTE_PRESENT | crate::paging::PTE_USER;
+    if rights.contains(Rights::WRITE) {
+        flags |= crate::paging::PTE_WRITE;
+    }
+    crate::paging::map_page(cr3, va, frame, flags);
     Some(va)
 }
 

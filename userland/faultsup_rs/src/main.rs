@@ -59,7 +59,7 @@ pub extern "C" fn _start() -> ! {
                 e::log(0xF6B5);
                 e::exit(1)
             }
-            let page = match e::create_shared_page(0x08) {
+            let page = match e::create_shared_page(0x07 /* READ|WRITE|GRANT */) {
                 Some(s) => s,
                 None => { e::log(0xF6B6); e::exit(1) }
             };

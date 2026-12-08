@@ -15,7 +15,7 @@ const REPLY_EP: u64 = 127;
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
     // Create + map a shared page.
-    let slot = match e::create_shared_page(0x08 /*grant*/) {
+    let slot = match e::create_shared_page(0x07 /* READ|WRITE|GRANT */) {
         Some(s) => s,
         None => {
             e::log(0xE0BAD);

@@ -123,6 +123,28 @@ pub fn probe_mapping(pml4: u64, vaddr: u64) -> Option<u64> {
     }
 }
 
+/// Read the raw leaf PTE for `vaddr` (includes permission bits), or None.
+pub fn probe_pte(pml4: u64, vaddr: u64) -> Option<u64> {
+    let i4 = PageTable::idx(vaddr, 3);
+    let i3 = PageTable::idx(vaddr, 2);
+    let i2 = PageTable::idx(vaddr, 1);
+    let i1 = PageTable::idx(vaddr, 0);
+    unsafe {
+        let e4 = *((pml4 as *const u64).add(i4));
+        if e4 & PTE_PRESENT == 0 { return None; }
+        let pdpt = (e4 & !0xfff) as *const u64;
+        let e3 = *pdpt.add(i3);
+        if e3 & PTE_PRESENT == 0 { return None; }
+        let pd = (e3 & !0xfff) as *const u64;
+        let e2 = *pd.add(i2);
+        if e2 & PTE_PRESENT == 0 { return None; }
+        let pt = (e2 & !0xfff) as *const u64;
+        let e1 = *pt.add(i1);
+        if e1 & PTE_PRESENT == 0 { return None; }
+        Some(e1)
+    }
+}
+
 /// Identity-map a physical MMIO page into `pml4` at the same address, caching
 /// disabled (PCD) — required for device registers. Uses 4 KiB pages.
 pub fn map_mmio(pml4: u64, paddr: u64) {

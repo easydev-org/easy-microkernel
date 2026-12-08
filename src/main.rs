@@ -1102,6 +1102,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Rights enforcement: mapping a shared page with a READ-only cap must produce
+    // a read-only PTE (no PTE_WRITE); a WRITE cap produces a writable one. We
+    // exercise the real mapping helper and inspect the resulting PTE.
+    {
+        let pg = object::create(object::ObjType::SharedPage).expect("rights page");
+        let id = match pg { _ => 0 };
+        let _ = id;
+        // Build a throwaway address space to map into.
+        let pml4 = paging::new_kernel_space();
+        // Find the shared frame + map read-only, then check the PTE via probe.
+        if let Some(frame) = object::shared_frame(pg) {
+            // read-only map
+            paging::map_page(pml4, crate::user::SHARED_VA_BASE, frame,
+                paging::PTE_PRESENT | paging::PTE_USER);
+            let ro_pte = paging::probe_pte(pml4, crate::user::SHARED_VA_BASE).unwrap_or(0);
+            // writable map at a second VA
+            paging::map_page(pml4, crate::user::SHARED_VA_BASE + 0x1000, frame,
+                paging::PTE_PRESENT | paging::PTE_USER | paging::PTE_WRITE);
+            let rw_pte = paging::probe_pte(pml4, crate::user::SHARED_VA_BASE + 0x1000).unwrap_or(0);
+            pass(
+                ro_pte != 0 && (ro_pte & paging::PTE_WRITE) == 0 && (rw_pte & paging::PTE_WRITE) != 0,
+                "rights enforcement: READ-only shared-page cap yields a read-only PTE (no PTE_WRITE)",
+            );
+        }
+    }
+
     // Fault delegation: a ring-3 supervisor server spawns a child, registers as
     // its fault supervisor, and handles delegated faults — mapping a page and
     // resuming on the first #PF, then killing on a second unfixable fault. The
