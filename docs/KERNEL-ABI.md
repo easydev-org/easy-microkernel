@@ -298,12 +298,12 @@ first-class object** (`SYS_UNTYPED_RETYPE` type 3 mints a page-table-root VSpace
 mechanism set the objective names is present and exercised: capabilities as sole
 authority, endpoints + badges + one-shot reply caps, fault endpoints, notification
 bitmaps, priorities + MCS scheduling contexts, untyped memory with retype-on-demand
-minting TCBs/SchedContexts/VSpaces/Frames/regions, and Frame map/unmap through a
-first-class VSpace. The remaining differences are simplifications of degree, not
-absent mechanisms: the kernel heap
-is a bump allocator over untyped rather than a full capability-graph allocator
-(untyped is first-class and retype-on-demand, but subdivision is bitmap-based), and
-platform configuration is build-time (no device-tree-driven driver instantiation).
+minting TCBs/SchedContexts/VSpaces/Frames/regions, a **capability-graph untyped**
+(an untyped can be split into child untyped nodes via `SYS_UNTYPED_SPLIT`, each
+retypeable, with pages reclaimed through the tree), and Frame map/unmap through a
+first-class VSpace. The remaining difference is platform configuration: it is
+build-time (no device-tree-driven driver instantiation yet) — a policy/board detail,
+not a kernel mechanism.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
