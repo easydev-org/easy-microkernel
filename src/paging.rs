@@ -15,7 +15,6 @@ pub const PTE_USER: u64 = 1 << 2;
 pub const PTE_PWT: u64 = 1 << 3;
 pub const PTE_PCD: u64 = 1 << 4;
 pub const PTE_HUGE: u64 = 1 << 7;
-pub const PTE_GLOBAL: u64 = 1 << 8;
 pub const PTE_NX: u64 = 1 << 63;
 
 const ENTRIES: usize = 512;
@@ -55,20 +54,17 @@ pub fn new_kernel_space() -> u64 {
         let pdptp = pdpt as *mut u64;
         let pdp = pd as *mut u64;
 
-        *pml4p.add(0) = pdpt | PTE_PRESENT | PTE_WRITE | PTE_GLOBAL;
-        *pdptp.add(0) = pd | PTE_PRESENT | PTE_WRITE | PTE_GLOBAL;
+        *pml4p.add(0) = pdpt | PTE_PRESENT | PTE_WRITE;
+        *pdptp.add(0) = pd | PTE_PRESENT | PTE_WRITE;
 
-        // 1 GiB identity map: 512 x 2 MiB huge pages. Marked GLOBAL: this map is
-        // byte-identical in every address space, so with CR4.PGE its TLB entries
-        // survive a `mov cr3` context switch (no full flush) — the kernel mapping
-        // never changes, so this is safe and saves the dominant switch cost.
+        // 1 GiB identity map: 512 x 2 MiB huge pages.
         for i in 0..512u64 {
-            *pdp.add(i as usize) = (i * 0x20_0000) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL;
+            *pdp.add(i as usize) = (i * 0x20_0000) | PTE_PRESENT | PTE_WRITE | PTE_HUGE;
         }
     }
     // The local APIC page lives above 1 GiB; map it supervisor-only so that
     // `this_cpu()` (LAPIC ID read) works under ANY task's CR3 on every core.
-    map_page(pml4, 0xfee0_0000, 0xfee0_0000, PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_GLOBAL);
+    map_page(pml4, 0xfee0_0000, 0xfee0_0000, PTE_PRESENT | PTE_WRITE | PTE_PCD);
     pml4
 }
 
