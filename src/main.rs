@@ -968,6 +968,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // Vector RPC: SYS_CALLV carries a multi-word reply atomically (the wire
+    // upgrade that lets IDL structs / multiple results ride on one Call).
+    {
+        let vs = unsafe {
+            let s = &_binary_build_vecserver_rs_elf_start as *const u8;
+            let e = &_binary_build_vecserver_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let vc = unsafe {
+            let s = &_binary_build_vecclient_rs_elf_start as *const u8;
+            let e = &_binary_build_vecclient_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let srv = sched::spawn(vs);
+        let cli = sched::spawn(vc);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            sched::give_cap(s, ObjKind::Endpoint(97), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(98), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(97), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(98), Rights::RECV, 0);
+            sched::run();
+            pass(
+                sched::VEC_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "vector RPC: SYS_CALLV delivered a 3-word reply in one atomic Call",
+            );
+        }
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -1577,6 +1605,10 @@ extern "C" {
     static _binary_build_calcserver_rs_elf_end: u8;
     static _binary_build_calcclient_rs_elf_start: u8;
     static _binary_build_calcclient_rs_elf_end: u8;
+    static _binary_build_vecserver_rs_elf_start: u8;
+    static _binary_build_vecserver_rs_elf_end: u8;
+    static _binary_build_vecclient_rs_elf_start: u8;
+    static _binary_build_vecclient_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
     static _binary_build_blkdriver_elf_start: u8;

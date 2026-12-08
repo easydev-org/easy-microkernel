@@ -43,6 +43,22 @@ struct IdtPtr {
     base: u64,
 }
 
+/// Descriptor for `SYS_CALLV` (vector Call): full multi-word + capability RPC.
+/// Layout must match the user-side struct (repr C, all u64/u32).
+#[repr(C)]
+pub struct CallDesc {
+    pub send_ep: u64,
+    pub reply_ep: u64,
+    pub in_words: u64,   // *const u64, in_nwords entries
+    pub in_nwords: u64,
+    pub in_caps: u64,    // *const u64, in_ncaps cap slots
+    pub in_ncaps: u64,
+    pub out_words: u64,  // *mut u64, out_nwords capacity
+    pub out_nwords: u64,
+    pub out_caps: u64,   // *mut u64, out_ncaps capacity (receives slots)
+    pub out_ncaps: u64,
+}
+
 /// Register state on entry to `isr_dispatch` (see interrupts.S).
 #[repr(C)]
 pub struct TrapFrame {
@@ -83,6 +99,7 @@ pub const SYS_RECV: u64 = 11;
 pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
 pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
+pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
 pub const SYS_GRANT: u64 = 12; // grant a derived endpoint cap to another task
 pub const SYS_OBJ_CREATE: u64 = 20; // create a kernel object (endpoint/shared page)
@@ -303,6 +320,9 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0x9710 {
                 sched::CALC_OK.store(true, Ordering::SeqCst);
             }
+            if f.rdi == 0x9820 {
+                sched::VEC_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD102 {
                 sched::BLKDRV_OK.store(true, Ordering::SeqCst);
             }
@@ -496,6 +516,38 @@ fn syscall(f: &mut TrapFrame) {
             m.words[0] = f.rdx;
             m.len = 1;
             sched::call(tid, send_ep, reply_ep, m)
+        }
+        SYS_CALLV => {
+            // rdi = user ptr to a CallDesc. Full multi-word + capability Call.
+            let d = unsafe { &*(f.rdi as *const CallDesc) };
+            let mut m = sched::Msg::empty();
+            let in_n = (d.in_nwords as usize).min(sched::MSG_WORDS);
+            for i in 0..in_n {
+                m.words[i] = unsafe { *(d.in_words as *const u64).add(i) };
+            }
+            m.len = in_n;
+            let cap_n = (d.in_ncaps as usize).min(sched::MAX_XFER_CAPS);
+            for i in 0..cap_n {
+                let slot = unsafe { *(d.in_caps as *const u64).add(i) } as usize;
+                if let Some(c) = unsafe { sched::TASKS[tid].caps.get(slot) } {
+                    m.xfer.push(c);
+                }
+            }
+            sched::call_expect(tid, d.send_ep, d.reply_ep, m, (d.out_nwords as usize).min(sched::MSG_WORDS));
+            // Copy the full reply message back to the caller's out arrays.
+            let mut rm = sched::Msg::empty();
+            let rn = sched::recv_message(tid, &mut rm);
+            let out_n = (d.out_nwords as usize).min(rn).min(sched::MSG_WORDS);
+            for i in 0..out_n {
+                unsafe { *(d.out_words as *mut u64).add(i) = rm.words[i]; }
+            }
+            // A capability delivered with the reply was minted into this task's
+            // table by install_xfer; expose its slot (the most recent one).
+            let last_slot = unsafe { sched::TASKS[tid].last_recv_slot };
+            if last_slot >= 0 && (d.out_ncaps as usize) >= 1 {
+                unsafe { *(d.out_caps as *mut u64) = last_slot as u64; }
+            }
+            out_n as u64
         }
         SYS_GRANT => {
             // rdi = target tid, rsi = endpoint idx, rdx = rights bits

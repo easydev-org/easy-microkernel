@@ -39,6 +39,7 @@ pub mod sys {
     pub const RECVV: u64 = 56;
     pub const PING: u64 = 57;
     pub const CALL: u64 = 58;
+    pub const CALLV: u64 = 59;
     pub const REGION_CREATE: u64 = 60;
     pub const REGION_MAP: u64 = 61;
     pub const REGION_PHYS: u64 = 62;
@@ -120,6 +121,16 @@ pub fn send(ep: u64, word: u64) {
 /// Blocking receive of one word from endpoint `ep`.
 pub fn recv(ep: u64) -> u64 {
     unsafe { sys::raw3(sys::RECV, ep, 0, 0) }
+}
+
+/// Blocking send of multiple words (up to MSG_WORDS) to endpoint `ep`.
+pub fn sendv(ep: u64, words: &[u64]) {
+    unsafe { sys::raw3(sys::SENDV, ep, words.as_ptr() as u64, words.len() as u64) };
+}
+
+/// Blocking receive of up to `out.len()` words into `out`; returns the count.
+pub fn recvv(ep: u64, out: &mut [u64]) -> usize {
+    (unsafe { sys::raw3(sys::RECVV, ep, out.as_mut_ptr() as u64, out.len() as u64) }) as usize
 }
 
 /// Atomic Call: send `word` on `send_ep`, receive the reply on `reply_ep`.
@@ -294,6 +305,61 @@ macro_rules! impl_client_for_session {
             }
         }
     };
+}
+
+/// Maximum words per vector RPC (must match the kernel's MSG_WORDS).
+pub const MSG_WORDS: usize = 8;
+
+/// Kernel-side call descriptor for SYS_CALLV. Layout must match src/idt.rs.
+#[repr(C)]
+struct CallDescRaw {
+    send_ep: u64,
+    reply_ep: u64,
+    in_words: u64,
+    in_nwords: u64,
+    in_caps: u64,
+    in_ncaps: u64,
+    out_words: u64,
+    out_nwords: u64,
+    out_caps: u64,
+    out_ncaps: u64,
+}
+
+impl Session {
+    /// Vector Call: send up to `MSG_WORDS` words and up to 4 capability slots,
+    /// receive up to `MSG_WORDS` reply words (+ an optional reply cap). This is
+    /// the multi-word / cap-carrying form of Call used by generated RPC code for
+    /// structs, multiple results, and capability passing.
+    pub fn callv(
+        &self,
+        in_words: &[u64],
+        in_caps: &[usize],
+        out_words: &mut [u64],
+        out_caps: &mut [usize],
+    ) -> Option<usize> {
+        let mut incaps = [0u64; 4];
+        for (i, &c) in in_caps.iter().take(4).enumerate() {
+            incaps[i] = c as u64;
+        }
+        let mut outcaps = [0u64; 1];
+        let d = CallDescRaw {
+            send_ep: self.send_ep,
+            reply_ep: self.reply_ep,
+            in_words: in_words.as_ptr() as u64,
+            in_nwords: in_words.len() as u64,
+            in_caps: incaps.as_ptr() as u64,
+            in_ncaps: in_caps.len() as u64,
+            out_words: out_words.as_mut_ptr() as u64,
+            out_nwords: out_words.len() as u64,
+            out_caps: outcaps.as_mut_ptr() as u64,
+            out_ncaps: out_caps.len().min(1) as u64,
+        };
+        let n = unsafe { sys::raw3(sys::CALLV, &d as *const _ as u64, 0, 0) };
+        if !out_caps.is_empty() && outcaps[0] != 0 {
+            out_caps[0] = outcaps[0] as usize;
+        }
+        Some(n as usize)
+    }
 }
 
 /// Server-side serve loop helper. `req_ep` is the endpoint the server receives

@@ -147,6 +147,7 @@ pub static IPCQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicB
 pub static TIMER_SERVER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static RUST_USER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static CALC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static VEC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static AP_LAST_TID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_V1_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_IDEM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -831,6 +832,12 @@ pub fn recv_message(tid: usize, out: &mut Msg) -> usize {
 /// scheduler round-trips) into one call and one direct hand-off.
 /// Returns the first reply word.
 pub fn call(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg) -> u64 {
+    call_expect(tid, send_ep, reply_ep, msg, 1)
+}
+
+/// Like `call`, but declares how many reply words the caller wants (the reply is
+/// truncated to this; use MSG_WORDS for the full multi-word reply).
+pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_words: usize) -> u64 {
     if !check_ep_cap(tid, send_ep, Rights::SEND) || !check_ep_cap(tid, reply_ep, Rights::RECV) {
         serial::write_str("[mk]   Call denied: missing cap\n");
         kill_current();
@@ -840,8 +847,8 @@ pub fn call(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg) -> u64 {
         let _l = crate::sync::SCHED.lock();
         // Pre-register as the reply receiver before sending, so the server's
         // reply (which may happen immediately) finds us queued and can hand off
-        // to us directly without blocking.
-        task_mut(tid).msg_nwords = msg.len;
+        // to us directly without blocking. `reply_words` bounds the reply length.
+        task_mut(tid).msg_nwords = reply_words;
         {
             let re = ep(reply_ep);
             re.receivers.push(tid);
@@ -862,7 +869,7 @@ pub fn call(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg) -> u64 {
         } else {
             // Server not yet waiting: queue the message and block as a caller.
             task_mut(tid).msg = msg;
-            task_mut(tid).msg_nwords = msg.len;
+            task_mut(tid).msg_nwords = reply_words;
             e.senders.push(tid);
             task_mut(tid).state = ST_BLOCKED;
             task_mut(tid).blk_kind = BLK_CALL;
