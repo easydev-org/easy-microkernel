@@ -72,8 +72,8 @@ long _start(void) {
     long ok = (total > 0 && btotal > 0);
     /* exit: bit63 = ok, [31:0] = posix per-op, [47:32] = batched per-op */
     long packed = (long)(((unsigned long long)(ok & 1) << 63) |
-                         ((per_batch & 0xFFFF) << 32) |
-                         (per & 0xFFFFFFFF));
+                         ((unsigned long long)(per_batch & 0xFFFF) << 32) |
+                         ((unsigned long long)(per & 0xFFFF) << 16));
     __asm__ volatile("int $0x80" :: "a"((long)SYS_EXIT), "D"(packed) : "memory", "rcx", "r11");
     for (;;) {}
 }

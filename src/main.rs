@@ -617,9 +617,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             sched::run();
             let code = sched::task_exit_code(c) as u64;
             let ok = (code >> 63) & 1;
-            let per = code & 0xFFFF_FFFF;
+            let per = (code >> 16) & 0xFFFF;
             let per_batch = (code >> 32) & 0xFFFF;
-            serial::write_str("[mk]   posix open+read+close cycles/op=");
+            serial::write_str("[mk]   posix open+read+close=");
             serial::write_u64(per);
             serial::write_str(" batched_readfile=");
             serial::write_u64(per_batch);
