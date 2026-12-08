@@ -27,8 +27,14 @@ pub extern "C" fn _start() -> ! {
     // Fallible RPC: Ok path and Err path, checked with Result.
     let div_ok = sess.div(84, 2) == Ok(42);
     let div_err = sess.div(1, 0) == Err(calc_rpc::Error::DivByZero);
+    // Struct params/returns: norm(Point) and make(a,b)->Point.
+    let p = calc_rpc::Point { x: 3, y: 4 };
+    let norm = sess.norm(p); // 9 + 16 = 25
+    let made = sess.make(7, 9); // Point{x:7,y:9}
 
-    if sum == 42 && prod == 42 && div_ok && div_err {
+    if sum == 42 && prod == 42 && div_ok && div_err && norm == 25
+        && made == (calc_rpc::Point { x: 7, y: 9 })
+    {
         e::log(0x9710); // CALC_OK
     } else {
         e::log(0x97BAD);

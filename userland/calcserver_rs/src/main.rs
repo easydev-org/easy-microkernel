@@ -31,6 +31,12 @@ impl calc_rpc::Server for Calc {
             Ok(a / b)
         }
     }
+    fn norm(&mut self, p: calc_rpc::Point) -> u32 {
+        p.x as u32 * p.x as u32 + p.y as u32 * p.y as u32
+    }
+    fn make(&mut self, x: u16, y: u16) -> calc_rpc::Point {
+        calc_rpc::Point { x, y }
+    }
 }
 
 #[no_mangle]
