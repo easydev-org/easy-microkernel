@@ -218,7 +218,9 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
 /// Parse a user grant descriptor array into a Plan. Returns None if malformed.
 
 fn syscall(f: &mut TrapFrame) {
-    SYSCALLS.fetch_add(1, Ordering::SeqCst);
+    // Relaxed: this is a statistics counter on the hot path; it needs no ordering
+    // relative to other memory ops (SeqCst here just slowed every syscall).
+    SYSCALLS.fetch_add(1, Ordering::Relaxed);
     let tid = sched::cur_tid();
     let num = f.rax;
     let ret: u64 = match num {

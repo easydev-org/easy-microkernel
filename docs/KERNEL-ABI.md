@@ -85,16 +85,35 @@ rights; `revoke` is recursive over the derivation subtree.
     *entry* is not the bottleneck — the **address-space switch** is (CR3 reload →
     TLB flush + GPR/FPU save). Switching `int 0x80`→`syscall`/`sysret` would save
     <600/op at high ABI risk, so it was deliberately **not** done.
-  - **Global pages (CR4.PGE) — measured win, but NOT shipped (reverted).** The
-    kernel (low 1 GiB identity map + LAPIC) is mapped byte-identically in every
-    address space, so its TLB entries are valid globally; marking them
-    `PTE_GLOBAL` + `CR4.PGE` measured **~3950 → ~2780 cycles/switch (−30%)** and
-    **IPC ~7220 → ~5945 (−18%)** on the dev KVM host. **However it halted CI's
-    CPU right after AP bring-up** (boot stopped after "multiple cores executing"),
-    so it was reverted as non-portable. A portable version must verify PGE/PCID
-    support via CPUID and gate on it (and/or use PCID with correct global-page
-    invalidation) before shipping. The finding — the switch, not the syscall
-    entry, is the cost — stands.
+  - **Global pages (CR4.PGE) — shipped, Linux-correct.** The kernel (low 1 GiB
+    identity map + LAPIC) is mapped byte-identically in every address space, so
+    its TLB entries are valid globally; marking them `PTE_GLOBAL` + `CR4.PGE`
+    measured **~3950 → ~2780 cycles/switch (−30%)** and **IPC −18%**. The G bit
+    is set **only on leaf entries** (the 2 MiB identity huge pages + the LAPIC
+    4 KiB page), never on PML4/PDPT *directory* entries — exactly as Linux does
+    (`arch/x86/boot/startup/map_kernel.c`: intermediate entries use
+    `_KERNPG_TABLE`, which has no `_PAGE_GLOBAL`). An earlier version wrongly set
+    G on the directory entries; Intel tolerates it but **AMD faults** (triple
+    fault on the AP path), which surfaced as CI-only failures on AMD EPYC
+    runners. Fixed + verified on AMD (EPYC) and Intel CI runners.
+  - **Compared to a Linux reference (same host, same QEMU, same `-cpu host`,
+    cycles/op via rdtsc):**
+
+    | operation | easyos | Linux 6.12 |
+    |---|---|---|
+    | syscall round-trip | ~594 (`int 0x80`) | ~303 (`syscall`) |
+    | IPC round-trip | **~6,077** (endpoint send/recv) | ~16,888 (`pipe` write+read) |
+    | context switch | ~2,785 | (in pipe) |
+
+    Reading: our single-syscall entry is ~2× slower (int 0x80 + full GPR save),
+    but our **IPC round-trip is ~2.8× faster** than Linux's `pipe` — the
+    microkernel endpoint IPC avoids VFS/fd and does one direct rendezvous+switch,
+    which is the seL4-style fastpath benefit. We are faster than Linux `pipe`,
+    slower than seL4's ~300-500 cycles (we still take int 0x80 + TLB/FPU switch).
+    Reproduce with `testprog/bench_compare.sh` (injects a static benchmark into a
+    Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
+    general application benchmark (Phoronix/lmbench need POSIX/libc, which a
+    no-POSIX microkernel does not provide by design).
 - `SharedPage(id)` — one shared frame (4 KiB), zero-copy.
 - `SharedRegion(id)` — contiguous N-page region (DMA rings, big buffers).
 - `Notification(id)` — wake-up primitive; may be bound to an IRQ.
