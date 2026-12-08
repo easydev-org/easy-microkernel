@@ -38,6 +38,11 @@ pub struct Task {
     pub state: u8,
     pub cr3: u64,
     pub kstack_top: u64,
+    /// Physical base of this task's kernel stack, allocated from PMM (untyped-
+    /// managed memory) at spawn and freed at teardown. 0 for the boot/idle task
+    /// (which uses the bootstrap stack). Task creation thus consumes untyped
+    /// memory rather than a pre-committed static array.
+    pub kstack_phys: u64,
     pub kctx: u64, // saved kernel RSP while switched out
     pub entry: u64,
     pub user_rsp: u64,
@@ -77,15 +82,14 @@ pub struct Task {
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
     pub prio: u8,      // scheduling priority (0 = highest); same-prio is round-robin
     pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
-    pub kstack: [u8; KSTACK],
 }
-
 impl Task {
     const fn new() -> Self {
         Task {
             state: ST_UNUSED,
             cr3: 0,
             kstack_top: 0,
+            kstack_phys: 0,
             kctx: 0,
             entry: 0,
             user_rsp: 0,
@@ -114,7 +118,6 @@ impl Task {
             pref_cpu: 0,
             prio: 128,
             fpu: FpuArea([0; 512]),
-            kstack: [0; KSTACK],
         }
     }
 }
@@ -329,6 +332,46 @@ fn task_mut(i: usize) -> &'static mut Task {
 }
 fn task(i: usize) -> &'static Task {
     unsafe { &TASKS[i] }
+}
+
+/// Kernel stack size per task (bytes), and the number of frames it spans.
+const KSTACK_FRAMES: usize = (KSTACK + crate::pmm::FRAME_SIZE - 1) / crate::pmm::FRAME_SIZE;
+
+/// Allocate a task's kernel stack from PMM (untyped-managed physical memory).
+/// Returns (phys_base, top_va). The kernel identity map makes VA == PA, so we set
+/// up the initial switch_context frame on the stack directly.
+fn alloc_kstack() -> Option<(u64, u64)> {
+    let base = crate::pmm::alloc_contiguous(KSTACK_FRAMES)?;
+    // Zero it so stale data can never leak into a new task's kernel frames.
+    unsafe { core::ptr::write_bytes(base as *mut u8, 0, KSTACK_FRAMES * crate::pmm::FRAME_SIZE) };
+    let top = (base + KSTACK as u64) & !0xF;
+    Some((base, top))
+}
+
+/// Free a task's kernel stack back to the PMM.
+fn free_kstack(phys: u64) {
+    if phys == 0 {
+        return;
+    }
+    for p in 0..KSTACK_FRAMES {
+        crate::pmm::free_frame(phys + (p * crate::pmm::FRAME_SIZE) as u64);
+    }
+}
+
+/// Initialise a task's kernel context on its freshly-allocated stack: 6 zeroed
+/// callee-saved registers then the task_bootstrap return address, with kctx
+/// pointing at them so switch_context restores into task_bootstrap.
+fn init_task_kstack(t: &mut Task, phys: u64, top: u64) {
+    t.kstack_phys = phys;
+    t.kstack_top = top;
+    let ret_slot = (top - 8) as *mut u64;
+    unsafe {
+        *ret_slot = task_bootstrap as usize as u64;
+        for k in 0..6 {
+            *((top - 16 - k * 8) as *mut u64) = 0;
+        }
+    }
+    t.kctx = top - 56;
 }
 
 // ---- Per-CPU ready queue (SMP stage 2) ----
@@ -723,7 +766,9 @@ pub fn reclaim_dead() {
         let t = task_mut(i);
         if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
             paging::free_user_space(t.cr3);
+            free_kstack(t.kstack_phys);
             t.cr3 = 0;
+            t.kstack_phys = 0;
             t.state = ST_UNUSED;
             t.caps = CapTable::new();
         }
@@ -1396,16 +1441,9 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
     t.blk_kind = 0;
     t.parent = parent as i16;
     t.pref_cpu = crate::smp::this_cpu() as u8;
-    let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
-    t.kstack_top = top;
-    let ret_slot = (top - 8) as *mut u64;
-    unsafe {
-        *ret_slot = task_bootstrap as usize as u64;
-        for k in 0..6 {
-            *((top - 16 - k * 8) as *mut u64) = 0;
-        }
-    }
-    t.kctx = top - 56;
+    // Kernel stack is carved from PMM (untyped-managed memory) at creation.
+    let (kphys, ktop) = alloc_kstack().expect("kstack alloc");
+    init_task_kstack(t, kphys, ktop);
     t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
     rq_enqueue_locked(tid);
     Some(tid)
@@ -1432,7 +1470,9 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
                 let t = &mut *core::ptr::addr_of_mut!(TASKS[i]);
                 if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
                     paging::free_user_space(t.cr3);
+                    free_kstack(t.kstack_phys);
                     t.cr3 = 0;
+                    t.kstack_phys = 0;
                     t.state = ST_UNUSED;
                     t.caps = CapTable::new();
                     found = Some(i);
@@ -1449,18 +1489,10 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     t.state = ST_RUNNABLE;
     t.blk_kind = 0;
     t.pref_cpu = crate::smp::this_cpu() as u8;
-    let top = ((&mut t.kstack as *mut _ as u64) + KSTACK as u64) & !0xF;
-    t.kstack_top = top;
-    // Build the initial kernel context for switch_context: 6 callee-saved regs
-    // then the return address (task_bootstrap).
-    let ret_slot = (top - 8) as *mut u64;
-    unsafe {
-        *ret_slot = task_bootstrap as usize as u64;
-        for k in 0..6 {
-            *((top - 16 - k * 8) as *mut u64) = 0;
-        }
-    }
-    t.kctx = top - 56;
+    // Kernel stack carved from PMM (untyped-managed memory) at creation, so a
+    // task consumes real memory rather than a slot in a pre-committed array.
+    let (kphys, ktop) = alloc_kstack().expect("kstack alloc");
+    init_task_kstack(t, kphys, ktop);
     // Every task gets a READ-only capability to the shared clock page.
     t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
     rq_enqueue_locked(tid);
@@ -1643,6 +1675,8 @@ pub fn free_stub(tid: usize) {
     let _l = crate::sync::SCHED.lock();
     let t = task_mut(tid);
     if t.cr3 == 0 && t.state == ST_DEAD {
+        free_kstack(t.kstack_phys);
+        t.kstack_phys = 0;
         t.state = ST_UNUSED;
         t.caps = crate::cap::CapTable::new();
     }
