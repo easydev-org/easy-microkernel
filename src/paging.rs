@@ -57,10 +57,15 @@ pub fn new_kernel_space() -> u64 {
         let pdptp = pdpt as *mut u64;
         let pdp = pd as *mut u64;
 
-        *pml4p.add(0) = pdpt | PTE_PRESENT | PTE_WRITE | PTE_GLOBAL;
-        *pdptp.add(0) = pd | PTE_PRESENT | PTE_WRITE | PTE_GLOBAL;
+        // PGE: only LEAF entries may carry the G bit (as Linux does — _PAGE_GLOBAL is
+        // part of the leaf __PAGE_KERNEL prot). Intermediate directory entries
+        // (PML4/PDPT/PDE pointing at a lower table) must NOT set G: the bit is
+        // architecturally meaningless there, and AMD is stricter than Intel about
+        // it (this was the source of the AMD-only AP triple-fault).
+        *pml4p.add(0) = pdpt | PTE_PRESENT | PTE_WRITE;
+        *pdptp.add(0) = pd | PTE_PRESENT | PTE_WRITE;
 
-        // 1 GiB identity map: 512 x 2 MiB huge pages.
+        // 1 GiB identity map: 512 x 2 MiB huge pages (LEAF entries -> GLOBAL ok).
         for i in 0..512u64 {
             *pdp.add(i as usize) = (i * 0x20_0000) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL;
         }
