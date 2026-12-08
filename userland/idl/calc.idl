@@ -20,5 +20,6 @@ interface calc {
     div(a: u16, b: u16) -> u16 throws DivByZero;
     norm(p: Point) -> u32;              // struct param (32 bits, fits one word)
     make(x: u16, y: u16) -> Point;      // struct return
+    dist2(p: Point, q: Point) -> u32;   // WIDE
     stop;
 }

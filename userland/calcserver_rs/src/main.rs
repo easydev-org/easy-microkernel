@@ -37,12 +37,18 @@ impl calc_rpc::Server for Calc {
     fn make(&mut self, x: u16, y: u16) -> calc_rpc::Point {
         calc_rpc::Point { x, y }
     }
+    fn dist2(&mut self, p: calc_rpc::Point, q: calc_rpc::Point) -> u32 {
+        let dx = p.x as i32 - q.x as i32; let dy = p.y as i32 - q.y as i32;
+        (dx*dx + dy*dy) as u32
+    }
 }
 
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
     e::log(0x9700); // CALC_UP
-    let mut svc = Calc;
-    e::serve(REQ_EP, REPLY_EP, |op, arg| calc_rpc::dispatch(&mut svc, op, arg))
+    let svc = core::cell::RefCell::new(Calc);
+    e::serve_mixed(REQ_EP, REPLY_EP,
+        |op, arg| calc_rpc::dispatch(&mut *svc.borrow_mut(), op, arg),
+        |op, inw, out| calc_rpc::dispatch_v(&mut *svc.borrow_mut(), op, inw, out))
 }

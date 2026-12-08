@@ -27,6 +27,7 @@ pub enum Op {
     Div = 3,
     Norm = 4,
     Make = 5,
+    Dist2 = 6,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -86,6 +87,21 @@ pub fn split_make(v: u32) -> (u16, u16) {
     (((v >> 16) & 0xFFFF) as u32 as u16, (v & 0xFFFF) as u32 as u16)
 }
 
+pub fn enc_dist2(p: Point, q: Point) -> [u64; 2] {
+    let mut w = [0u64; 2];
+    w[0] = pack_Point(p) as u64;
+    w[1] = pack_Point(q) as u64;
+    w
+}
+pub fn dec_dist2(w: &[u64]) -> u32 {
+    w[0] as u32
+}
+
+pub fn write_val_u32(v: u32, out: &mut [u64]) -> usize {
+    out[0] = v as u64;
+    1
+}
+
 pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
     fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
@@ -114,6 +130,13 @@ pub trait Client {
         let reply = self.rpc(Op::Make.code(), args_make(x, y));
         unpack_Point(reply as u32)
     }
+    fn dist2(&self, p: Point, q: Point) -> u32 {
+        let inw = enc_dist2(p, q);
+        let mut out = [0u64; ::libeasy::MSG_WORDS];
+        let n = self.rpc_v(Op::Dist2.code(), &inw, &mut out);
+        if n == 0 { return Default::default(); }
+        dec_dist2(&out[..n])
+    }
     fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }
 }
 
@@ -123,6 +146,7 @@ pub trait Server {
     fn div(&mut self, a: u16, b: u16) -> Result<u16, Error>;
     fn norm(&mut self, p: Point) -> u32;
     fn make(&mut self, x: u16, y: u16) -> Point;
+    fn dist2(&mut self, p: Point, q: Point) -> u32;
     fn stop(&mut self) {}
 }
 
@@ -143,6 +167,12 @@ pub fn dispatch<S: Server>(s: &mut S, op: u32, arg: u32) -> Option<u64> {
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
 pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
-        _ => { let _ = (s, inw, out); Some(0) }
+        6 => {
+            let p = unpack_Point(inw[0] as u32);
+            let q = unpack_Point(inw[1] as u32);
+            let v = s.dist2(p, q);
+            Some(write_val_u32(v, out))
+        }
+        _ => Some(0),
     }
 }

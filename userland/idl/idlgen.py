@@ -441,8 +441,7 @@ def gen(name, methods, structs, width):
             a("            }")
         else:
             a(f"            let v = s.{mth.name}({call});")
-            a(f"            out[0] = 0;")
-            a(f"            Some(1 + write_val_{rt}(v, &mut out[1..]))")
+            a(f"            Some(write_val_{rt}(v, out))")
         a("        }")
     if not have_wide:
         a("        _ => { let _ = (s, inw, out); Some(0) }")
