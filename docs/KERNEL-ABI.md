@@ -247,12 +247,25 @@ very first user process.
 
 ## Kernel / server split (the minimal-kernel boundary)
 
-**In the kernel (mechanisms only):** scheduling + per-CPU run-queues, virtual
-memory + address spaces (PCID-free; global pages for the kernel map), capability
-tables + derivation/revoke, synchronous endpoint IPC (+ fastpath, Call), the
-object table, notifications + IRQ binding, per-CPU TSS/GS, and the arch
-primitives a server cannot do itself: **boot/panic diagnostics** and a one-byte
-`SYS_CONSOLE_PUT`.
+**In the kernel (mechanisms only):** scheduling + per-CPU run-queues (priority
+ordered — `SYS_SET_PRIORITY`), virtual memory + address spaces (PCID-free; global
+pages for the kernel map), capability tables + derivation/revoke, synchronous
+endpoint IPC (+ fastpath, Call) with **badge delivery** (one endpoint serves many
+clients; `SYS_MSG_BADGE`), **fault delegation** to a supervisor
+(`SYS_SET_SUPERVISOR`/`SYS_FAULT_INFO`/`SYS_TASK_KILL`/`SYS_TASK_RESUME`/
+`SYS_MAP_INTO`), the object table, **bitmap notifications** + IRQ binding, per-CPU
+TSS/GS, and the arch primitives a server cannot do itself: **boot/panic
+diagnostics** and a one-byte `SYS_CONSOLE_PUT`.
+
+**Alignment with seL4 / Genode mechanisms:** ✓ capability = sole authority
+(slot-indexed, rights, derive/revoke subtree, object kinds), ✓ endpoint IPC
+(rendezvous + fastpath + `Call`), ✓ reply-recv registration, ✓ **badges** for
+endpoint demultiplexing, ✓ **notification bitmaps** (multi-source), ✓ **fault
+endpoints** (a ring-3 supervisor inspects/resumes/kills a faulted task), ✓
+**priorities**. Documented gaps still open (honest): protected one-shot reply
+capabilities (seL4), per-task resource domains/untyped retype, and moving the
+boot `init` policy fully out of the kernel (the self-test still spawns services
+from kernel code; a userspace `init` exists via `SYS_SPAWN`).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
