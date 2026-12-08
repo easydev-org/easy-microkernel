@@ -26,6 +26,14 @@ impl capd_rpc::Server for Capd {
             None => CapSlot(u64::MAX),
         }
     }
+    fn usecap(&mut self, c: CapSlot, x: u16) -> u32 {
+        // Prove the server received a valid, usable capability (slot != MAX).
+        if c.0 != u64::MAX {
+            x as u32 + 1
+        } else {
+            0xFFFF_FFFF
+        }
+    }
 }
 
 #[no_mangle]
@@ -37,12 +45,10 @@ pub extern "C" fn _start() -> ! {
         REQ_EP,
         REPLY_EP,
         |op, arg| capd_rpc::dispatch(&mut *svc.borrow_mut(), op, arg),
-        |op, inw, out, _incap| {
-            // Try the cap-returning dispatch first; fall back to wide dispatch.
-            if let Some((n, cap)) = capd_rpc::dispatch_cap(&mut *svc.borrow_mut(), op, inw, out) {
-                if n > 0 || cap >= 0 {
-                    return Some((n, cap));
-                }
+        |op, inw, out, incap| {
+            // Try the capability-aware dispatch first; fall back to wide dispatch.
+            if let Some((n, cap)) = capd_rpc::dispatch_cap(&mut *svc.borrow_mut(), op, inw, out, incap) {
+                return Some((n, cap));
             }
             capd_rpc::dispatch_v(&mut *svc.borrow_mut(), op, inw, out).map(|n| (n, -1))
         },

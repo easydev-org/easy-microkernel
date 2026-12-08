@@ -21,7 +21,9 @@ pub extern "C" fn _start() -> ! {
     let sess = e::Session::new(REQ_EP, REPLY_EP);
     let pong = sess.ping(41);            // scalar RPC -> 42
     let cap = sess.getcap(1);            // capability-returning RPC
-    if pong == 42 && cap.0 != u64::MAX {
+    // Capability-as-parameter: hand the received cap back to the server.
+    let used = sess.usecap(cap, 10);     // server returns x+1 if it got a valid cap
+    if pong == 42 && cap.0 != u64::MAX && used == 11 {
         e::log(0xD010); // CAPD_OK
     } else {
         e::log(0xD0BAD);

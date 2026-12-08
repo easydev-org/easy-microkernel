@@ -6,6 +6,7 @@ pub const VERSION: u32 = 1;
 pub enum Op {
     Ping = 1,
     Getcap = 2,
+    Usecap = 3,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -28,6 +29,20 @@ pub fn enc_getcap(id: u8) -> [u64; 1] {
     w
 }
 
+pub fn enc_usecap(c: CapSlot, x: u16) -> [u64; 1] {
+    let mut w = [0u64; 1];
+    w[0] = x as u64;
+    w
+}
+pub fn dec_usecap(w: &[u64]) -> u32 {
+    w[0] as u32
+}
+
+pub fn write_val_u32(v: u32, out: &mut [u64]) -> usize {
+    out[0] = v as u64;
+    1
+}
+
 pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
     fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
@@ -43,12 +58,21 @@ pub trait Client {
         let _n = self.rpc_v_caps(Op::Getcap.code(), &inw, &[], &mut out, &mut oc);
         if oc[0] != 0 { CapSlot(oc[0] as u64) } else { CapSlot(u64::MAX) }
     }
+    fn usecap(&self, c: CapSlot, x: u16) -> u32 {
+        let inw = enc_usecap(c, x);
+        let mut out = [0u64; ::libeasy::MSG_WORDS];
+        let in_caps = [c.0 as usize];
+        let mut oc = [0usize; 1];
+        let _n = self.rpc_v_caps(Op::Usecap.code(), &inw, &in_caps, &mut out, &mut oc);
+        dec_usecap(&out[.._n])
+    }
     fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }
 }
 
 pub trait Server {
     fn ping(&mut self, x: u16) -> u32;
     fn getcap(&mut self, id: u8) -> CapSlot;
+    fn usecap(&mut self, c: CapSlot, x: u16) -> u32;
     fn stop(&mut self) {}
 }
 
@@ -69,9 +93,10 @@ pub fn dispatch_v<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -
     }
 }
 
-/// Dispatch a request for a method that returns a capability; returns
-/// Some((reply_words_len, cap_slot_or_-1)). Input words exclude the opcode.
-pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<(usize, i64)> {
+/// Dispatch a capability-bearing request. `in_cap` is the input capability
+/// slot delivered with the request (-1 if none). Returns Some((reply_word_len,
+/// out_cap_slot_or_-1)). Input words (inw) exclude the opcode and any caps.
+pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {
     match op {
         2 => {
             let id = inw[0] as u8;
@@ -79,7 +104,13 @@ pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64])
             let _ = out;
             Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))
         }
-        _ => None, // not a cap-returning method
+        3 => {
+            let c = CapSlot(in_cap as u64);
+            let x = inw[0] as u16;
+            let v = s.usecap(c, x);
+            Some((write_val_u32(v, out), -1))
+        }
+        _ => None, // not a capability-bearing method
     }
 }
 

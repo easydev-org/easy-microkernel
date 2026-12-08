@@ -217,7 +217,7 @@ def gen(name, methods, structs, width):
             continue
         params = mth.params
         total = sum(width(t) for _, t in params)
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
+        sig = ", ".join(f"{pn}: {repr(pt)}" for pn, pt in params)
         a(f"pub fn args_{mth.name}({sig}) -> u32 {{")
         a("    let mut v: u32 = 0;")
         sh = total
@@ -252,12 +252,14 @@ def gen(name, methods, structs, width):
         # build words: scalar -> 1 word; narrow struct -> 1 word (packed u32); wide struct -> N words
         words = []
         for pn, pt in params:
+            if pt == "cap":
+                continue  # cap params travel in in_caps, not words
             if is_struct(pt) and wide_struct(pt):
                 words.append(("struct_w", pn, pt, len(structs[pt])))
             else:
                 words.append(("one", pn, pt, 1))
         total_words = sum(w[3] for w in words)
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
+        sig = ", ".join(f"{pn}: {repr(pt)}" for pn, pt in params)
         a(f"pub fn enc_{mth.name}({sig}) -> [u64; {total_words}] {{")
         a(f"    let mut w = [0u64; {total_words}];")
         idx = 0
@@ -322,7 +324,7 @@ def gen(name, methods, structs, width):
             a("    fn stop(&self) { let _ = self.rpc(Op::Stop.code(), 0); }")
             continue
         params = mth.params
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in params)
+        sig = ", ".join(f"{pn}: {repr(pt)}" for pn, pt in params)
         call_args = ", ".join(pn for pn, _ in params)
         rt = mth.ret
         if is_wide(mth):
@@ -345,10 +347,20 @@ def gen(name, methods, structs, width):
                 a(f"    fn {mth.name}(&self, {sig}) -> {repr(rt)} {{")
                 a(f"        let inw = enc_{mth.name}({call_args});")
                 a("        let mut out = [0u64; ::libeasy::MSG_WORDS];")
-                if rt == "cap":
+                if has_cap(mth):
+                    # Collect cap-param slots into in_caps (declaration order).
+                    cap_params = [pn for pn, pt in mth.params if pt == "cap"]
+                    if cap_params:
+                        a(f"        let in_caps = [{', '.join(f'{p}.0 as usize' for p in cap_params)}];")
+                        incexpr = "&in_caps"
+                    else:
+                        incexpr = "&[]"
                     a("        let mut oc = [0usize; 1];")
-                    a(f"        let _n = self.rpc_v_caps(Op::{mth.name.capitalize()}.code(), &inw, &[], &mut out, &mut oc);")
-                    a("        if oc[0] != 0 { CapSlot(oc[0] as u64) } else { CapSlot(u64::MAX) }")
+                    a(f"        let _n = self.rpc_v_caps(Op::{mth.name.capitalize()}.code(), &inw, {incexpr}, &mut out, &mut oc);")
+                    if rt == "cap":
+                        a("        if oc[0] != 0 { CapSlot(oc[0] as u64) } else { CapSlot(u64::MAX) }")
+                    else:
+                        a(f"        dec_{mth.name}(&out[.._n])")
                 else:
                     a(f"        let n = self.rpc_v(Op::{mth.name.capitalize()}.code(), &inw, &mut out);")
                     a(f"        if n == 0 {{ return Default::default(); }}")
@@ -417,13 +429,17 @@ def gen(name, methods, structs, width):
 
     # ---- dispatch_v (wide: multi-word) ----
     # decode a wide method's params from in_words; call server; encode reply words.
-    def wide_decode_params(mth, arr="inw"):
-        # returns (decls, arglist, consumed)
+    def wide_decode_params(mth, arr="inw", in_cap_expr="in_cap"):
+        # returns (decls, arglist). cap params come from the delivered cap slot.
         decls = []
         args = []
         idx = 0
         for pn, pt in mth.params:
-            if is_struct(pt) and wide_struct(pt):
+            if pt == "cap":
+                decls.append(f"let {pn} = CapSlot({in_cap_expr} as u64);")
+                args.append(pn)
+                # cap params consume no word
+            elif is_struct(pt) and wide_struct(pt):
                 nf = len(structs[pt])
                 decls.append(f"let {pn} = unpack_{pt}_w(&{arr}[{idx}..{idx+nf}]);")
                 args.append(pn)
@@ -444,7 +460,7 @@ def gen(name, methods, structs, width):
     a("    match op {")
     have_wide = False
     for mth in methods:
-        if mth.stop or not is_wide(mth) or mth.ret == "cap":
+        if mth.stop or not is_wide(mth) or has_cap(mth):
             continue
         have_wide = True
         decls, args = wide_decode_params(mth)
@@ -471,24 +487,32 @@ def gen(name, methods, structs, width):
     a("}")
     a("")
 
-    # ---- dispatch_cap: methods that RETURN a capability (transfer it in reply) ----
-    cap_methods = [m for m in methods if not m.stop and m.ret == "cap"]
+    # ---- dispatch_cap: methods with a cap param and/or cap return ----
+    # A cap param is taken from `in_cap` (the delivered cap slot). A cap return is
+    # returned as the reply's cap slot. Non-cap returns are word-encoded.
+    cap_methods = [m for m in methods if not m.stop and has_cap(m)]
     if cap_methods:
-        a("/// Dispatch a request for a method that returns a capability; returns")
-        a("/// Some((reply_words_len, cap_slot_or_-1)). Input words exclude the opcode.")
-        a("pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<(usize, i64)> {")
+        a("/// Dispatch a capability-bearing request. `in_cap` is the input capability")
+        a("/// slot delivered with the request (-1 if none). Returns Some((reply_word_len,")
+        a("/// out_cap_slot_or_-1)). Input words (inw) exclude the opcode and any caps.")
+        a("pub fn dispatch_cap<S: Server>(s: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {")
         a("    match op {")
         for mth in cap_methods:
-            decls, args = wide_decode_params(mth)
+            decls, args = wide_decode_params(mth, in_cap_expr="in_cap")
             a(f"        {mth.op} => {{")
             for d in decls:
                 a(f"            {d}")
             call = ", ".join(args)
-            a(f"            let v = s.{mth.name}({call});")
-            a("            let _ = out;")
-            a("            Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))")
+            rt = mth.ret
+            if rt == "cap":
+                a(f"            let v = s.{mth.name}({call});")
+                a("            let _ = out;")
+                a("            Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))")
+            else:
+                a(f"            let v = s.{mth.name}({call});")
+                a(f"            Some((write_val_{rt}(v, out), -1))")
             a("        }")
-        a("        _ => None, // not a cap-returning method")
+        a("        _ => None, // not a capability-bearing method")
         a("    }")
         a("}")
         a("")
