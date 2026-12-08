@@ -42,7 +42,12 @@ impl PageTable {
 }
 
 fn alloc_table() -> u64 {
-    pmm::alloc_frame().expect("out of frames for page table")
+    let f = pmm::alloc_frame().expect("out of frames for page table");
+    // CRITICAL: a recycled frame may hold stale page-table entries (e.g. the LAPIC
+    // MMIO mapping) from a freed address space. Zero it before use, or the new
+    // table inherits bogus entries and map_page walks into device memory.
+    unsafe { core::ptr::write_bytes(f as *mut u8, 0, pmm::FRAME_SIZE) };
+    f
 }
 
 /// A new address space: identity-map low 1 GiB with 2 MiB huge pages (kernel

@@ -156,16 +156,15 @@ pub fn reserve_range(start: u64, end: u64) {
 
 pub fn free_frame(addr: u64) {
     let f = (addr as usize) / FRAME_SIZE;
-    if f >= MAX_FRAMES {
+    // Never free the kernel image / reserved low memory (never allocated by us).
+    if f >= MAX_FRAMES || addr < kernel_end() {
         return;
     }
     lock();
-    // NOTE: this matches the allocator convention where alloc sets the bit. The
-    // teardown path (free_user_space / object::destroy) is conservative; a full
-    // frame-reclaim fix is a tracked follow-up (see docs/KERNEL-ABI.md). Keep the
-    // historical behaviour here to avoid destabilising teardown.
-    if !bit_get(f) {
-        bit_set(f);
+    // Convention: bit=1 means in use (alloc sets it), bit=0 means free. Freeing a
+    // used frame clears its bit; an already-free frame (double free) is ignored.
+    if bit_get(f) {
+        bit_clear(f);
         unsafe { BITMAP.free += 1 };
     }
     unlock();

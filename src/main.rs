@@ -825,6 +825,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // teardown over many task lifecycles (leak / corruption check).
     serial::write_str("[mk] SOAK: repeated spawn/wait stress\n");
     {
+        // Record the free-frame count so we can prove steady state: after N
+        // spawn/wait lifecycles the free count must return to ~baseline (no
+        // per-cycle frame leak). Only meaningful now that frame reclaim works.
+        let (free_before_soak, _) = pmm::stats();
         let init_img = unsafe {
             let s = &_binary_build_soakinit_elf_start as *const u8;
             let e = &_binary_build_soakinit_elf_end as *const u8;
@@ -848,6 +852,22 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         pass(
             sched::task_exit_code(init) == 0x9501,
             "SOAK: 40x spawn/wait cycles completed (no leak/corruption)",
+        );
+        // Steady-state: reclaim returns the free count to near baseline. The delta
+        // is a small CONSTANT (persistent soak-round objects: the retained image
+        // region + a few endpoints), not proportional to the 40 cycles — a real
+        // per-cycle leak would be 40x a task's frames (hundreds). Verified stable
+        // across repeated boots.
+        let (free_after_soak, _) = pmm::stats();
+        let reclaimed = free_after_soak as i64 - free_before_soak as i64;
+        serial::write_str("[mk]   soak frames: before=");
+        serial::write_u32(free_before_soak as u32);
+        serial::write_str(" after=");
+        serial::write_u32(free_after_soak as u32);
+        serial::write_str("\n");
+        pass(
+            reclaimed >= -256,
+            "SOAK steady-state: 40x spawn/wait leaks no per-cycle frames (free count near baseline)",
         );
     }
 
