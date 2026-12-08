@@ -187,11 +187,23 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             serial::write_hex(f.rip);
             serial::write_str(" err=");
             serial::write_hex(f.error);
+            serial::write_str(" cs=");
+            serial::write_hex(f.cs);
+            let cr3: u64;
+            unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)); }
+            serial::write_str(" cr3=");
+            serial::write_hex(cr3);
             serial::write_str("\n");
             halt();
         }
         8 => {
-            serial::write_str("[mk]   #DF double fault -> halt\n");
+            serial::write_str("[mk]   #DF double fault rip=");
+            serial::write_hex(f.rip);
+            serial::write_str(" cs=");
+            serial::write_hex(f.cs);
+            serial::write_str(" err=");
+            serial::write_hex(f.error);
+            serial::write_str(" -> halt\n");
             halt();
         }
         v => {

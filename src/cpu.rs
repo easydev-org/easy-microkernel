@@ -37,6 +37,9 @@ pub fn enable_fpu() {
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
         cr4 |= 1 << 9;     // OSFXSR: enable FXSAVE/FXRSTOR + SSE in user mode
         cr4 |= 1 << 10;    // OSXMMEXCPT: enable SSE exceptions
+        // PGE: global pages — kernel (identity map + LAPIC) TLB entries survive
+        // a CR3 reload. Gated on CPUID (all x86-64 have it; has_pge used for log).
+        cr4 |= 1 << 7;
         asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
     }
 }
