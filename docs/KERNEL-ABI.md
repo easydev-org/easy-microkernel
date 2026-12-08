@@ -290,14 +290,17 @@ object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`), 
 **TCB and SchedContext as first-class objects retyped from untyped** (`SYS_UNTYPED_RETYPE`
 type 1/2 mints `ObjKind::Tcb`/`SchedContext`; `SYS_TCB_CONFIGURE`/`SYS_SC_CONFIGURE`/
 `SYS_TCB_BIND_RUN` configure and bind them to a live task — the seL4 model where the
-root task retypes untyped into TCB/SC objects, not heap structs), ✓ **Frame/VSpace
-capability map + unmap** (`SYS_MAP_FRAME` maps a Frame cap into a VSpace;
+root task retypes untyped into TCB/SC objects, not heap structs), ✓ **VSpace as a
+first-class object** (`SYS_UNTYPED_RETYPE` type 3 mints a page-table-root VSpace;
+`SYS_VSPACE_MAP`/`SYS_VSPACE_UNMAP` map/unmap a Frame **through the VSpace cap**),
+✓ **Frame map + unmap** (`SYS_MAP_FRAME` maps a Frame cap into the caller;
 `SYS_UNMAP_FRAME` unmaps it and reports cleared mappings). The seL4/Genode
 mechanism set the objective names is present and exercised: capabilities as sole
 authority, endpoints + badges + one-shot reply caps, fault endpoints, notification
 bitmaps, priorities + MCS scheduling contexts, untyped memory with retype-on-demand
-minting TCBs/SchedContexts/Frames/regions, and Frame map/unmap. The remaining
-differences are simplifications of degree, not absent mechanisms: the kernel heap
+minting TCBs/SchedContexts/VSpaces/Frames/regions, and Frame map/unmap through a
+first-class VSpace. The remaining differences are simplifications of degree, not
+absent mechanisms: the kernel heap
 is a bump allocator over untyped rather than a full capability-graph allocator
 (untyped is first-class and retype-on-demand, but subdivision is bitmap-based), and
 platform configuration is build-time (no device-tree-driven driver instantiation).
