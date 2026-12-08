@@ -107,22 +107,33 @@ very first user process.
   same `%gs`-based approach Linux and seL4 use. The kernel keeps a per-core
   current-task slot, idle context, and per-core TSS descriptor (with `rsp0`).
   Tasks carry a `pref_cpu`; the BSP scheduler prefers tasks pinned to its core.
-- **AP bring-up (verified, CI + kvmdev).** `smp::bring_up` starts each AP with
-  INIT then a SIPI after a spec-compliant ~30 ms wait (Intel MP spec requires
-  ≥10 ms between INIT-deassert and SIPI; a shorter wait caused intermittent AP
-  start-up failures that made CI flaky). Each AP reaches long mode, runs
-  `ap_main` (dedup by CPUID APIC id so a duplicate SIPI can't double-count), and
-  bumps a per-core work counter. `APs launched=3 online=3 work=1,1,1` — the BSP
-  plus APs execute kernel code in parallel.
-  `PASS multiple cores executing in parallel (per-core work counters)`.
-- **Ring-3 user task on an AP is NOT enabled (deliberately).** A per-CPU AP
-  scheduler loop, task claiming, and the ring-3 handoff were prototyped and the
-  full path was observed (debugcon: `[ap3…][enter 0x8000001000][sys-ap][exit-ap]`),
-  but running the general scheduler on an AP concurrently with the BSP requires a
-  kernel-wide synchronization rework and the AP GDT/ring-3 transition was not
-  uniformly reliable across CI runner CPUs. So today APs execute kernel code in
-  parallel and then park; all user work runs on the BSP. This is the honest,
-  stable boundary — see the follow-ups below.
+- **AP bring-up (verified, 16/16 parallel KVM boots).** `smp::bring_up` lays down
+  a **per-AP trampoline page** for every AP first, then INITs each AP, then SIPIs
+  it with per-target directed IPIs and retries. The trampoline is relocatable
+  (it computes its own base from `CS<<4`) and enters 64-bit on the KERNEL code
+  selector `0x08` via a copy of the real kernel GDT placed in each page, so no
+  fragile CS reload / `retfq` is ever needed. Each AP reaches long mode, runs
+  `ap_main` (dedup by CPUID APIC id), and bumps a per-core work counter.
+  `APs launched=3 online=3 work=1,1,1,1` — the BSP plus 3 APs run kernel code in
+  parallel. `PASS multiple cores executing in parallel (per-core work counters)`.
+  - **Root cause of the former intermittent AP-start halt (fixed):** the
+    INIT/SIPI ICR dwords had destination-shorthand `0b11` (all-except-self), so
+    every INIT/SIPI was **broadcast to all other APs** instead of the target in
+    the ICR. Bringing up AP2 therefore also reset AP1 mid-run → triple fault →
+    the whole VM halted (the old "P=6 flake"). Now directed (shorthand 0):
+    INIT assert `0x00004500`, INIT deassert `0x00000500`, SIPI `0x00000600|vec`.
+- **Ring-3 user task on an AP (verified, 16/16 parallel KVM boots).** APs do full
+  per-CPU setup (adopt the kernel GDT, load IDT, `IA32_GS_BASE`, own TSS/`rsp0`)
+  and enter `sched::ap_scheduler_loop`, which claims a runnable task pinned to
+  that core (or pooled via `pref_cpu==0xFF`) under `sync::SCHED`, runs it through
+  the normal `schedule()`/`switch_context` path, and on exit returns to the
+  core's idle context. A spawned task handed to the pool runs in ring-3 on an AP:
+  `PASS ring-3 user task ran and exited on an application processor core`.
+  - `cur_tid()` reads the per-CPU `CUR_BY_CORE` on every core (the old
+    `AP_LAST_TID` path never advanced, so an AP task was never marked DEAD and a
+    zombie `RUNNABLE` task stalled the BSP's later round-robin).
+  - `schedule()` loads `IDLE_CR3[core]` when switching to idle task 0
+    (`TASKS[0].cr3` is 0 on an AP; loading `CR3=0` faulted).
 - **BKL.** A global Big Kernel Lock (`sync::BKL`) serializes cross-core access to
   shared object/capability state (`object::create_full`, `object::destroy`); the
   PMM keeps its own spinlock. Coarse (seL4-style): correctness first.
@@ -138,15 +149,11 @@ very first user process.
 
 ## Known follow-ups (additive, non-breaking)
 
-- **AP ring-3 + AP scheduling.** To run user tasks on APs: (1) get an AP onto the
-  kernel GDT reliably on every CI CPU (the 0x08 far-jump entry and `retfq`
-  CS-reload both worked on the dev host but crashed AP startup on some CI CPUs);
-  (2) let APs run the general scheduler concurrently with the BSP, which needs a
-  kernel-wide synchronization rework (the scheduler currently mutates shared
-  `TASKS` with only per-core current slots + an object-layer BKL; a full
-  scheduler BKL / per-CPU run-queue + task-claim protocol is required). Both are
-  prototyped in the git stash history. Until then APs execute kernel code and
-  park (stable, verified on KVM + CI).
+- **General AP scheduling at scale.** APs today claim pooled/pinned tasks and run
+  them, then return to idle; the scheduler table is serialized by `sync::SCHED`
+  (a coarse scheduler lock, released before every `switch_context`). For many
+  concurrent runnable tasks per core, a per-CPU run-queue (instead of one shared
+  `TASKS` scan) would reduce contention — an optimisation, not a correctness gap.
 - A ring-3 console server and timer service (cosmetic; the kernel consoles/timer
   are mechanisms today).
 - Multi-page IPC capability batching beyond `MAX_XFER_CAPS`.
