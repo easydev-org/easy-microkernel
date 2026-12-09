@@ -158,10 +158,22 @@ rights; `revoke` is recursive over the derivation subtree.
     `CR0.TS`-per-switch trick: setting TS needs `mov cr0`, a VM-exit-class cost
     under KVM, ~200 cycles, exceeding what it saves. `clts` is cheap but only
     *clears* TS.) The kernel is built with `-mno-sse` so it never executes SSE.
-  - **Per-switch cost decomposition (older, pre-`-O3`; kept for method).**
-    At `-O0` this was: syscall entry ≈ 592; naive IPC ≈ 6,450.
-  - **Per-switch cost decomposition (older, pre-`-O3`; kept for method).**
-    At `-O0` this was: syscall entry ≈ 592; naive IPC ≈ 6,450.
+  - **Per-switch cost decomposition at `-O3` via ablation (this session, honest).**
+    Measured on the dev KVM host by selectively removing each cost:
+    - syscall ping-only (entry, no switch): **~124** cycles (vs seL4 ~100).
+    - single context switch: **~598** (vs seL4 ~600) — parity.
+    - `SCHED` spinlock `lock cmpxchg` on the switch path: **~64**/round-trip
+      (removing CAS, keeping cli/sti). Inherent to SMP correctness (seL4's CLH
+      lock is also atomic); a per-CPU lock removes cross-core *contention* but not
+      the instruction cost.
+    - O(1) capability checks in ReplyRecv: **~17**/round-trip (cheap, confirmed).
+    - FXSAVE/FXRSTOR: **~200**/round-trip — but seL4 pays this too (its owner
+      model still saves+loads per ping-pong switch, see above).
+    The residual ~1.24× vs seL4 is thus spread across the two syscall **entries**
+    (~+48 each over seL4) and the general-C-`schedule()`-per-switch vs seL4's
+    hand-written asm fastpath (a few tens of cycles + the lock), **not** any single
+    removable hot spot. Closing it further needs an assembly `Call`/`ReplyRecv`
+    fastpath — a large, risky rewrite deferred as a scoped follow-up.
   - **Same-host comparison against seL4 — the decisive evidence (this session).**
     seL4 was built from source and run on the **same KVM host, same `-cpu host`,
     same QEMU**, with `sel4bench` (x86_64/pc99). Measured per operation (cycles,
