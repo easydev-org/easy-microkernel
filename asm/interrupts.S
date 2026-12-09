@@ -69,13 +69,12 @@ syscall_entry:
     movq %r9,  48(%rsp)
     movq %r10, 40(%rsp)
     movq $0x80, 120(%rsp)       /* vector = syscall */
-    movq $0, 128(%rsp)          /* error */
     movq %rcx, 136(%rsp)        /* rip   (syscall saved return RIP) */
-    movq $0x23, 144(%rsp)       /* cs    (user UCODE|3) */
     movq %r11, 152(%rsp)        /* rflags */
     movq %gs:16, %rax
     movq %rax, 160(%rsp)        /* rsp   (user stack) */
-    movq $0x1b, 168(%rsp)       /* ss    (user UDATA|3) */
+    /* error(128)/cs(144)/ss(168) are NOT stored: the syscall handler never reads
+     * them and sysretq builds CS/SS from STAR. Leaves fewer stores on the hot path. */
     movq %rsp, %rdi             /* arg0 = *mut TrapFrame */
     sti                         /* interrupts on now (we were masked by FMASK) */
     call isr_dispatch
