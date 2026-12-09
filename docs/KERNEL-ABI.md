@@ -253,7 +253,9 @@ pages for the kernel map), capability tables + derivation/revoke, synchronous
 endpoint IPC (+ fastpath, Call) with **badge delivery** (one endpoint serves many
 clients; `SYS_MSG_BADGE`), **fault delegation** to a supervisor
 (`SYS_SET_SUPERVISOR`/`SYS_FAULT_INFO`/`SYS_TASK_KILL`/`SYS_TASK_RESUME`/
-`SYS_MAP_INTO`), the object table, **bitmap notifications** + IRQ binding, per-CPU
+`SYS_MAP_INTO`), a **dynamic object table** (a heap vector that grows on demand —
+object count is bounded by memory, not a fixed table size), **bitmap notifications**
++ IRQ binding, per-CPU
 TSS/GS, and the arch primitives a server cannot do itself: **boot/panic
 diagnostics** and a one-byte `SYS_CONSOLE_PUT`.
 
