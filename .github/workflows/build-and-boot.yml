@@ -77,3 +77,39 @@ jobs:
           passes=$(grep -c "PASS" serial.log)
           echo "PASS count: $passes"
           test "$passes" -ge 20
+
+  # Reference: run the SAME seL4bench (x86_64/pc99) on this nested-KVM runner so
+  # the easyos-vs-seL4 ratio can be compared in the CI environment, not only on
+  # the bare-metal dev host. This separates a genuine kernel-efficiency gap from
+  # the virtualisation tax of nested KVM (GitHub runners) vs bare metal.
+  sel4bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm || true
+          ls -l /dev/kvm || true
+      - name: Run seL4bench (IPC) in this runner's KVM
+        run: |
+          set -eu
+          timeout 300 qemu-system-x86_64 \
+            -machine q35,accel=kvm -cpu host -m 2048 -smp 1 \
+            -kernel bench/sel4/kernel-x86_64-pc99 \
+            -initrd bench/sel4/sel4benchapp-image-x86_64-pc99 \
+            -nographic -serial mon:stdio -no-reboot > sel4.log 2>&1 || true
+          echo "===== seL4bench serial output ====="
+          cat sel4.log
+          if ! grep -q "JSON OUTPUT" sel4.log; then
+            echo "ERROR: seL4bench produced no JSON output" >&2; exit 1
+          fi
+          echo "===== seL4 IPC means (cycles) ====="
+          grep -aoE '"Function": "seL4_(Call|ReplyRecv)", "Direction": "[a-z>-]+", "Client Prio": [0-9]+, "Server Prio": [0-9]+, "Same vspace\?": (true|false), "IPC length": 0[^}]*"Mean": [0-9.]+' sel4.log | sed -E 's/.*"Function": "([^"]+)".*"Same vspace\?": ([a-z]+).*"Mean": ([0-9.]+).*/  \1  same_vspace=\2  mean=\3/' || true
