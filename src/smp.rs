@@ -181,6 +181,13 @@ pub fn set_gs_core(core: usize) {
 pub fn set_syscall_rsp(core: usize, top: u64) {
     unsafe { PERCPU[core & (MAX_CPUS - 1)][1] = top; }
 }
+
+/// Address of `core`'s gs:[8] syscall-RSP slot — the asm switch fastpath stores
+/// the incoming task's kernel stack top here inline (no C call per switch).
+#[inline]
+pub fn gs_rsp_addr(core: usize) -> u64 {
+    unsafe { &raw const PERCPU[core & (MAX_CPUS - 1)][1] as u64 }
+}
 #[inline(never)]
 pub fn this_cpu_ap() -> usize {
     let core: u64;

@@ -299,18 +299,20 @@ pub fn current_pcid() -> u16 {
 /// every user page it touches.
 #[inline]
 pub unsafe fn load_cr3_pcid(pml4: u64, pcid: u16) {
+    let v = cr3_value(pml4, pcid);
+    core::arch::asm!("mov cr3, {}", in(reg) v, options(nostack, preserves_flags));
+}
+
+/// Compute the CR3 value for `pml4` tagged with `pcid` (+NOFLUSH when valid).
+/// Split out so the asm switch fastpath can pass a ready-to-write value.
+#[inline]
+pub fn cr3_value(pml4: u64, pcid: u16) -> u64 {
     let mut v = pml4 & !0xfff;
-    // Read the cached flag, never CPUID: CPUID is a VM-exit under KVM (~1000s of
-    // cycles) and would be paid on EVERY switch if queried here.
-    // PCID 0 is the shared kernel/boot tag and the "no PCID" fallback: a write
-    // tagged 0 MUST flush (plain CR3) — NOFLUSH with two spaces on tag 0 would
-    // let one resolve the other's stale TLB entries. Only a distinct tag (>0)
-    // gets NOFLUSH, which is the case that actually preserves a task's TLB.
     if crate::cpu::PCID_ENABLED.load(core::sync::atomic::Ordering::Relaxed) && pcid != 0 {
         v |= (pcid as u64) & 0xfff;
         v |= CR3_NOFLUSH;
     }
-    core::arch::asm!("mov cr3, {}", in(reg) v, options(nostack, preserves_flags));
+    v
 }
 
 /// Free an entire user address space: walk non-zero PML4 entries, free the

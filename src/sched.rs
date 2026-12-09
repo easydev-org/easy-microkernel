@@ -322,9 +322,13 @@ pub fn is_active() -> bool {
 global_asm!(
     r#"
     .section .text
-    // fn switch_context(old_rsp: *mut u64, new_rsp: u64,
-    //                   old_fpu: *mut u8, new_fpu: *const u8)
-    // Saves callee-saved GPRs + rsp + FPU/SSE state, loads the next task's.
+    // fn switch_context(old_rsp, new_rsp, old_fpu, new_fpu, *meta)
+    //   rdi=old_rsp  rsi=new_rsp  rdx=old_fpu  rcx=new_fpu  r8=*SwitchMeta
+    // SwitchMeta (5 u64): [0]=cr3 value (0=skip)  [1]=tss_rsp0 addr  [2]=gs_rsp addr
+    //                     [3]=kstack top  [4]=reserved
+    // Does the WHOLE switch inline: stores incoming kernel stack top into TSS.rsp0
+    // and gs:[8] (syscall rsp), writes CR3, FXSAVE/FXRSTOR, and swaps callee-saved
+    // GPRs + rsp — no C function calls on the hot path.
     .global switch_context
 switch_context:
     push rbp
@@ -333,11 +337,20 @@ switch_context:
     push r13
     push r14
     push r15
-    // Save this task's x87/SSE state (rdi=old_rsp, rdx=old_fpu, rcx=new_fpu).
+    // r8 still valid (not clobbered by pushes).
+    mov r9, [r8 + 24]           /* kstack top */
+    mov rax, [r8 + 16]          /* gs_rsp addr */
+    mov [rax], r9               /* gs:[8] = kstack top (syscall entry stack) */
+    mov rax, [r8 + 8]           /* tss_rsp0 addr */
+    mov [rax], r9               /* TSS.rsp0 = kstack top (int-trap stack) */
     fxsave [rdx]
     mov [rdi], rsp
+    mov rax, [r8]               /* cr3 value */
+    test rax, rax
+    jz 1f
+    mov cr3, rax
+1:
     mov rsp, rsi
-    // Restore the next task's x87/SSE state.
     fxrstor [rcx]
     pop r15
     pop r14
@@ -349,8 +362,19 @@ switch_context:
 "#
 );
 
+/// Metadata for the fused asm switch (layout MUST match switch_context above).
+#[repr(C)]
+pub struct SwitchMeta {
+    pub cr3: u64,
+    pub tss_rsp0_addr: u64,
+    pub gs_rsp_addr: u64,
+    pub kstack_top: u64,
+    pub _reserved: u64,
+}
+
 extern "C" {
-    fn switch_context(old_rsp: *mut u64, new_rsp: u64, old_fpu: *mut u8, new_fpu: *const u8);
+    fn switch_context(old_rsp: *mut u64, new_rsp: u64, old_fpu: *mut u8, new_fpu: *const u8,
+                      meta: *const SwitchMeta);
 }
 
 // ---- Task bootstrap: first code a freshly scheduled task runs (in ring 0). ----
@@ -616,7 +640,8 @@ fn pick_next(from: usize) -> usize {
 /// Returns after `next` later yields/blocks/exits and this task is rescheduled.
 fn switch_to(next: usize, keep_prev: bool) {
     let me = crate::smp::this_cpu();
-    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
+    let c = me & (MAX_CORES - 1);
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8, SwitchMeta)> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let prev = cur();
@@ -627,39 +652,32 @@ fn switch_to(next: usize, keep_prev: bool) {
             rq_enqueue_locked(prev);
         }
         unsafe {
-            CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
-            let (new_cr3, new_pcid) = if next == 0 {
-                (IDLE_CR3[me & (MAX_CORES - 1)], 0u16)
+            CUR_BY_CORE[c] = next;
+            let (new_cr3, new_pcid, ntop) = if next == 0 {
+                (IDLE_CR3[c], 0u16, 0u64)
             } else {
-                (task(next).cr3, task(next).pcid)
+                let n = task(next);
+                (n.cr3, n.pcid, n.kstack_top)
             };
-            let n = task(next);
-            gdt::set_rsp0_for(me, n.kstack_top);
-            crate::smp::set_syscall_rsp(me, if next == 0 { 0 } else { n.kstack_top });
-            if new_cr3 != 0 {
-                paging::load_cr3_pcid(new_cr3, new_pcid);
-            }
-            let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
-            let old_slot = if prev == 0 {
-                &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
-            } else {
-                &mut task_mut(prev).kctx as *mut u64
+            let meta = SwitchMeta {
+                cr3: if new_cr3 != 0 { paging::cr3_value(new_cr3, new_pcid) } else { 0 },
+                tss_rsp0_addr: gdt::tss_rsp0_addr(me),
+                gs_rsp_addr: crate::smp::gs_rsp_addr(me),
+                kstack_top: ntop,
+                _reserved: 0,
             };
-            let old_fpu = if prev == 0 {
-                &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
-            } else {
-                &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
-            };
-            let new_fpu = if next == 0 {
-                &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
-            } else {
-                &task(next).fpu as *const FpuArea as *const u8
-            };
-            switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
+            let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
+            let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }
+                           else { &mut task_mut(prev).kctx as *mut u64 };
+            let old_fpu = if prev == 0 { &mut IDLE_FPU[c] as *mut FpuArea as *mut u8 }
+                          else { &mut task_mut(prev).fpu as *mut FpuArea as *mut u8 };
+            let new_fpu = if next == 0 { &IDLE_FPU[c] as *const FpuArea as *const u8 }
+                          else { &task(next).fpu as *const FpuArea as *const u8 };
+            switch = Some((old_slot, new_rsp, old_fpu, new_fpu, meta));
         }
     }
-    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
-        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu, &meta) };
     }
 }
 
@@ -670,7 +688,8 @@ fn switch_to(next: usize, keep_prev: bool) {
 /// RUNNABLE, is re-enqueued so yield/preemption never lose it.
 pub fn schedule() {
     let me = crate::smp::this_cpu();
-    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
+    let c = me & (MAX_CORES - 1);
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8, SwitchMeta)> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let prev = cur();
@@ -683,44 +702,37 @@ pub fn schedule() {
         let next = pick_next(prev);
         if next != prev {
             unsafe {
-                CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
+                CUR_BY_CORE[c] = next;
                 // Idle (task 0) uses this core's saved idle CR3, NOT TASKS[0].cr3:
                 // TASKS[0].cr3 is only meaningful on the BSP (set by run()); on an
                 // AP it is 0, and loading CR3=0 would fault. Each core has its own
                 // idle address space recorded in IDLE_CR3.
-                let (new_cr3, new_pcid) = if next == 0 {
-                    (IDLE_CR3[me & (MAX_CORES - 1)], 0u16)
+                let (new_cr3, new_pcid, ntop) = if next == 0 {
+                    (IDLE_CR3[c], 0u16, 0u64)
                 } else {
-                    (task(next).cr3, task(next).pcid)
+                    let n = task(next);
+                    (n.cr3, n.pcid, n.kstack_top)
                 };
-                let n = task(next);
-                gdt::set_rsp0_for(me, n.kstack_top);
-                crate::smp::set_syscall_rsp(me, if next == 0 { 0 } else { n.kstack_top });
-                if new_cr3 != 0 {
-                    paging::load_cr3_pcid(new_cr3, new_pcid);
-                }
-                let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
-                let old_slot = if prev == 0 {
-                    &mut IDLE_KCTX[me & (MAX_CORES - 1)] as *mut u64
-                } else {
-                    &mut task_mut(prev).kctx as *mut u64
+                let meta = SwitchMeta {
+                    cr3: if new_cr3 != 0 { paging::cr3_value(new_cr3, new_pcid) } else { 0 },
+                    tss_rsp0_addr: gdt::tss_rsp0_addr(me),
+                    gs_rsp_addr: crate::smp::gs_rsp_addr(me),
+                    kstack_top: ntop,
+                    _reserved: 0,
                 };
-                let old_fpu = if prev == 0 {
-                    &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
-                } else {
-                    &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
-                };
-                let new_fpu = if next == 0 {
-                    &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
-                } else {
-                    &task(next).fpu as *const FpuArea as *const u8
-                };
-                switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
+                let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
+                let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }
+                               else { &mut task_mut(prev).kctx as *mut u64 };
+                let old_fpu = if prev == 0 { &mut IDLE_FPU[c] as *mut FpuArea as *mut u8 }
+                              else { &mut task_mut(prev).fpu as *mut FpuArea as *mut u8 };
+                let new_fpu = if next == 0 { &IDLE_FPU[c] as *const FpuArea as *const u8 }
+                              else { &task(next).fpu as *const FpuArea as *const u8 };
+                switch = Some((old_slot, new_rsp, old_fpu, new_fpu, meta));
             }
         }
     }
-    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
-        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu, &meta) };
     }
 }
 

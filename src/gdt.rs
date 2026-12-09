@@ -46,6 +46,13 @@ fn tss_base_for(core: usize) -> u64 {
     unsafe { &raw const TSS[core] as u64 }
 }
 
+/// Address of `core`'s TSS.rsp0 field — used by the asm switch fastpath to store
+/// the incoming task's kernel stack top inline (avoiding a C call per switch).
+#[inline]
+pub fn tss_rsp0_addr(core: usize) -> u64 {
+    tss_base_for(core & (MAX_CPUS - 1)) + 4
+}
+
 /// Selector of `core`'s TSS descriptor.
 #[inline]
 pub fn tss_sel(core: usize) -> u16 {
