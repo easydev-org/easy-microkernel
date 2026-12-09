@@ -6,6 +6,7 @@
  */
 #define SYS_EXIT 2
 #define SYS_YIELD 52
+#define SYS_DISABLE_FPU 67
 
 static inline long sc1(long n) {
     long ret;
@@ -21,12 +22,14 @@ static inline unsigned long long rdtsc(void) {
 #define N 1000
 #ifdef PEER
 long _start(void) {
+    sc1(SYS_DISABLE_FPU);
     for (int i = 0; i < N; i++) sc1(SYS_YIELD);
     sc1(SYS_EXIT);
     for (;;) {}
 }
 #else
 long _start(void) {
+    sc1(SYS_DISABLE_FPU);
     unsigned long long t0 = rdtsc();
     for (int i = 0; i < N; i++) sc1(SYS_YIELD);
     unsigned long long t1 = rdtsc();
