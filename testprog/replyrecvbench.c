@@ -13,6 +13,7 @@
 #define SYS_RECV       11
 #define SYS_CALL       58
 #define SYS_REPLY_RECV 66
+#define SYS_DISABLE_FPU 67
 
 static inline long sc3(long n, long a, long b, long c) {
     long ret;
@@ -37,6 +38,7 @@ static inline unsigned long long rdtsc(void) {
 
 #ifdef SERVER
 long _start(void) {
+    sc1(SYS_DISABLE_FPU, 0);                 /* match sel4bench: FPU off */
     long w = sc1(SYS_RECV, REQ_EP);          /* first request */
     for (;;) {
         if (w == 0xDEAD) break;
@@ -48,6 +50,7 @@ long _start(void) {
 }
 #else
 long _start(void) {
+    sc1(SYS_DISABLE_FPU, 0);                 /* match sel4bench: FPU off */
     unsigned long long t0 = rdtsc();
     for (int i = 0; i < N; i++) {
         sc3(SYS_CALL, REQ_EP, REP_EP, (long)i);

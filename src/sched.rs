@@ -50,6 +50,11 @@ pub struct Task {
     pub kctx: u64, // saved kernel RSP while switched out
     pub entry: u64,
     pub user_rsp: u64,
+    /// seL4 `seL4_TCBFlag_fpuDisabled`: when true this task is not allowed to use
+    /// the FPU, so the switch skips FXSAVE/FXRSTOR for it (like seL4). Set by a
+    /// task on itself at start (the fair-IPC benchmark does this, matching
+    /// sel4bench, whose default Call/ReplyRecv threads have FPU disabled).
+    pub fpu_disabled: bool,
     pub caps: CapTable,
     // blocking state
     pub blk_ep: u64,
@@ -113,6 +118,7 @@ impl Task {
             kctx: 0,
             entry: 0,
             user_rsp: 0,
+            fpu_disabled: false,
             caps: CapTable::new(),
             blk_ep: 0,
             blk_kind: 0,
@@ -343,7 +349,11 @@ switch_context:
     mov [rax], r9               /* gs:[8] = kstack top (syscall entry stack) */
     mov rax, [r8 + 8]           /* tss_rsp0 addr */
     mov [rax], r9               /* TSS.rsp0 = kstack top (int-trap stack) */
+    /* Skip FXSAVE if prev task has FPU disabled (meta bit0). */
+    test qword ptr [r8 + 32], 1
+    jnz 5f
     fxsave [rdx]
+5:
     mov [rdi], rsp
     mov rax, [r8]               /* cr3 value */
     test rax, rax
@@ -351,7 +361,11 @@ switch_context:
     mov cr3, rax
 1:
     mov rsp, rsi
+    /* Skip FXRSTOR if next task has FPU disabled (meta bit1). */
+    test qword ptr [r8 + 32], 2
+    jnz 6f
     fxrstor [rcx]
+6:
     pop r15
     pop r14
     pop r13
@@ -369,7 +383,8 @@ pub struct SwitchMeta {
     pub tss_rsp0_addr: u64,
     pub gs_rsp_addr: u64,
     pub kstack_top: u64,
-    pub _reserved: u64,
+    /// bit0 = skip FXSAVE (prev FPU-disabled), bit1 = skip FXRSTOR (next FPU-disabled).
+    pub fpu_flags: u64,
 }
 
 extern "C" {
@@ -664,7 +679,8 @@ fn switch_to(next: usize, keep_prev: bool) {
                 tss_rsp0_addr: gdt::tss_rsp0_addr(me),
                 gs_rsp_addr: crate::smp::gs_rsp_addr(me),
                 kstack_top: ntop,
-                _reserved: 0,
+                fpu_flags: (if prev != 0 && task(prev).fpu_disabled { 1 } else { 0 })
+                         | (if next != 0 && task(next).fpu_disabled { 2 } else { 0 }),
             };
             let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
             let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }
@@ -718,7 +734,8 @@ pub fn schedule() {
                     tss_rsp0_addr: gdt::tss_rsp0_addr(me),
                     gs_rsp_addr: crate::smp::gs_rsp_addr(me),
                     kstack_top: ntop,
-                    _reserved: 0,
+                    fpu_flags: (if prev != 0 && task(prev).fpu_disabled { 1 } else { 0 })
+                             | (if next != 0 && task(next).fpu_disabled { 2 } else { 0 }),
                 };
                 let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
                 let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }

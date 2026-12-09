@@ -169,6 +169,7 @@ pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received messag
 pub const SYS_SET_PRIORITY: u64 = 88; // set task rdi's scheduling priority to rsi (0 = highest)
 pub const SYS_REPLY: u64 = 89; // reply to the caller of the last Call via the one-shot reply binding (rdi = word)
 pub const SYS_REPLY_RECV: u64 = 66; // seL4 ReplyRecv: reply to caller + recv next on ep, atomically (rdi=ep, rsi=word)
+pub const SYS_DISABLE_FPU: u64 = 67; // seL4_TCBFlag_fpuDisabled: disallow FPU for the caller -> switch skips FXSAVE/FXRSTOR
 pub const SYS_UNTYPED_CREATE: u64 = 90; // create untyped memory of rdi pages -> cap slot (READ|WRITE|GRANT on the region)
 pub const SYS_UNTYPED_RETYPE: u64 = 91; // rdi = untyped cap slot, rsi = byte offset -> new Frame cap slot
 pub const SYS_MAP_FRAME: u64 = 92; // rdi = Frame cap slot -> map it into caller, return VA
@@ -1063,6 +1064,12 @@ fn syscall(f: &mut TrapFrame) {
         SYS_REPLY_RECV => {
             // seL4 ReplyRecv: reply to caller (rdx=word) + receive next on ep (rdi).
             sched::reply_recv(tid, f.rdi, f.rdx, 1)
+        }
+        SYS_DISABLE_FPU => {
+            // seL4_TCBFlag_fpuDisabled for the caller: subsequent switches skip its
+            // FXSAVE/FXRSTOR (like sel4bench's default IPC threads). Returns 0.
+            unsafe { sched::task_mut_ref(tid).fpu_disabled = true; }
+            0
         }
         SYS_UNTYPED_CREATE => {
             // rdi = pages. Create untyped memory; install a cap in the caller.
