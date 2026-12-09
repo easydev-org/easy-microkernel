@@ -13,6 +13,7 @@ mod clock;
 mod cpu;
 mod sync;
 mod elf;
+mod fdt;
 mod gdt;
 mod heap;
 mod idt;
@@ -92,6 +93,30 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pmm::report();
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");
+
+    // Device-tree platform config: parse a synthetic DTB and discover the
+    // virtio-mmio window from it (device-tree-driven discovery, vs build-time
+    // constants). On this x86 microvm there is no real DTB (ACPI/PVH), so the
+    // parser is exercised against a hand-built blob with the same structure a
+    // bootloader would supply on a DTB platform.
+    {
+        let dtb = build_test_dtb();
+        let mut nodes = [fdt::FdtNode { compatible: [0; 32], compat_len: 0, base: 0, size: 0 }; 4];
+        let n = fdt::find_compatible(&dtb, "virtio,mmio", &mut nodes);
+        serial::write_str("[mk]   fdt: virtio,mmio nodes=");
+        serial::write_u32(n as u32);
+        if n > 0 {
+            serial::write_str(" base=0x");
+            serial::write_hex(nodes[0].base);
+            serial::write_str(" size=0x");
+            serial::write_hex(nodes[0].size);
+        }
+        serial::write_str("\n");
+        pass(
+            n >= 1 && nodes[0].base == 0x0a00_0000 && nodes[0].size == 0x200,
+            "device-tree platform: FDT parser discovered a virtio,mmio window (base/size) from the tree",
+        );
+    }
 
     let a = pmm::alloc_frame();
     let b = pmm::alloc_frame();
@@ -2204,6 +2229,70 @@ extern "C" {
 }
 
 /// Spawn the ring-3 blk driver; returns its shared disk data page object id.
+/// Build a minimal but valid flattened device tree (DTB) for the parser test: a
+/// root node containing a `virtio,mmio@a000000` node with compatible="virtio,mmio"
+/// and reg=<0x0a000000 0x200>. Layout: 40-byte header, mem-reservation block
+/// (16 bytes, terminator), struct block, strings block.
+fn build_test_dtb() -> [u8; 512] {
+    let mut b = [0u8; 512];
+    // ---- header (40 bytes) ----
+    let be32 = |b: &mut [u8; 512], o: usize, v: u32| {
+        b[o] = (v >> 24) as u8; b[o+1] = (v >> 16) as u8; b[o+2] = (v >> 8) as u8; b[o+3] = v as u8;
+    };
+    // strings block content: "compatible\0reg\0" placed after struct+rsvmap.
+    // We'll lay out: header(0..40), rsvmap(40..56), struct(56..), strings after.
+    let off_rsvmap = 40usize;
+    let off_struct = 56usize;
+
+    // struct block
+    let mut s = [0u8; 256];
+    let mut w = 0usize;
+    let tok = |s: &mut [u8;256], w: &mut usize, v: u32| { s[*w]=(v>>24)as u8; s[*w+1]=(v>>16)as u8; s[*w+2]=(v>>8)as u8; s[*w+3]=v as u8; *w+=4; };
+    // BEGIN_NODE root: name "\0"
+    tok(&mut s, &mut w, 0x0000_0001); s[w]=0; w+=1; while w%4!=0 { s[w]=0; w+=1; }
+    // child BEGIN_NODE "virtio@a000000\0"
+    tok(&mut s, &mut w, 0x0000_0001);
+    let name = b"virtio@a000000\0";
+    for &c in name { s[w]=c; w+=1; } while w%4!=0 { s[w]=0; w+=1; }
+    // prop compatible="virtio,mmio"  (nameoff points into strings: 0)
+    let compat = b"virtio,mmio\0";
+    tok(&mut s, &mut w, 0x0000_0003);
+    tok(&mut s, &mut w, compat.len() as u32); // len
+    tok(&mut s, &mut w, 0);                   // nameoff=0 -> "compatible"
+    for &c in compat { s[w]=c; w+=1; } while w%4!=0 { s[w]=0; w+=1; }
+    // prop reg = <0x0a000000 0x200> as 2 cells base + 2 cells size
+    tok(&mut s, &mut w, 0x0000_0003);
+    tok(&mut s, &mut w, 16);                    // len
+    tok(&mut s, &mut w, 11);                    // nameoff=11 -> "reg" (after "compatible\0")
+    tok(&mut s, &mut w, 0x0000_0000);           // base hi
+    tok(&mut s, &mut w, 0x0a00_0000);           // base lo
+    tok(&mut s, &mut w, 0x0000_0000);           // size hi
+    tok(&mut s, &mut w, 0x0000_0200);           // size lo
+    // END_NODE child, END_NODE root, END
+    tok(&mut s, &mut w, 0x0000_0002);
+    tok(&mut s, &mut w, 0x0000_0002);
+    tok(&mut s, &mut w, 0x0000_0004);
+    let struct_len = w;
+
+    let off_strings = off_struct + struct_len;
+    // copy struct into b
+    b[off_struct..off_struct+struct_len].copy_from_slice(&s[..struct_len]);
+    // strings block: "compatible\0reg\0" (nameoff 0 = "compatible", 11 = "reg")
+    let mut so = off_strings;
+    for &c in b"compatible\0reg\0" { b[so]=c; so+=1; }
+    let total = so;
+
+    // header
+    be32(&mut b, 0, 0xd00d_feed);
+    be32(&mut b, 4, total as u32);
+    be32(&mut b, 8, off_struct as u32);
+    be32(&mut b, 12, off_strings as u32);
+    be32(&mut b, 16, off_rsvmap as u32);
+    be32(&mut b, 20, 17); // version
+    be32(&mut b, 24, 16); // last_comp_version
+    b
+}
+
 fn spawn_blkdriver() -> Option<u64> {
     let drv_img = unsafe {
         let s = &_binary_build_blkdriver_elf_start as *const u8;
