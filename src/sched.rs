@@ -2125,6 +2125,7 @@ pub fn run() {
         task_mut(0).state = ST_RUNNABLE;
         task_mut(0).cr3 = boot_cr3;
         task_mut(0).kstack_top = boot_rsp;
+        task_mut(0).fpu_disabled = true; // idle never uses FPU -> skip FXSAVE/FXRSTOR
         CUR_BY_CORE[me & (MAX_CORES - 1)] = 0;
         IDLE_CR3[me & (MAX_CORES - 1)] = boot_cr3;
         CURRENT = 0;
