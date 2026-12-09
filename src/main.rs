@@ -582,7 +582,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     sched::run();
 
     // Back in the boot context after all user tasks finished.
-    pass(idt::SYSCALLS.load(core::sync::atomic::Ordering::SeqCst) >= 4, "multiple syscalls serviced");
+    pass(idt::syscall_count() >= 4, "multiple syscalls serviced");
     pass(
         sched::CAPS_TRANSFERRED.load(core::sync::atomic::Ordering::SeqCst) >= 1,
         "receiver gained a transferred capability via IPC",

@@ -100,7 +100,21 @@ pub static UNTYPED_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 pub static TCB_SC_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// VSpace-as-first-class-object test.
 pub static VSPACE_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
+/// Per-CPU syscall counts (plain, lock-free): each core increments ONLY its own
+/// slot, so no atomic RMW / lock prefix is needed on the syscall hot path (the
+/// global `SYSCALLS` atomic's `lock xadd` cost ~10-25 cycles/syscall). Read via
+/// `syscall_count()`, which sums the slots.
+pub static mut SYSCALLS_PERCPU: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
+#[inline]
+pub fn bump_syscall() {
+    let me = crate::smp::this_cpu() & (crate::smp::MAX_CPUS - 1);
+    unsafe { SYSCALLS_PERCPU[me] = SYSCALLS_PERCPU[me].wrapping_add(1); }
+}
+pub fn syscall_count() -> u64 {
+    let mut n = 0u64;
+    for i in 0..crate::smp::MAX_CPUS { unsafe { n = n.wrapping_add(SYSCALLS_PERCPU[i]); } }
+    n
+}
 pub static LAST_FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 
 // Syscall numbers.
@@ -287,7 +301,9 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
 fn syscall(f: &mut TrapFrame) {
     // Relaxed: this is a statistics counter on the hot path; it needs no ordering
     // relative to other memory ops (SeqCst here just slowed every syscall).
-    SYSCALLS.fetch_add(1, Ordering::Relaxed);
+    // Per-CPU non-atomic counter: each core bumps only its own slot, so this is
+    // a plain store (no `lock xadd`), removing ~10-25 cycles from every syscall.
+    bump_syscall();
     let tid = sched::cur_tid();
     let num = f.rax;
     let ret: u64 = match num {
