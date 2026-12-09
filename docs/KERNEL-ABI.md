@@ -567,3 +567,12 @@ capability-native shell. New functionality is added here, not in the kernel.
   testing, **not formal verification** — the seL4-grade machine-checked proof is
   out of scope (it needs an Isabelle model of the whole kernel). Remaining:
   long-duration soak, more fault classes, and a cap-isolation security review.
+
+## Known-fixed: intermittent kernel #GP during benchmarks
+
+An intermittent kernel-mode `#GP` (err 0x18, `ss=0` in the dumped frame) that
+appeared on some CI runs right after the syscall benchmarks was traced to the
+fused-asm switch writing `TSS.rsp0 = 0` when switching to the idle task; an
+interrupt taken in idle then used kernel stack 0 and corrupted its frame. Fixed
+by using the idle task's real kernel stack top (`task(0).kstack_top`, the boot
+stack) in both switch sites. Verified green on repeated CI runs and 101 PASS ×3.
