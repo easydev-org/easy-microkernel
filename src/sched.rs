@@ -150,18 +150,28 @@ impl Task {
 /// but each TCB's memory is untyped-backed, matching the seL4 model where the
 /// root task retypes untyped into TCB objects.
 pub static mut TASKS: [*mut Task; MAX_TASKS] = [core::ptr::null_mut(); MAX_TASKS];
+
+/// Physical base of each slot's TCB backing memory (carved from PMM/untyped).
+static mut TCB_PHYS: [u64; MAX_TASKS] = [0; MAX_TASKS];
+const TCB_FRAMES: usize =
+    (core::mem::size_of::<Task>() + crate::pmm::FRAME_SIZE - 1) / crate::pmm::FRAME_SIZE;
 pub static mut CURRENT: usize = 0;
 
 /// Return `*mut Task` for slot `i`, allocating (from the heap/untyped) on first
 /// use. Returns null on allocation failure.
 fn ensure_task(i: usize) -> *mut Task {
     unsafe {
-        let slot = &mut TASKS[i];
-        if slot.is_null() {
-            let b = alloc::boxed::Box::new(Task::new());
-            *slot = alloc::boxed::Box::into_raw(b);
+        if TASKS[i].is_null() {
+            let phys = match crate::pmm::alloc_contiguous(TCB_FRAMES) {
+                Some(p) => p,
+                None => return core::ptr::null_mut(),
+            };
+            let t = phys as *mut Task;
+            core::ptr::write(t, Task::new());
+            TCB_PHYS[i] = phys;
+            TASKS[i] = t;
         }
-        *slot
+        TASKS[i]
     }
 }
 

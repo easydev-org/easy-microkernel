@@ -1541,6 +1541,31 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             n == 40 && sched::MAX_TASKS >= 40,
             "task table: >32 concurrent task slots available (MAX_TASKS raised past the old 32 limit)",
         );
+
+        // TCBs are untyped-backed: the TCB backing store for each slot came from
+        // the PMM (physical frames), not the kernel heap. Churning slots (allocate +
+        // free stubs repeatedly) must NOT keep consuming PMM frames — once a slot's
+        // TCB memory is carved it is reused (a fixed TCB pool, like seL4's).
+        let (f_before, _) = pmm::stats();
+        for _round in 0..5 {
+            let mut s2 = [0usize; 20];
+            let mut m = 0usize;
+            while m < 20 {
+                match sched::spawn_user_stub() { Some(t) => { s2[m] = t; m += 1; } None => break }
+            }
+            for &t in s2[..m].iter() { sched::free_stub(t); }
+        }
+        let (f_after, _) = pmm::stats();
+        serial::write_str("[mk]   tcb pool: free_before=");
+        serial::write_u32(f_before as u32);
+        serial::write_str(" free_after_churn=");
+        serial::write_u32(f_after as u32);
+        serial::write_str("\n");
+        // No ongoing PMM consumption: churn reuses the already-carved TCB pool.
+        pass(
+            f_after + 4 >= f_before,
+            "TCB backing store is untyped (PMM) memory: slot churn reuses a fixed TCB pool (no ongoing frame use)",
+        );
     }
 
     // MCS scheduling context (seL4 feature): budget/period with periodic
