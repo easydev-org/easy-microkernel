@@ -50,6 +50,7 @@ pub struct Task {
     pub kctx: u64, // saved kernel RSP while switched out
     pub entry: u64,
     pub user_rsp: u64,
+    pub start_arg: u64,
     /// seL4 `seL4_TCBFlag_fpuDisabled`: when true this task is not allowed to use
     /// the FPU, so the switch skips FXSAVE/FXRSTOR for it (like seL4). Set by a
     /// task on itself at start (the fair-IPC benchmark does this, matching
@@ -118,6 +119,7 @@ impl Task {
             kctx: 0,
             entry: 0,
             user_rsp: 0,
+            start_arg: 0,
             fpu_disabled: false,
             caps: CapTable::new(),
             blk_ep: 0,
@@ -321,9 +323,8 @@ pub static TASKS_EXITED: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 pub static LAST_RECV_TRANSFER_OK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-pub fn is_active() -> bool {
-    SCHED_ACTIVE.load(Ordering::Relaxed)
-}
+pub fn is_active() -> bool { SCHED_ACTIVE.load(Ordering::Relaxed) }
+pub fn activate() { SCHED_ACTIVE.store(true, Ordering::Relaxed); }
 
 global_asm!(
     r#"
@@ -407,15 +408,12 @@ pub extern "C" fn task_bootstrap() -> ! {
         AP_USER_OK.store(true, Ordering::SeqCst);
     }
     let me = cur();
-    let (cr3, entry, user_rsp) = {
-        let t = task(me);
-        (t.cr3, t.entry, t.user_rsp)
-    };
+    let (cr3, entry, user_rsp, start_arg) = { let t = task(me); (t.cr3, t.entry, t.user_rsp, t.start_arg) };
     // Record that a user task is entering ring-3, and on which core.
     if crate::smp::this_cpu() != 0 {
         AP_USER_OK.store(true, Ordering::SeqCst);
     }
-    unsafe { user::enter_user_iretq(cr3, entry, user_rsp) }
+    unsafe { user::enter_user_iretq(cr3, entry, user_rsp, start_arg) }
 }
 
 fn cur() -> usize {
@@ -1732,7 +1730,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     rq_enqueue_locked(tid);
     Some(tid)
 }
-
+pub fn spawn_with_arg(image: &[u8], start_arg: u64) -> Option<usize> { let tid = spawn(image)?; task_mut(tid).start_arg = start_arg; Some(tid) }
 /// Grant a capability to a task's table (used at spawn for initial caps).
 pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option<usize> {
     task_mut(tid).caps.mint(kind, rights, badge)
@@ -2299,20 +2297,17 @@ pub unsafe fn ap_prepare(core: usize, tid: usize, kstack_top: u64) {
     gdt::set_rsp0_for(core, kstack_top);
     AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
 }
-pub unsafe fn ap_enter(cr3: u64, pcid: u16, entry: u64, user_rsp: u64) -> ! { paging::load_cr3_pcid(cr3, pcid); user::enter_user_iretq(cr3, entry, user_rsp) }
+pub unsafe fn ap_enter(cr3: u64, pcid: u16, entry: u64, user_rsp: u64, start_arg: u64) -> ! { paging::load_cr3_pcid(cr3, pcid); user::enter_user_iretq(cr3, entry, user_rsp, start_arg) }
 pub fn run_task_on_core(core: usize, tid: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
-    let (cr3, pcid, entry, user_rsp, kstack_top) = {
-        let n = task(tid);
-        (n.cr3, n.pcid, n.entry, n.user_rsp, n.kstack_top)
-    };
+    let (cr3, pcid, entry, user_rsp, kstack_top, start_arg) = { let n = task(tid); (n.cr3, n.pcid, n.entry, n.user_rsp, n.kstack_top, n.start_arg) };
     unsafe {
         CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
         gdt::set_rsp0_for(core, kstack_top);
         paging::load_cr3_pcid(cr3, pcid);
     }
     AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
-    unsafe { user::enter_user_iretq(cr3, entry, user_rsp) }
+    unsafe { user::enter_user_iretq(cr3, entry, user_rsp, start_arg) }
 }
 
 pub fn ap_sched_init(core: usize) {

@@ -268,6 +268,26 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 pass(smp::cores_active() >= 2, "multiple cores executing in parallel (per-core work counters)");
 
                 {
+                    let mc = unsafe { core::slice::from_raw_parts(
+                        &_binary_build_mcbench_elf_start as *const u8,
+                        &_binary_build_mcbench_elf_end as *const u8 as usize - &_binary_build_mcbench_elf_start as *const u8 as usize) };
+                    let mut ap_cores=[0usize;8]; let mut nap=0;
+                    for c in 1..smp::MAX_CPUS { if smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst)>c-1 {ap_cores[nap]=c;nap+=1;} }
+                    let np=nap.min(3); let mut cl:[Option<usize>;4]=[None;4];
+                    for k in 0..np {
+                        let core=ap_cores[k] as u8;
+                        let req=(60u64+2*k as u64); let rep=(61u64+2*k as u64);
+                        let sa=(1u64<<40)|(req<<20)|rep; let ca=(req<<20)|rep;
+                        if let Some(sr)=sched::spawn_with_arg(mc,sa){ sched::give_cap(sr,ObjKind::Endpoint(req),Rights::RECV,0); sched::give_cap(sr,ObjKind::Endpoint(rep),Rights::SEND,0); sched::set_pref_cpu(sr,core); }
+                        if let Some(c)=sched::spawn_with_arg(mc,ca){ sched::give_cap(c,ObjKind::Endpoint(req),Rights::SEND,0); sched::give_cap(c,ObjKind::Endpoint(rep),Rights::RECV,0); sched::set_pref_cpu(c,core); cl[k]=Some(c); }
+                    }
+                    sched::activate();
+                    for _ in 0..30_000_000_000u64 { let mut d=true; for k in 0..np { if let Some(c)=cl[k]{let st=sched::task_ref(c).state; if st!=sched::ST_DEAD&&st!=sched::ST_UNUSED{d=false;break;}}} if d{break;} core::hint::spin_loop(); }
+                    for k in 0..np { if let Some(c)=cl[k] { serial::write_str("[mk]   mcpair core="); serial::write_u32(ap_cores[k] as u32); serial::write_str(" cycles/op="); serial::write_u64(sched::task_exit_code(c) as u64); serial::write_str("\n"); } }
+                    serial::write_str("[mk]   mcpairs="); serial::write_u32(np as u32); serial::write_str("\n");
+                }
+
+                {
                     let img = unsafe {
                         let s = &_binary_build_apworker_elf_start as *const u8;
                         let e = &_binary_build_apworker_elf_end as *const u8;
@@ -2412,6 +2432,8 @@ extern "C" {
     static _binary_build_p3child_elf_start: u8;
     static _binary_build_p3child_elf_end: u8;
     static _binary_build_apworker_elf_start: u8;
+    static _binary_build_mcbench_elf_start: u8;
+    static _binary_build_mcbench_elf_end: u8;
     static _binary_build_apworker_elf_end: u8;
     static _binary_build_fputest_elf_start: u8;
     static _binary_build_fputest_elf_end: u8;

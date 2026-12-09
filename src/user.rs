@@ -24,7 +24,7 @@ const USER_STACK_PAGES: u64 = 4;
 extern "C" {
     /// Enter ring 3 at `entry` with user stack `stack_top`, using the current
     /// kernel stack (already set as TSS.rsp0 by the scheduler).
-    pub fn enter_user_iretq(pml4: u64, entry: u64, stack_top: u64) -> !;
+    pub fn enter_user_iretq(pml4: u64, entry: u64, stack_top: u64, start_arg: u64) -> !;
 }
 
 core::arch::global_asm!(
@@ -32,6 +32,7 @@ core::arch::global_asm!(
     .section .text
     .global enter_user_iretq
 enter_user_iretq:
+    mov rdi, rcx
     // CR3 is already loaded (with its PCID tag) by the scheduler / caller before
     // this point. Writing it again here would flush the TLB and drop the PCID,
     // re-introducing the per-switch page-walk cost. rdi (pml4) is kept only for

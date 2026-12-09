@@ -157,6 +157,9 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/replyrecvbench_srv.elf" replyrecvbench.c
 ld -r -b binary -o "$OUT/replyrecvbench_elf.o" "$OUT/replyrecvbench.elf"
 ld -r -b binary -o "$OUT/replyrecvbench_srv_elf.o" "$OUT/replyrecvbench_srv.elf"
+
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -Wl,-Ttext-segment=0x8000000000 -o "$OUT/mcbench.elf" mcbench.c
+ld -r -b binary -o "$OUT/mcbench_elf.o" "$OUT/mcbench.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
