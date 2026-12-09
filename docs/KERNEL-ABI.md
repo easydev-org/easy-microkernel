@@ -578,3 +578,14 @@ fused-asm switch writing `TSS.rsp0 = 0` when switching to the idle task; an
 interrupt taken in idle then used kernel stack 0 and corrupted its frame. Fixed
 by using the idle task's real kernel stack top (`task(0).kstack_top`, the boot
 stack) in both switch sites. Verified green on repeated CI runs and 101 PASS ×3.
+
+## Interrupt-atomic context switch (reliability fix)
+
+`switch_context` now saves RFLAGS and disables interrupts across the TSS.rsp0
+write + CR3 write + stack swap, restoring the incoming task's saved RFLAGS on
+resume. This fixes the root cause of the intermittent kernel #GP (err=0x18, ss=0)
+seen on some CI runs: the old code updated the incoming task's TSS.rsp0 while
+still on the outgoing task's stack with interrupts enabled, so a timer firing in
+that window built its frame on the wrong stack. Cost ~70 cycles/round-trip
+(popfq serialization) but removes a genuine correctness race; 0 kernel halts in
+21 local runs and repeated green CI.
