@@ -111,6 +111,15 @@ isr_timer:
     pushq $0x20         /* vector 32 (IRQ0 remapped) */
     jmp isr_common
 
+/* #NM (vector 7): device-not-available — first FPU use after a lazy switch.
+ * The FPU-save area is deliberately NOT saved here (the task hasn't modified
+ * its state yet); we just clear CR0.TS and load the task's saved state. */
+    .global isr_nm
+isr_nm:
+    pushq $0            /* no error code */
+    pushq $7
+    jmp isr_common
+
 isr_common:
     pushq %rax
     pushq %rbx
