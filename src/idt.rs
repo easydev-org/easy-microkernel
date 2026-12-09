@@ -274,6 +274,16 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)); }
             serial::write_str(" cr3=");
             serial::write_hex(cr3);
+            // Full frame dump so a kernel-mode #GP (rare/intermittent) can be
+            // diagnosed: esp. rsp/ss catch a corrupt iret frame (SS must be 0x1b).
+            serial::write_str(" rsp=");
+            serial::write_hex(f.rsp);
+            serial::write_str(" ss=");
+            serial::write_hex(f.ss);
+            serial::write_str(" rflags=");
+            serial::write_hex(f.rflags);
+            serial::write_str(" rax=");
+            serial::write_hex(f.rax);
             serial::write_str(" (kernel) -> halt\n");
             halt();
         }
