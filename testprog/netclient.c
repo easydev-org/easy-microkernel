@@ -58,7 +58,10 @@ long _start(void) {
      * received frame; give the device a moment by polling several times. */
     long got = 0;
     long saw_any = 0;
-    for (int tries = 0; tries < 4000 && !got; tries++) {
+    // Bounded poll: a handful of round-trips is plenty when the ARP peer is up;
+    // keep it small so a missing reply finishes fast instead of stalling the round
+    // toward the CI boot timeout.
+    for (int tries = 0; tries < 300 && !got; tries++) {
         sc3(SYS_SEND, REQ_EP, -2, -1);
         long len = sc1(SYS_RECV, REP_EP);
         if (len > 0) saw_any = 1;
@@ -67,7 +70,7 @@ long _start(void) {
             unsigned op = (p[20] << 8) | p[21];
             if (et == 0x0806 && op == 0x0002) got = 1;
         } else {
-            volatile int spin = 0; for (int k = 0; k < 2000; k++) spin += k;
+            volatile int spin = 0; for (int k = 0; k < 500; k++) spin += k;
         }
     }
     if (got) sys_log(0xC103);                /* NETCLIENT_GOT_ARP_REPLY */
