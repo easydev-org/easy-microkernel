@@ -197,20 +197,38 @@ rights; `revoke` is recursive over the derivation subtree.
     receiver on the recv endpoint *before* handing off to the caller (so the next
     `Call` hands straight back), and take an already-queued sender inline. This is
     the exact sel4bench server shape; `testprog/replyrecvbench.c` measures it.
-  - **Lazy FPU switch — attempted, reverted (this session).** The kernel uses zero
-    SSE, so a lazy-FPU scheme (save at switch-out only if the task owns the live
-    registers; defer the load via `CR0.TS` + a `#NM` vector-7 handler) was
-    implemented and cut ~100 cycles/switch **locally**. It was **reverted**: it
-    caused a CPU-dependent kernel `#GP` (err `0x18`) on the CI runner only — the
-    signature of a kernel-mode SSE op (Rust lowering `memcpy`/`memset` to SSE)
-    trapping on `CR0.TS`. Doing lazy FPU correctly on this kernel requires either
-    forcing `-mgeneral-regs-only`/soft-float for *all* kernel codegen or wrapping
-    every kernel FPU-capable region in `kernel_fpu_begin/end`; both are larger,
-    riskier changes deferred to a follow-up. FPU save therefore remains eager per
-    switch (~100 cycles), a known remaining cost.
+  - **Lazy FPU switch — attempted, reverted (this session).** A lazy-FPU scheme
+    (save at switch-out only if the task owns the live registers; defer the load
+    via `CR0.TS` + a `#NM` vector-7 handler) cut ~100 cycles/switch **locally**,
+    but **caused a CPU-dependent kernel `#GP` (err `0x18`) on the CI runner only**
+    and was reverted. The exact root cause is not yet pinned (the kernel contains
+    **zero SSE instructions** in either the plain or `-mgeneral-regs-only` build,
+    so the initial "kernel SSE traps on CR0.TS" theory is **wrong** — it is a
+    sysret/return-path interaction that only manifests on the CI CPU). FPU save
+    therefore remains eager per switch (~100 cycles), a known remaining cost to
+    revisit once the fault is understood with full diagnostics.
+  - **Cross-environment check — the gap is genuine, not a virtualisation artifact
+    (this session).** The same `seL4bench` images (`bench/sel4/`) were also run in
+    the **CI runner's nested KVM**, in the *same job graph* as easyos
+    (`run 48256560870`), so both kernels are measured under identical nested-KVM
+    conditions:
+
+    | environment | easyos round-trip | seL4 cross-vspace round-trip | ratio |
+    |---|---|---|---|
+    | bare-metal KVM (Xeon 8336C dev host) | ~3,010 | ~1,271 (691+580) | **2.37×** |
+    | nested-KVM CI runner | ~4,067 | ~1,811 (955+856) | **2.25×** |
+
+    Both kernels slow by ~1.4–1.5× under nested KVM, and the **ratio is roughly
+    stable (~2.3×)** — so the gap is a **genuine kernel-efficiency difference, not
+    an artifact of nested virtualisation**. The data also shows the CR3/EPT tax is
+    real and hits **seL4 too**: under nested KVM its cross-vspace `Call` jumps
+    from ~691 (≈ same-vspace 692) to **955** (vs same-vspace 752) — ~200 cycles of
+    pure EPT/CR3 cost. On bare metal that cost is ~0 for seL4 (PCID retains the
+    TLB); our kernel pays ~234 even on bare metal (our PCID saves only ~110), so
+    part of our CR3 cost is address-space/PCID handling we can still improve.
   - **Conclusion on parity (honest).** With `syscall`/`sysret` + `ReplyRecv`, on
     this identical host the fair Call+Reply round-trip is **~3,015 cycles vs seL4
-    ~1,274 — about 2.4×** (down from ~5× at the start of the session), and the
+    ~1,271 — about 2.4×** (down from ~5× at the start of the session), and the
     isolated `syscall` switch is **~2,340 vs ~600 (~3.9×)**. We **do not claim full
     parity yet**: the residual switch gap is the general, lock-protected,
     MCS-aware scheduler plus eager full-GPR+FPU save per switch where seL4 has a
