@@ -219,7 +219,13 @@ fn ensure_task(i: usize) -> *mut Task {
 // Per-CPU scheduling state (SMP, stage 1). Each core has its own current-task
 // id and idle (boot) context; task placement is pinned by `Task::pref_cpu`.
 const MAX_CORES: usize = 8;
-static mut CUR_BY_CORE: [usize; MAX_CORES] = [0; MAX_CORES];
+/// Cache-line-padded cell: prevents false sharing when each core writes its own
+/// slice of a per-core array. Two adjacent cores' `CUR_BY_CORE[i]` live in the
+/// same 64-byte line without this, so every context switch on core A invalidates
+/// core B's copy — the core source of multi-core slowdown we measured.
+#[repr(C, align(64))]
+pub struct Pad64<T>(pub T);
+static mut CUR_BY_CORE: [Pad64<usize>; MAX_CORES] = [const { Pad64(0) }; MAX_CORES];
 static mut IDLE_KCTX: [u64; MAX_CORES] = [0; MAX_CORES];
 static mut IDLE_FPU: [FpuArea; MAX_CORES] = [const { FpuArea([0; 512]) }; MAX_CORES];
 static mut BOOT_CR3_BY_CORE: [u64; MAX_CORES] = [0; MAX_CORES];
@@ -418,7 +424,7 @@ pub extern "C" fn task_bootstrap() -> ! {
 
 fn cur() -> usize {
     let me = crate::smp::this_cpu();
-    unsafe { CUR_BY_CORE[me & (MAX_CORES - 1)] }
+    unsafe { CUR_BY_CORE[me & (MAX_CORES - 1)].0 }
 }
 
 /// This core's current task id (public accessor for syscall dispatch).
@@ -543,16 +549,17 @@ fn init_task_kstack(t: &mut Task, phys: u64, top: u64) {
 // balances, so there is no 0xFF sentinel anymore.
 const RQ_MAX: usize = MAX_TASKS;
 static mut RQ: [[usize; RQ_MAX]; MAX_CORES] = [[usize::MAX; RQ_MAX]; MAX_CORES];
-static mut RQ_LEN: [usize; MAX_CORES] = [0; MAX_CORES];
+static mut RQ_LEN: [Pad64<usize>; MAX_CORES] = [const { Pad64(0) }; MAX_CORES];
 /// Per-core run-queue length as an atomic, so an idle AP can poll "is there work
 /// for me?" WITHOUT taking the global SCHED lock every iteration (that poll was a
 /// major source of cross-core lock traffic / cache-line bouncing under load).
-/// Updated under SCHED alongside RQ_LEN.
-static RQ_ATOMIC: [core::sync::atomic::AtomicUsize; MAX_CORES] = [
-    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
-    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
-    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
-    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
+/// Updated under SCHED alongside RQ_LEN. Cache-line padded (Pad64) so an idle
+/// core polling its own count doesn't bounce the line against cores enqueueing.
+static RQ_ATOMIC: [Pad64<core::sync::atomic::AtomicUsize>; MAX_CORES] = [
+    const { Pad64(core::sync::atomic::AtomicUsize::new(0)) }, const { Pad64(core::sync::atomic::AtomicUsize::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicUsize::new(0)) }, const { Pad64(core::sync::atomic::AtomicUsize::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicUsize::new(0)) }, const { Pad64(core::sync::atomic::AtomicUsize::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicUsize::new(0)) }, const { Pad64(core::sync::atomic::AtomicUsize::new(0)) },
 ];
 
 /// Push `tid` onto `core`'s ready queue if it is RUNNABLE and not already queued.
@@ -560,12 +567,12 @@ static RQ_ATOMIC: [core::sync::atomic::AtomicUsize; MAX_CORES] = [
 fn rq_push_locked(core: usize, tid: usize) {
     let c = core & (MAX_CORES - 1);
     unsafe {
-        let len = RQ_LEN[c];
+        let len = RQ_LEN[c].0;
         if len >= RQ_MAX { return; }
         for k in 0..len { if RQ[c][k] == tid { return; } }
         RQ[c][len] = tid;
-        RQ_LEN[c] = len + 1;
-        RQ_ATOMIC[c].store(len + 1, Ordering::Release);
+        RQ_LEN[c].0 = len + 1;
+        RQ_ATOMIC[c].0.store(len + 1, Ordering::Release);
     }
 }
 
@@ -574,12 +581,12 @@ fn rq_remove_locked(tid: usize) {
     unsafe {
         for c in 0..MAX_CORES {
             let mut w = 0usize;
-            let len = RQ_LEN[c];
+            let len = RQ_LEN[c].0;
             for r in 0..len {
                 if RQ[c][r] != tid { RQ[c][w] = RQ[c][r]; w += 1; }
             }
-            RQ_LEN[c] = w;
-            RQ_ATOMIC[c].store(w, Ordering::Release);
+            RQ_LEN[c].0 = w;
+            RQ_ATOMIC[c].0.store(w, Ordering::Release);
         }
     }
 }
@@ -588,7 +595,7 @@ fn rq_remove_locked(tid: usize) {
 fn rq_has_runnable_locked(core: usize) -> bool {
     let c = core & (MAX_CORES - 1);
     unsafe {
-        let len = RQ_LEN[c];
+        let len = RQ_LEN[c].0;
         for k in 0..len {
             let tid = RQ[c][k];
             if tid < MAX_TASKS && task(tid).state == ST_RUNNABLE { return true; }
@@ -603,7 +610,7 @@ fn rq_pop_locked(core: usize) -> usize {
     let c = core & (MAX_CORES - 1);
     unsafe {
         loop {
-            let len = RQ_LEN[c];
+            let len = RQ_LEN[c].0;
             if len == 0 { return 0; }
             // Highest priority first (lower prio number = higher priority). Among
             // equal priority, take the oldest (lowest index = FIFO order).
@@ -637,8 +644,8 @@ fn rq_pop_locked(core: usize) -> usize {
             let tid = RQ[c][best];
             // remove index `best` (shift left the tail)
             for k in (best + 1)..len { RQ[c][k - 1] = RQ[c][k]; }
-            RQ_LEN[c] = len - 1;
-            RQ_ATOMIC[c].store(len - 1, Ordering::Release);
+            RQ_LEN[c].0 = len - 1;
+            RQ_ATOMIC[c].0.store(len - 1, Ordering::Release);
             if tid < MAX_TASKS && task(tid).state == ST_RUNNABLE { return tid; }
         }
     }
@@ -684,7 +691,7 @@ fn switch_to(next: usize, keep_prev: bool) {
             rq_enqueue_locked(prev);
         }
         unsafe {
-            CUR_BY_CORE[c] = next;
+            CUR_BY_CORE[c].0 = next;
             let (new_cr3, new_pcid, ntop) = if next == 0 {
                 (IDLE_CR3[c], 0u16, task(0).kstack_top)
             } else {
@@ -735,7 +742,7 @@ pub fn schedule() {
         let next = pick_next(prev);
         if next != prev {
             unsafe {
-                CUR_BY_CORE[c] = next;
+                CUR_BY_CORE[c].0 = next;
                 // Idle (task 0) uses this core's saved idle CR3, NOT TASKS[0].cr3:
                 // TASKS[0].cr3 is only meaningful on the BSP (set by run()); on an
                 // AP it is 0, and loading CR3=0 would fault. Each core has its own
@@ -2129,7 +2136,7 @@ pub fn run() {
         // this is normally empty, but it keeps run() self-consistent).
         {
             let _l = crate::sync::SCHED.lock();
-            for c in 0..MAX_CORES { RQ_LEN[c] = 0; RQ_ATOMIC[c].store(0, Ordering::Release); }
+            for c in 0..MAX_CORES { RQ_LEN[c].0 = 0; RQ_ATOMIC[c].0.store(0, Ordering::Release); }
             for i in 1..MAX_TASKS {
                 if task(i).state == ST_RUNNABLE { rq_enqueue_locked(i); }
             }
@@ -2143,7 +2150,7 @@ pub fn run() {
         task_mut(0).cr3 = boot_cr3;
         task_mut(0).kstack_top = boot_rsp;
         task_mut(0).fpu_disabled = true; // idle never uses FPU -> skip FXSAVE/FXRSTOR
-        CUR_BY_CORE[me & (MAX_CORES - 1)] = 0;
+        CUR_BY_CORE[me & (MAX_CORES - 1)].0 = 0;
         IDLE_CR3[me & (MAX_CORES - 1)] = boot_cr3;
         CURRENT = 0;
     }
@@ -2306,7 +2313,7 @@ pub fn ap_take_task(_core: usize) -> Option<usize> {
 /// switch_context path, so SYS_EXIT returns cleanly to this core's idle context.
 pub fn task_run_info(tid: usize) -> (u64,u64,u64,u64) { let n = task(tid); (n.cr3, n.entry, n.user_rsp, n.kstack_top) }
 pub unsafe fn ap_prepare(core: usize, tid: usize, kstack_top: u64) {
-    CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
+    CUR_BY_CORE[core & (MAX_CORES - 1)].0 = tid;
     gdt::set_rsp0_for(core, kstack_top);
     AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
 }
@@ -2315,7 +2322,7 @@ pub fn run_task_on_core(core: usize, tid: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
     let (cr3, pcid, entry, user_rsp, kstack_top, start_arg) = { let n = task(tid); (n.cr3, n.pcid, n.entry, n.user_rsp, n.kstack_top, n.start_arg) };
     unsafe {
-        CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
+        CUR_BY_CORE[core & (MAX_CORES - 1)].0 = tid;
         gdt::set_rsp0_for(core, kstack_top);
         paging::load_cr3_pcid(cr3, pcid);
     }
@@ -2326,7 +2333,7 @@ pub fn run_task_on_core(core: usize, tid: usize) {
 pub fn ap_sched_init(core: usize) {
     let idle_cr3 = paging::read_cr3();
     unsafe {
-        CUR_BY_CORE[core & (MAX_CORES - 1)] = 0;
+        CUR_BY_CORE[core & (MAX_CORES - 1)].0 = 0;
         IDLE_CR3[core & (MAX_CORES - 1)] = idle_cr3;
         IDLE_KCTX[core & (MAX_CORES - 1)] = 0;
     }
@@ -2359,7 +2366,7 @@ pub fn ap_scheduler_loop(core: usize) -> ! {
         // atomic avoids taking the global SCHED lock every idle poll (a big source
         // of cross-core cache-line bouncing under load). We only take the lock when
         // there is actually work to pick.
-        if RQ_ATOMIC[core].load(Ordering::Acquire) == 0 {
+        if RQ_ATOMIC[core].0.load(Ordering::Acquire) == 0 {
             for _ in 0..8192 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
             continue;
         }
