@@ -128,6 +128,14 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/callbench_srv.elf" callbench.c
 ld -r -b binary -o "$OUT/callbench_elf.o" "$OUT/callbench.elf"
 ld -r -b binary -o "$OUT/callbench_srv_elf.o" "$OUT/callbench_srv.elf"
+
+echo "[testprog] building syscall-fastpath Call+Reply bench"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/syscallbench.elf" syscallbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/syscallbench_srv.elf" syscallbench.c
+ld -r -b binary -o "$OUT/syscallbench_elf.o" "$OUT/syscallbench.elf"
+ld -r -b binary -o "$OUT/syscallbench_srv_elf.o" "$OUT/syscallbench_srv.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"

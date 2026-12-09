@@ -118,11 +118,13 @@ rights; `revoke` is recursive over the derivation subtree.
     | POSIX open+read+close (3 Calls) | ~16,354 (user-space server) | ~3,890 (VFS) |
     | POSIX read-whole-file (1 Call, batched) | **~5,469** | ~3,890 (VFS) |
 
-    Reading: our single-syscall entry is ~2× slower (int 0x80 + full GPR save),
+    Reading: our single-syscall entry is ~2× slower than Linux's `syscall`,
     but our **IPC round-trip is ~2.8× faster** than Linux's `pipe` — the
     microkernel endpoint IPC avoids VFS/fd and does one direct rendezvous+switch,
-    which is the seL4-style fastpath benefit. We are faster than Linux `pipe`,
-    slower than seL4's ~300-500 cycles (we still take int 0x80 + TLB/FPU switch).
+    which is the seL4-style fastpath benefit. We are faster than Linux `pipe`;
+    vs. seL4 measured on this same host, see the exact same-host comparison below
+    (we are ~3.7× slower on the fair Call+Reply round-trip, dominated by the
+    `int 0x80` trap path — seL4 uses `syscall`/`sysret`).
     Reproduce with `testprog/bench_compare.sh` (injects a static benchmark into a
     Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
@@ -131,7 +133,8 @@ rights; `revoke` is recursive over the derivation subtree.
     Current: syscall entry (`int 0x80` + 15 GPR push) ≈ **592** cycles;
     context switch (schedule + CR3 write + FPU save/restore) ≈ **~3,130**;
     naive IPC round-trip (SEND+RECV on each side, 4 syscalls) ≈ **~6,450**;
-    fair seL4-shaped Round-trip (`SYS_CALL`+`SYS_REPLY`, 2 syscalls) ≈ **~4,755**.
+    fair seL4-shaped round-trip (`SYS_CALL`+`SYS_REPLY`, 2 syscalls) ≈ **~4,800**
+    over `int 0x80`, **~3,510** over the `syscall` fastpath (below).
     Controlled experiments: removing the per-switch `fxsave/fxrstor` only moved the
     switch by **~80 cycles**, so FPU save is *not* the bottleneck.
   - **Same-host comparison against seL4 — the decisive evidence (this session).**
@@ -143,10 +146,12 @@ rights; `revoke` is recursive over the derivation subtree.
 
     | operation (same host, cycles) | easyos | seL4 (sel4bench) | ratio |
     |---|---|---|---|
-    | syscall entry (no switch) | ~592 (`int 0x80`) | ~100 (`syscall`/`sysret`) | ~6× |
+    | syscall entry — `int 0x80` | ~592 | — | |
+    | syscall entry — `syscall`/`sysret` | ~180 | ~100 | ~1.8× |
     | context switch (yield) | ~3,130 | ~600 | ~5× |
-    | fair round-trip (Call+Reply, 2 syscalls) | **~4,755** | **~1,274** | **~3.7×** |
-    | naive round-trip (SEND+RECV ×2, 4 syscalls) | ~6,450 | — | — |
+    | fair round-trip — `int 0x80` | ~4,800 | **~1,274** | ~3.8× |
+    | fair round-trip — **`syscall` fastpath** | **~3,510** | **~1,274** | **~2.75×** |
+    | naive round-trip (SEND+RECV ×2, 4 syscalls, int 0x80) | ~6,450 | — | — |
 
     **This corrects an earlier wrong conclusion in this document.** The previous
     text claimed the gap was mostly KVM/CR3 ("a CR3 write is a VM-exit-class
@@ -154,8 +159,8 @@ rights; `revoke` is recursive over the derivation subtree.
     *every* cross-vspace IPC (`Same vspace?=false`) and still costs 690 cycles,
     *identical* to its same-vspace number (690) — because seL4 retains each
     address space's user TLB entries via **PCID**. So CR3 itself is cheap here; the
-    ~5× gap is **our kernel's software cost** (`int 0x80` + 15-GPR push + `iretq`
-    entry/exit path, full GPR+FPU save on switch), not virtualisation.
+    gap is **our kernel's software cost** (entry/exit path, full GPR+FPU save), not
+    virtualisation.
   - **PCID implemented and correct (this session).** Following seL4/Linux, the
     kernel now enables `CR4.PCIDE` on every core, tags each user address space with
     a **monotonic, never-reused PCID** (`Task::pcid`), and writes CR3 with the
@@ -164,17 +169,31 @@ rights; `revoke` is recursive over the derivation subtree.
     TLB refill is *not* the dominant cost (the entry/exit path is). The capability
     flags (`PCID`/`INVPCID`) are cached in atomics at `enable_fpu` and read from the
     cache on the hot path — querying them with `CPUID` per switch is a VM-exit and
-    regressed a first attempt to ~12k cycles/switch. SMP-correct on all runs (see
-    below); PCIDs are never recycled, so a stale tag on another core can never be
-    hit (lookups are PCID-qualified).
-  - **Conclusion on parity (honest).** On this identical host, easyos is **~3.7×
-    slower** than seL4 on the fair Call+Reply round-trip, **~5×** on a raw context
-    switch, and ~6× on syscall entry. We **do not claim seL4 parity**. The remaining
-    gap is dominated by the **`int 0x80`-based trap path** (seL4 uses `syscall`/
-    `sysret`) and the full-GPR save on entry — a `syscall` fastpath is the single
-    highest-value next change. The mechanism set (capabilities, endpoints, untyped,
-    MCS scheduling contexts) is aligned with seL4; the fastpath is not yet tuned to
-    its level.
+    regressed a first attempt to ~12k cycles/switch. PCIDs are never recycled, so a
+    stale tag on another core can never be hit (lookups are PCID-qualified).
+  - **`syscall`/`sysret` fastpath implemented (this session) — the biggest single
+    win.** Userland can now enter the kernel via the `SYSCALL` instruction instead
+    of `int 0x80`. `int 0x80` is a **VM-exit under KVM** (the trap itself cost ~590
+    cycles for a no-op syscall); `syscall`/`sysret` are not, and a no-op syscall
+    now measures **~180 cycles**. The entry stub (`syscall_entry`) reads the
+    kernel stack from a per-CPU `gs:[8]` slot, builds the same `TrapFrame` the
+    `int 0x80` path builds (so the dispatcher is shared, no duplicate logic), and
+    returns via `sysretq`. Requirements handled: `EFER.SCE`, `IA32_STAR` (SYSCALL
+    CS/SS 0x08/0x10, SYSRET basis 0x10 → CS/SS 0x20/0x18 at CPL3), `IA32_LSTAR`,
+    `IA32_FMASK` (clears IF/TF/DF/NT/AC; the stub re-enables IF after saving
+    state), and no `swapgs` (GS base is the kernel per-CPU area permanently; user
+    code never uses GS). Measured effect on the fair Call+Reply round-trip:
+    **~4,800 → ~3,510 cycles (−27%)**, narrowing the same-host gap to seL4 from
+    **~3.8× to ~2.75×**.
+  - **Conclusion on parity (honest).** On this identical host, easyos is now
+    **~2.75×** slower than seL4 on the fair Call+Reply round-trip (down from
+    ~3.8× before the `syscall` fastpath) and **~5×** on a raw yield switch. We
+    **do not claim seL4 parity yet**. The dominant remaining costs are (a) the
+    per-switch path — we save full GPR+FPU and run a general scheduler where seL4
+    has a hand-tuned fastpath, and (b) the timer tick's per-tick `sc_tick` work.
+    The mechanism set (capabilities, endpoints, untyped, MCS scheduling contexts,
+    PCID, syscall fastpath) is now aligned with seL4; the remaining gap is fastpath
+    tuning, not missing mechanisms.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99

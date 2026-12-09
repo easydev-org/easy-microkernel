@@ -155,16 +155,31 @@ pub fn wake_core(core: usize) {
     }
 }
 
-/// Read THIS core's APIC id from its own LAPIC ID register (per-core, reliable
-/// on APs too since the LAPIC page is in the shared kernel page tables).
-static mut GS_CORE: [u64; MAX_CPUS] = [0, 1, 2, 3, 4, 5, 6, 7];
+/// Per-CPU syscall fastpath state. GS base points at `PERCPU[core]`; the kernel
+/// keeps GS base permanently on the kernel per-CPU area (user code never uses
+/// GS), so the `syscall` entry needs no `swapgs` — it just reads the fields via
+/// the GS segment.
+///   gs:[0]  core index            (this_cpu() reads this)
+///   gs:[8]  syscall kernel RSP    (kernel stack top of the running task)
+///   gs:[16] scratch: user RSP saved by the entry stub
+static mut PERCPU: [[u64; 4]; MAX_CPUS] = [[0, 0, 0, 0]; MAX_CPUS];
 pub fn set_gs_core(core: usize) {
-    let slot = unsafe { (&raw const GS_CORE[core & (MAX_CPUS - 1)] as *const u64) as u64 };
-    let (lo, hi) = (slot as u32, (slot >> 32) as u32);
+    let c = core & (MAX_CPUS - 1);
     unsafe {
+        PERCPU[c][0] = c as u64;
+        let slot = (&raw const PERCPU[c][0] as *const u64) as u64;
+        let (lo, hi) = (slot as u32, (slot >> 32) as u32);
         core::arch::asm!("mov ax, 0x10", "mov gs, ax", out("ax") _, options(nostack));
         core::arch::asm!("wrmsr", in("ecx") 0xC0000101u32, in("eax") lo, in("edx") hi, options(nostack));
     }
+}
+
+/// Set the kernel stack top the `syscall` fastpath switches to on this core.
+/// Must be called wherever TSS.rsp0 is set (i.e. on every context switch to a
+/// user task), so a syscall always lands on the running task's kernel stack.
+#[inline]
+pub fn set_syscall_rsp(core: usize, top: u64) {
+    unsafe { PERCPU[core & (MAX_CPUS - 1)][1] = top; }
 }
 #[inline(never)]
 pub fn this_cpu_ap() -> usize {
@@ -227,6 +242,13 @@ pub extern "C" fn ap_main() -> ! {
     crate::cpu::enable_fpu();
     crate::idt::reload();
     set_gs_core(core);
+    // Program the syscall fastpath MSRs on this AP too (same entry).
+    unsafe {
+        if crate::cpu::SYSCALL_ENABLED.load(Ordering::Relaxed) {
+            extern "C" { fn syscall_entry(); }
+            crate::cpu::init_syscall_msrs(syscall_entry as u64);
+        }
+    }
     let stack_top = ap_stack_top(core);
     crate::gdt::set_rsp0_for(core, stack_top);
     crate::gdt::load_tr(core);

@@ -204,6 +204,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_str("\n");
     }
     smp::set_gs_core(0);
+    // Program the syscall/sysret fastpath MSRs (single biggest per-syscall win:
+    // `int 0x80` is a KVM VM-exit, `syscall` is not). Both entry paths dispatch
+    // to the same handler; userland opts into `syscall` where available.
+    unsafe {
+        let sc_ok = cpu::has_syscall();
+        cpu::SYSCALL_ENABLED.store(sc_ok, core::sync::atomic::Ordering::Relaxed);
+        if sc_ok {
+            extern "C" { fn syscall_entry(); }
+            cpu::init_syscall_msrs(syscall_entry as u64);
+        }
+        serial::write_str("[mk] SYSCALL=");
+        serial::write_u32(sc_ok as u32);
+        serial::write_str("\n");
+    }
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
     // ---- SMP: platform CPU topology from ACPI MADT ----
@@ -650,6 +664,26 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         let cper = if let Some(c) = c2 { sched::task_exit_code(c) as u64 } else { 0 };
         serial::write_str("[mk]   call+reply round-trip cycles/op=");
         serial::write_u64(cper);
+        serial::write_str("\n");
+
+        // Same workload over the `syscall`/`sysret` fastpath (no int-0x80 KVM
+        // VM-exit). This is the mechanism-parity number: sel4bench uses `syscall`
+        // too, so this is the truest like-for-like comparison.
+        let ss = unsafe { rd(&_binary_build_syscallbench_srv_elf_start, &_binary_build_syscallbench_srv_elf_end) };
+        let sc = unsafe { rd(&_binary_build_syscallbench_elf_start, &_binary_build_syscallbench_elf_end) };
+        if let Some(s) = sched::spawn(ss) {
+            sched::give_cap(s, ObjKind::Endpoint(6), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(7), Rights::SEND, 0);
+        }
+        let c3 = sched::spawn(sc);
+        if let Some(c) = c3 {
+            sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
+        }
+        sched::run();
+        let sper = if let Some(c) = c3 { sched::task_exit_code(c) as u64 } else { 0 };
+        serial::write_str("[mk]   syscall call+reply cycles/op=");
+        serial::write_u64(sper);
         serial::write_str("\n");
 
         // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
@@ -2328,6 +2362,10 @@ extern "C" {
     static _binary_build_callbench_elf_end: u8;
     static _binary_build_callbench_srv_elf_start: u8;
     static _binary_build_callbench_srv_elf_end: u8;
+    static _binary_build_syscallbench_elf_start: u8;
+    static _binary_build_syscallbench_elf_end: u8;
+    static _binary_build_syscallbench_srv_elf_start: u8;
+    static _binary_build_syscallbench_srv_elf_end: u8;
     static _binary_build_sysbench_elf_start: u8;
     static _binary_build_sysbench_elf_end: u8;
     static _binary_build_yieldbench_elf_start: u8;

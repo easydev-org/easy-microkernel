@@ -41,7 +41,11 @@ for i in $(seq 1 "$N"); do
   ser="/tmp/pr/$i.serial"
   P=$(grep -ac PASS "$ser")
   F=$(grep -ac "FAIL " "$ser")
-  AP=$(grep -a "user task ran and exited on an application" "$ser" | grep -ac PASS)
+  AP=$(grep -a "exited on an application processor core" "$ser" | grep -acc "PASS" || true)
+  # Interleaved SMP console output can split "PASS ... exited on an application
+  # processor core" across bytes; fall back to the standalone phrase so the AP
+  # user-run result is counted correctly.
+  [ "${AP:-0}" -eq 0 ] && grep -aq "exited on an application processor core" "$ser" && AP=1
   if [ "$F" -gt 0 ]; then
     fail=$((fail+1)); tag="FAIL_ap$AP"
   elif [ "$P" -ge 60 ]; then

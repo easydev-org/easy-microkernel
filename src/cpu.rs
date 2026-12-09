@@ -122,6 +122,59 @@ pub static PCID_ENABLED: core::sync::atomic::AtomicBool =
 pub static INVPCID_ENABLED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// Cached result of SYSCALL/SYSRET support (CPUID.8000_0001:EDX[11]). When set,
+/// userland can use the `syscall` fastpath (`syscall_entry`) instead of `int
+/// 0x80`; both dispatch to the same handler. `int 0x80` is a VM-exit under KVM
+/// (~500+ cycles) while `syscall` is not, so this is the single biggest win.
+pub static SYSCALL_ENABLED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// True if the CPU supports SYSCALL/SYSRET in 64-bit mode: CPUID.8000_0001:EDX[11].
+#[inline]
+pub fn has_syscall() -> bool {
+    let edx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 0x8000_0001u32 => _,
+            inout("ecx") 0u32 => _,
+            out("edx") edx,
+        );
+    }
+    edx & (1 << 11) != 0
+}
+
+/// Program IA32_STAR/LSTAR/FMASK so `syscall` enters `syscall_entry` in ring 0
+/// with the kernel CS/SS, and returns via `sysretq` to the user CS/SS.
+///
+/// SYSCALL: CS = STAR[47:32], SS = STAR[47:32]+8  -> need 0x08 (KCODE), 0x10 (KDATA)
+/// SYSRET (REX.W): CS = STAR[63:48]+16, SS = STAR[63:48]+8, RPL3 forced.
+///   Need CS=0x20 (UCODE), SS=0x18 (UDATA)  =>  STAR[63:48] = 0x10
+///   (then CS=0x10+16=0x20, SS=0x10+8=0x18 — the standard Linux convention).
+/// FMASK clears IF(9)|TF(8)|DF(10)|NT(14)|AC(18) on entry; the stub re-enables
+/// IF after saving state.
+#[inline]
+pub unsafe fn init_syscall_msrs(entry: u64) {
+    // Enable EFER.SCE (bit 0, System Call Extensions) — REQUIRED for `syscall`/
+    // `sysret` to be legal in 64-bit mode; without it `syscall` raises #GP.
+    let mut lo: u32; let mut hi: u32;
+    asm!("rdmsr", in("ecx") 0xC0000080u32, out("eax") lo, out("edx") hi, options(nostack));
+    let mut cur = ((hi as u64) << 32) | lo as u64;
+    cur |= 1; // SCE
+    asm!("wrmsr", in("ecx") 0xC0000080u32, in("eax") cur as u32, in("edx") (cur >> 32) as u32, options(nostack));
+
+    // STAR = (SYSRET basis 0x10 << 48) | (SYSCALL basis 0x08 << 32)
+    let star: u64 = (0x10u64 << 48) | (0x08u64 << 32);
+    asm!("wrmsr", in("ecx") 0xC0000081u32, in("eax") star as u32, in("edx") (star >> 32) as u32, options(nostack));
+    // LSTAR = entry RIP
+    asm!("wrmsr", in("ecx") 0xC0000082u32, in("eax") entry as u32, in("edx") (entry >> 32) as u32, options(nostack));
+    // FMASK = clear IF | TF | DF | NT | AC on entry
+    let fmask: u32 = (1 << 9) | (1 << 8) | (1 << 10) | (1 << 14) | (1 << 18);
+    asm!("wrmsr", in("ecx") 0xC0000084u32, in("eax") fmask, in("edx") 0u32, options(nostack));
+}
+
 /// True if the CPU supports INVPCID: CPUID.7.0:EBX[10].
 #[inline]
 pub fn has_invpcid() -> bool {
