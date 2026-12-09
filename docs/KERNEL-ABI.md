@@ -129,14 +129,27 @@ rights; `revoke` is recursive over the derivation subtree.
     Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
     no-POSIX microkernel does not provide by design).
-  - **Per-switch cost decomposition (measured this session, dev KVM host).**
-    Current: syscall entry (`int 0x80` + 15 GPR push) ≈ **592** cycles;
-    context switch (schedule + CR3 write + FPU save/restore) ≈ **~3,130**;
-    naive IPC round-trip (SEND+RECV on each side, 4 syscalls) ≈ **~6,450**;
-    fair seL4-shaped round-trip (`SYS_CALL`+`SYS_REPLY`, 2 syscalls) ≈ **~4,800**
-    over `int 0x80`, **~3,510** over the `syscall` fastpath (below).
-    Controlled experiments: removing the per-switch `fxsave/fxrstor` only moved the
-    switch by **~80 cycles**, so FPU save is *not* the bottleneck.
+  - **Kernel was built at `-O0` — fixed to `-O3` (biggest single-core win, this
+    session).** The `rustc` invocation had **no `-C opt-level`**, so the whole
+    kernel was compiled unoptimized (seL4 uses GCC `-O2` + `-fwhole-program`
+    + `-march=haswell`). Adding `-C opt-level=3` (and dropping a per-syscall
+    `lock xadd` stats counter in favour of a per-CPU plain counter) took the fair
+    Call+ReplyRecv round-trip **~3,015 → ~1,600 cycles** and syscall ping
+    **~166 → ~124**, with **no behavioural change** (101 PASS / 0 FAIL, 3/3).
+    `-O2`, `-O3`, and `-O3 + target-cpu=native`, and `-O3 + fat-LTO` all measure
+    ~1,600 (within noise): the win is simply *not being -O0*, not aggressive
+    optimisation — so it is a fair "apples-to-apples" gain over the old numbers.
+    This is now the honest headline comparison (see table below).
+  - **Eager FPU save vs lazy FPU on KVM (this session).** Removing the per-switch
+    `fxsave/fxrstor` entirely saved a large **~200 cycles/round-trip** on this host
+    (ablation), so lazy FPU looked attractive — but a correct lazy-FPU
+    implementation (`CR0.TS` + `#NM`) was **slower** (~1,750 vs ~1,600), because
+    the per-switch `mov cr0` (setting TS) is itself a VM-exit-class cost under KVM,
+    exceeding the FXSAVE it avoids. So eager FXSAVE/FXRSTOR stays: on this
+    virtualised host it is the cheaper choice (the opposite of bare metal, where
+    lazy FPU wins). The kernel is built with `-mno-sse` so it never executes SSE.
+  - **Per-switch cost decomposition (older, pre-`-O3`; kept for method).**
+    At `-O0` this was: syscall entry ≈ 592; naive IPC ≈ 6,450.
   - **Same-host comparison against seL4 — the decisive evidence (this session).**
     seL4 was built from source and run on the **same KVM host, same `-cpu host`,
     same QEMU**, with `sel4bench` (x86_64/pc99). Measured per operation (cycles,
@@ -144,15 +157,23 @@ rights; `revoke` is recursive over the derivation subtree.
     server→client = **584** (both at `Same vspace?=false`, i.e. **a CR3 write each
     time**), so a Call+ReplyRecv round-trip = **~1,274 cycles**.
 
-    | operation (same host, cycles) | easyos | seL4 (sel4bench) | ratio |
+    | operation (same host, cycles) | easyos (-O3) | seL4 | ratio |
     |---|---|---|---|
-    | syscall entry — `int 0x80` | ~592 | — | |
-    | syscall entry — `syscall`/`sysret` | ~166 | ~100 | ~1.7× |
-    | context switch — `int 0x80` yield (2 trap VM-exits incl.) | ~3,530 | — | |
-    | context switch — `syscall` yield (iso. switch cost) | **~2,340** | ~600 | ~3.9× |
-    | fair round-trip — `int 0x80` (3 syscalls) | ~4,800 | **~1,274** | ~3.8× |
-    | fair round-trip — `syscall`+ReplyRecv | **~3,015** | **~1,274** | **~2.4×** |
-    | naive round-trip (SEND+RECV ×2, 4 syscalls, int 0x80) | ~6,450 | — | — |
+    | syscall entry — `syscall`/`sysret` | ~124 | ~100 | ~1.24× |
+    | context switch — `syscall` yield (isolated) | **~1,445** | ~600 | ~2.4× |
+    | fair round-trip — `syscall`+ReplyRecv | **~1,600** | **~1,274** | **~1.26×** |
+    | naive round-trip (SEND+RECV ×2, 4 syscalls) | ~3,100 | — | — |
+
+    **Headline (honest):** with `-O3` (the kernel was previously unoptimised), the
+    fair Call+ReplyRecv round-trip is now **~1,600 cycles vs seL4's ~1,274 — about
+    1.26×** (was 2.4× when we were at `-O0`). The isolated `syscall` switch is
+    **~1,445 vs ~600**; the per-switch gap carries most of the remainder, and per
+    ablation its two biggest components on this KVM host are the **CR3 write
+    (~234, EPT)** and the eager **FXSAVE/FXRSTOR (~200/round-trip)** — both
+    hardware-bound here (lazy FPU via `CR0.TS` is *slower* under KVM, see above).
+
+    *Pre-`-O3` table (kept to show the trajectory):* `syscall` entry ~166,
+    `syscall` switch ~2,340, fair round-trip ~3,015 → ~2.4× vs seL4.
 
     **This corrects an earlier wrong conclusion in this document.** The previous
     text claimed the gap was mostly KVM/CR3 ("a CR3 write is a VM-exit-class
