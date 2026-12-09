@@ -139,6 +139,46 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
 
     pass(heap::selftest(), "heap alloc: Box + Vec(1000) round-trip");
+
+    // Free-list heap steady state: repeatedly alloc+free many blocks; the pooled
+    // free-list must absorb the churn so the PMM free-frame count does NOT grow
+    // unbounded (unlike a bump allocator, which would leak every block). This is the
+    // key property a reclaiming heap must have.
+    {
+        use alloc::boxed::Box;
+        let (free_before, _) = pmm::stats();
+        // Warm up: allocate a working set, then free it — establishes pooled blocks.
+        for _ in 0..2000 {
+            let b = Box::new(0xABCDu64);
+            core::hint::black_box(&*b);
+            drop(b);
+        }
+        let (free_after, _) = pmm::stats();
+        let pooled_after = heap::pooled_blocks();
+        // A second identical batch must reuse pooled blocks: PMM free count stays
+        // essentially constant (allow a tiny slack for the Vec-growing paths).
+        for _ in 0..2000 {
+            let b = Box::new(0x1234u64);
+            core::hint::black_box(&*b);
+            drop(b);
+        }
+        let (free_after2, _) = pmm::stats();
+        serial::write_str("[mk]   heap steady: free_before=");
+        serial::write_u32(free_before as u32);
+        serial::write_str(" after_warm=");
+        serial::write_u32(free_after as u32);
+        serial::write_str(" after_2nd=");
+        serial::write_u32(free_after2 as u32);
+        serial::write_str(" pooled=");
+        serial::write_u32(pooled_after as u32);
+        serial::write_str("\n");
+        // The 2nd batch must not consume more PMM frames than the warm batch left
+        // (it reuses the pooled free list) — i.e. no per-iteration growth.
+        pass(
+            pooled_after > 0 && free_after2 + 8 >= free_after,
+            "heap free-list: repeated alloc/free reuses pooled blocks (steady PMM frame count, no leak)",
+        );
+    }
     pmm::report();
 
     // GDT/TSS + IDT must be live BEFORE bringing up APs: the AP trampoline loads

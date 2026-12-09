@@ -1,21 +1,40 @@
-//! Kernel heap: a bump allocator over frames obtained from the PMM.
-//! M2 priority is "alloc works"; M3 can replace this with a real free-list/slab.
+//! Kernel heap: a segregated free-list allocator over PMM frames.
+//!
+//! Unlike a bump allocator (which never reclaims), freed blocks go back onto a
+//! power-of-two size-class free list and are reused, so a steady-state alloc/free
+//! workload does not exhaust physical memory. Invariant (always true for an
+//! allocated block whose payload is `p`):
+//!   *(usize*)(p - 16) = block base address
+//!   *(usize*)(p - 8)  = total block size (its size class)
+//! A free block's base holds `FreeBlk { size, next }`. Payloads are always 16-byte
+//! aligned (we force align >= 16), so `p-16` is 16-aligned and safe to write.
 
 use crate::pmm;
 use core::alloc::{GlobalAlloc, Layout};
 
-const HEAP_CHUNK: usize = 64 * 1024; // grow by 64 KiB at a time
+const HEADER: usize = 16; // metadata stored at payload-16..payload
+const MIN_CLASS: usize = 32; // smallest total block size
+const NCLASSES: usize = 14; // 32 .. 32<<13 = 256 KiB
+const CHUNK: usize = 64 * 1024;
 
-struct Bump {
-    next: usize,
+#[repr(C)]
+struct FreeBlk {
+    size: usize,
+    next: *mut FreeBlk,
+}
+
+struct State {
+    free: [*mut FreeBlk; NCLASSES],
+    cur: usize,
     end: usize,
 }
 
-static mut BUMP: Bump = Bump { next: 0, end: 0 };
+static mut STATE: State = State {
+    free: [core::ptr::null_mut(); NCLASSES],
+    cur: 0,
+    end: 0,
+};
 
-/// Kernel heap spinlock. Disables local interrupts while held so a timer IRQ on
-/// the SAME core can never re-enter the allocator (which would deadlock on a
-/// non-recursive spinlock) — required now that APs can allocate concurrently.
 struct HeapLock(core::sync::atomic::AtomicBool);
 impl HeapLock {
     const fn new() -> Self {
@@ -43,50 +62,127 @@ impl HeapLock {
 }
 static HEAP_LOCK: HeapLock = HeapLock::new();
 
-pub struct BumpAlloc;
+fn class_size(c: usize) -> usize {
+    MIN_CLASS << c
+}
 
-unsafe impl GlobalAlloc for BumpAlloc {
+fn class_for(need: usize) -> Option<usize> {
+    let mut c = 0usize;
+    while c < NCLASSES {
+        if need <= class_size(c) {
+            return Some(c);
+        }
+        c += 1;
+    }
+    None
+}
+
+pub struct KernelHeap;
+
+unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let align = core::cmp::max(layout.align(), HEADER);
+        let size = core::cmp::max(layout.size(), 1);
+        // Need room for the 16-byte header before the payload plus alignment slack,
+        // and the payload itself.
+        let need = HEADER + size + align;
+
         let _if_was = HEAP_LOCK.lock();
-        let align = layout.align().max(16);
-        let size = layout.size().max(1);
-
-        let mut next = BUMP.next;
-        let mut end = BUMP.end;
-        let aligned = (next + align - 1) & !(align - 1);
-
-        if aligned + size > end {
-            // grow: allocate one contiguous run covering this alloc + a floor
-            let want = core::cmp::max(size + align, HEAP_CHUNK);
-            let frames = (want + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
-            let base = match pmm::alloc_contiguous(frames) {
-                Some(a) => a,
-                None => {
-                    HEAP_LOCK.unlock(_if_was);
-                    return core::ptr::null_mut();
+        if let Some(c) = class_for(need) {
+            let bsz = class_size(c);
+            let blk = {
+                let head = STATE.free[c];
+                if !head.is_null() {
+                    STATE.free[c] = (*head).next;
+                    head as usize
+                } else {
+                    if STATE.cur + bsz > STATE.end {
+                        if !grow(bsz) {
+                            HEAP_LOCK.unlock(_if_was);
+                            return core::ptr::null_mut();
+                        }
+                    }
+                    let b = STATE.cur;
+                    STATE.cur += bsz;
+                    b
                 }
             };
-            let next = base as usize;
-            let end = next + frames * pmm::FRAME_SIZE;
-            let aligned = (next + align - 1) & !(align - 1);
-            BUMP.next = aligned + size;
-            BUMP.end = end;
+            // Write the header at (payload-16).
+            let payload = ((blk + HEADER + align - 1) & !(align - 1)) as usize;
+            // Guard: payload+size must fit in the block.
+            if payload + size > blk + bsz {
+                HEAP_LOCK.unlock(_if_was);
+                return core::ptr::null_mut();
+            }
+            *((payload - HEADER) as *mut usize) = blk;
+            *((payload - HEADER + 8) as *mut usize) = bsz;
             HEAP_LOCK.unlock(_if_was);
-            return aligned as *mut u8;
+            return payload as *mut u8;
         }
 
-        BUMP.next = aligned + size;
-        HEAP_LOCK.unlock(_if_was);
-        aligned as *mut u8
+        // Large dedicated allocation (not pooled): a contiguous frame run, header at
+        // start, payload after HEADER aligned up.
+        let frames = (need + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
+        match pmm::alloc_contiguous(frames) {
+            Some(b) => {
+                let total = frames * pmm::FRAME_SIZE;
+                let payload = ((b as usize + HEADER + align - 1) & !(align - 1)) as usize;
+                *((payload - HEADER) as *mut usize) = b as usize;
+                *((payload - HEADER + 8) as *mut usize) = total;
+                HEAP_LOCK.unlock(_if_was);
+                payload as *mut u8
+            }
+            None => {
+                HEAP_LOCK.unlock(_if_was);
+                core::ptr::null_mut()
+            }
+        }
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // bump allocator: no-op
+    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        let p = ptr as usize;
+        if p < HEADER {
+            return;
+        }
+        let blk = *((p - HEADER) as *const usize);
+        let sz = *((p - HEADER + 8) as *const usize);
+        // Determine whether this is a pooled class block.
+        let mut c = 0usize;
+        while c < NCLASSES && class_size(c) != sz {
+            c += 1;
+        }
+        if c >= NCLASSES {
+            // Large dedicated block: free its frames back to the PMM.
+            let frames = sz / pmm::FRAME_SIZE;
+            for k in 0..frames {
+                pmm::free_frame(blk as u64 + (k * pmm::FRAME_SIZE) as u64);
+            }
+            return;
+        }
+        let _if_was = HEAP_LOCK.lock();
+        let b = blk as *mut FreeBlk;
+        (*b).size = sz;
+        (*b).next = STATE.free[c];
+        STATE.free[c] = b;
+        HEAP_LOCK.unlock(_if_was);
+    }
+}
+
+unsafe fn grow(want: usize) -> bool {
+    let want = core::cmp::max(want, CHUNK);
+    let frames = (want + pmm::FRAME_SIZE - 1) / pmm::FRAME_SIZE;
+    match pmm::alloc_contiguous(frames) {
+        Some(b) => {
+            STATE.cur = b as usize;
+            STATE.end = b as usize + frames * pmm::FRAME_SIZE;
+            true
+        }
+        None => false,
     }
 }
 
 #[global_allocator]
-pub static ALLOC: BumpAlloc = BumpAlloc;
+pub static ALLOC: KernelHeap = KernelHeap;
 
 /// Force heap initialisation so the first `alloc` never runs during an early
 /// interrupt-free window; also lets us assert the heap really works.
@@ -102,4 +198,38 @@ pub fn selftest() -> bool {
     drop(b);
     drop(v);
     ok
+}
+
+/// Total free blocks currently pooled (for diagnostics/tests).
+pub fn pooled_blocks() -> usize {
+    let mut n = 0usize;
+    unsafe {
+        for c in 0..NCLASSES {
+            let mut p = STATE.free[c];
+            let mut guard = 0u32;
+            while !p.is_null() && guard < 100_000 {
+                n += 1;
+                p = (*p).next;
+                guard += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Total pooled bytes across all classes (for diagnostics/tests).
+pub fn pooled_bytes() -> usize {
+    let mut n = 0usize;
+    unsafe {
+        for c in 0..NCLASSES {
+            let mut p = STATE.free[c];
+            let mut guard = 0u32;
+            while !p.is_null() && guard < 100_000 {
+                n += (*p).size;
+                p = (*p).next;
+                guard += 1;
+            }
+        }
+    }
+    n
 }
