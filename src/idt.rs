@@ -173,7 +173,6 @@ extern "C" {
     fn isr_df();
     fn isr_syscall();
     fn isr_timer();
-    fn isr_nm();
 }
 
 pub fn init() {
@@ -187,8 +186,6 @@ pub fn init() {
         // so kernel syscall code is still never preempted.
         IDT.0[0x80].set(isr_syscall as u64, crate::gdt::KCODE, 0xEF, 0);
         IDT.0[0x20].set(isr_timer as u64, crate::gdt::KCODE, 0x8E, 0);
-        // #NM (7): lazy-FPU first-use trap. Trap gate (IF stays set) is fine.
-        IDT.0[7].set(isr_nm as u64, crate::gdt::KCODE, 0x8E, 0);
 
         let ist_top = (&raw const IST1 as u64) + 16384;
         core::ptr::write_unaligned((crate::gdt::tss_base() + 36) as *mut u64, ist_top);
@@ -217,7 +214,6 @@ pub fn reload() {
 pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
     let f = unsafe { &mut *frame };
     match f.vector {
-        7 => sched::nm_handler(),
         0x80 => syscall(f),
         0x20 => {
             crate::clock::tick();
@@ -243,7 +239,8 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             let _ = sched::sc_tick(crate::clock::now());
             sched::preempt(f.cs & 3 == 3);
         }
-        14 => page_fault(f),        13 => {
+        14 => page_fault(f),
+        13 => {
             GPAULTS.fetch_add(1, Ordering::SeqCst);
             serial::write_str("[mk]   #GP rip=");
             serial::write_hex(f.rip);

@@ -31,7 +31,6 @@ pub const ST_FAULTED: u8 = 4;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
-#[repr(C, align(16))]
 pub struct FpuArea(pub [u8; 512]);
 
 #[repr(C, align(16))]
@@ -102,10 +101,6 @@ pub struct Task {
     /// The retyped TCB object id this task runs under (0 = kernel-spawned, no TCB).
     pub tcb_obj: u64,
     pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
-    /// True once this task has saved non-trivial FPU state (i.e. it has used the
-    /// FPU at least once). A task that never touches FPU never gets an FXSAVE and
-    /// never triggers a lazy reload, so FPU-free workloads pay nothing.
-    pub fpu_saved: bool,
 }
 impl Task {
     const fn new() -> Self {
@@ -149,7 +144,6 @@ impl Task {
             ticks_run: 0,
             tcb_obj: 0,
             fpu: FpuArea([0; 512]),
-            fpu_saved: false,
         }
     }
 }
@@ -302,10 +296,9 @@ pub fn is_active() -> bool {
 global_asm!(
     r#"
     .section .text
-    // fn switch_context(old_rsp: *mut u64, new_rsp: u64)
-    // Saves callee-saved GPRs + rsp, loads the next task's. FPU save/restore is
-    // done lazily by the caller (only when a task actually used FPU), so the
-    // common FPU-free switch (e.g. IPC benchmarks) pays nothing for it.
+    // fn switch_context(old_rsp: *mut u64, new_rsp: u64,
+    //                   old_fpu: *mut u8, new_fpu: *const u8)
+    // Saves callee-saved GPRs + rsp + FPU/SSE state, loads the next task's.
     .global switch_context
 switch_context:
     push rbp
@@ -314,8 +307,12 @@ switch_context:
     push r13
     push r14
     push r15
+    // Save this task's x87/SSE state (rdi=old_rsp, rdx=old_fpu, rcx=new_fpu).
+    fxsave [rdx]
     mov [rdi], rsp
     mov rsp, rsi
+    // Restore the next task's x87/SSE state.
+    fxrstor [rcx]
     pop r15
     pop r14
     pop r13
@@ -327,86 +324,8 @@ switch_context:
 );
 
 extern "C" {
-    fn switch_context(old_rsp: *mut u64, new_rsp: u64);
+    fn switch_context(old_rsp: *mut u64, new_rsp: u64, old_fpu: *mut u8, new_fpu: *const u8);
 }
-
-/// FXSAVE the current CPU's live FPU state into `dst` (16-byte aligned).
-#[inline]
-unsafe fn fxsave(dst: *mut u8) {
-    core::arch::asm!("fxsave [{}]", in(reg) dst, options(nostack, preserves_flags));
-}
-/// FXRSTOR from `src` (16-byte aligned) into the CPU's FPU registers.
-#[inline]
-unsafe fn fxrstor(src: *const u8) {
-    core::arch::asm!("fxrstor [{}]", in(reg) src, options(nostack, preserves_flags));
-}
-/// Set/clear CR0.TS. TS=1 makes the next FPU instruction trap (#NM), which is how
-/// we lazily load a task's FPU state on first use after a switch.
-#[inline]
-unsafe fn set_ts(on: bool) {
-    let mut cr0: u64;
-    core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
-    if on { cr0 |= 1 << 3; } else { cr0 &= !(1 << 3); }
-    core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack));
-}
-
-/// Per-CPU id of the task whose FPU state is currently live in the registers,
-/// or `usize::MAX` if none is loaded. Read by the #NM handler.
-static mut FPU_OWNER: [usize; MAX_CORES] = [usize::MAX; MAX_CORES];
-
-/// Lazy-FPU switch-out. Saves prev's live FPU state (only if it owns the
-/// registers), then decides whether the incoming task needs a deferred load.
-/// CRITICAL for speed: if neither prev nor next has ever touched the FPU (the
-/// common case for IPC/switch benchmarks — no FP instructions), we skip ALL work,
-/// including the expensive `mov cr0` write. Only a task that has used FPU forces
-/// CR0.TS so it reloads its own state on first use (#NM).
-unsafe fn fpu_switch_out(prev: usize, next: usize, me: usize) {
-    let c = me & (MAX_CORES - 1);
-    let mut saved_prev = false;
-    if FPU_OWNER[c] != usize::MAX {
-        let dst = if prev == 0 {
-            &mut IDLE_FPU[c] as *mut FpuArea as *mut u8
-        } else {
-            &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
-        };
-        fxsave(dst);
-        if prev != 0 { task_mut(prev).fpu_saved = true; }
-        FPU_OWNER[c] = usize::MAX;
-        saved_prev = true;
-    }
-    // The incoming task needs its saved state loaded (via #NM) iff it has ever
-    // saved FPU state, or we just saved the outgoing task's live registers (which
-    // now hold prev's values and must not leak into next). If neither, leave TS
-    // as-is and touch no CR0 — the all-FPU-free fast path.
-    let next_has = next != 0 && task(next).fpu_saved;
-    if saved_prev || next_has {
-        set_ts(true);
-    }
-}
-
-/// #NM (device-not-available / vector 7) handler: the running task touched the
-/// FPU while CR0.TS was set. Clear TS, load the current task's saved FPU state,
-/// and mark it the owner. Called from the IDT vector-7 stub.
-#[no_mangle]
-pub extern "C" fn nm_handler() {
-    let me = crate::smp::this_cpu();
-    let c = me & (MAX_CORES - 1);
-    let cur = cur();
-    unsafe {
-        // Clear TS first so our own fxrstor below doesn't re-trap.
-        set_ts(false);
-        let src = if cur == 0 {
-            &IDLE_FPU[c] as *const FpuArea as *const u8
-        } else {
-            &task(cur).fpu as *const FpuArea as *const u8
-        };
-        fxrstor(src);
-        FPU_OWNER[c] = if cur == 0 { usize::MAX } else { cur };
-        // It is about to use the FPU: ensure a later switch-out saves its state.
-        if cur != 0 { task_mut(cur).fpu_saved = true; }
-    }
-}
-
 
 // ---- Task bootstrap: first code a freshly scheduled task runs (in ring 0). ----
 #[no_mangle]
@@ -671,7 +590,7 @@ fn pick_next(from: usize) -> usize {
 /// Returns after `next` later yields/blocks/exits and this task is rescheduled.
 fn switch_to(next: usize, keep_prev: bool) {
     let me = crate::smp::this_cpu();
-    let mut switch: Option<(*mut u64, u64)> = None;
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let prev = cur();
@@ -700,14 +619,21 @@ fn switch_to(next: usize, keep_prev: bool) {
             } else {
                 &mut task_mut(prev).kctx as *mut u64
             };
-            // Lazy FPU: save prev's state only if live, then set TS so next loads
-            // its own on first use (#NM). FPU-free tasks pay nothing here.
-            fpu_switch_out(prev, next, me);
-            switch = Some((old_slot, new_rsp));
+            let old_fpu = if prev == 0 {
+                &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
+            } else {
+                &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
+            };
+            let new_fpu = if next == 0 {
+                &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
+            } else {
+                &task(next).fpu as *const FpuArea as *const u8
+            };
+            switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
         }
     }
-    if let Some((old_slot, new_rsp)) = switch {
-        unsafe { switch_context(old_slot, new_rsp) };
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
     }
 }
 
@@ -718,7 +644,7 @@ fn switch_to(next: usize, keep_prev: bool) {
 /// RUNNABLE, is re-enqueued so yield/preemption never lose it.
 pub fn schedule() {
     let me = crate::smp::this_cpu();
-    let mut switch: Option<(*mut u64, u64)> = None;
+    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8)> = None;
     {
         let _l = crate::sync::SCHED.lock();
         let prev = cur();
@@ -753,13 +679,22 @@ pub fn schedule() {
                 } else {
                     &mut task_mut(prev).kctx as *mut u64
                 };
-                fpu_switch_out(prev, next, me);
-                switch = Some((old_slot, new_rsp));
+                let old_fpu = if prev == 0 {
+                    &mut IDLE_FPU[me & (MAX_CORES - 1)] as *mut FpuArea as *mut u8
+                } else {
+                    &mut task_mut(prev).fpu as *mut FpuArea as *mut u8
+                };
+                let new_fpu = if next == 0 {
+                    &IDLE_FPU[me & (MAX_CORES - 1)] as *const FpuArea as *const u8
+                } else {
+                    &task(next).fpu as *const FpuArea as *const u8
+                };
+                switch = Some((old_slot, new_rsp, old_fpu, new_fpu));
             }
         }
     }
-    if let Some((old_slot, new_rsp)) = switch {
-        unsafe { switch_context(old_slot, new_rsp) };
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu)) = switch {
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu) };
     }
 }
 
