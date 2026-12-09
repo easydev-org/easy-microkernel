@@ -238,6 +238,18 @@ rights; `revoke` is recursive over the derivation subtree.
     (capabilities, endpoints, untyped, MCS scheduling contexts, PCID,
     syscall/sysret fastpath, ReplyRecv) is now aligned with seL4; the remaining gap
     is fastpath micro-tuning, not missing mechanisms.
+  - **Multi-core status (honest).** The IPC/switch fastpath is **core-uniform**:
+    the Call+ReplyRecv pair pinned to an AP core (core 1) measures the **same
+    cycles/op** as on the BSP (e.g. 3,052 == 3,052; 3,227 == 3,227 across three
+    boots) — so running the fastpath off the boot core costs nothing extra. We do
+    **not** yet have a concurrent multi-pair *throughput*-vs-core-count curve
+    compared with seL4; endpoints are globally numbered, so a rigorous scaling
+    test needs per-pair distinct endpoints (a shared config page the kernel fills
+    per task). That is the concrete next measurement, not a done result. Note our
+    scheduler still takes a **global `SCHED` spinlock** on the switch path, so
+    under many cores we expect cross-core contention that seL4's per-CPU
+    lock-free run queues avoid — a likely place we would *not* beat seL4 until
+    that lock is made per-CPU.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
