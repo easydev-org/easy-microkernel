@@ -140,14 +140,26 @@ rights; `revoke` is recursive over the derivation subtree.
     ~1,600 (within noise): the win is simply *not being -O0*, not aggressive
     optimisation — so it is a fair "apples-to-apples" gain over the old numbers.
     This is now the honest headline comparison (see table below).
-  - **Eager FPU save vs lazy FPU on KVM (this session).** Removing the per-switch
-    `fxsave/fxrstor` entirely saved a large **~200 cycles/round-trip** on this host
-    (ablation), so lazy FPU looked attractive — but a correct lazy-FPU
-    implementation (`CR0.TS` + `#NM`) was **slower** (~1,750 vs ~1,600), because
-    the per-switch `mov cr0` (setting TS) is itself a VM-exit-class cost under KVM,
-    exceeding the FXSAVE it avoids. So eager FXSAVE/FXRSTOR stays: on this
-    virtualised host it is the cheaper choice (the opposite of bare metal, where
-    lazy FPU wins). The kernel is built with `-mno-sse` so it never executes SSE.
+  - **Why lazy FPU does NOT help us — the exact seL4 mechanism (this session,
+    source-level).** We read seL4's x86 FPU code (`src/machine/fpu.c`,
+    `include/machine/fpu.h`). seL4 tracks a per-core `ksCurFPUOwner` and on each
+    switch calls `lazyFPURestore(thread)`:
+    - `thread.fpuDisabled` → `disableFpu()` = `mov cr0` to set TS;
+    - `thread == ksCurFPUOwner` → `enableFpu()` = **`clts`** only (state already
+      live — no save/load);
+    - otherwise → `switchLocalFpuOwner(thread)` = **save old owner + load new
+      owner** (fxrstor/fxsave), no CR0 write.
+
+    Crucially, in a 2-task FPU-capable ping-pong the owner flips A→B→A each
+    switch, so seL4 **also does FXSAVE+FXRSTOR on every switch** — identical to our
+    eager path. The `clts`-only fast path only fires when the *same* thread is
+    rescheduled consecutively (not a benchmark ping-pong). So FPU save is **not**
+    our differentiator: both kernels pay it. (We also can't use our previous
+    `CR0.TS`-per-switch trick: setting TS needs `mov cr0`, a VM-exit-class cost
+    under KVM, ~200 cycles, exceeding what it saves. `clts` is cheap but only
+    *clears* TS.) The kernel is built with `-mno-sse` so it never executes SSE.
+  - **Per-switch cost decomposition (older, pre-`-O3`; kept for method).**
+    At `-O0` this was: syscall entry ≈ 592; naive IPC ≈ 6,450.
   - **Per-switch cost decomposition (older, pre-`-O3`; kept for method).**
     At `-O0` this was: syscall entry ≈ 592; naive IPC ≈ 6,450.
   - **Same-host comparison against seL4 — the decisive evidence (this session).**
