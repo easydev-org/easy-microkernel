@@ -251,26 +251,29 @@ pub static IPC_FASTPATH: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// Per-CPU plain IPC counters. The hot IPC path bumps ONLY the local core's slot
 /// (no `lock xadd` / cross-core contention), removing ~20-40 cycles per IPC that
 /// the global atomic's fetch_add cost. Summed on read for reporting/tests.
-static mut IPC_MSGS_PC: [u64; MAX_CORES] = [0; MAX_CORES];
-static mut IPC_FAST_PC: [u64; MAX_CORES] = [0; MAX_CORES];
+/// Cache-line padded (Pad64): without it, all cores' counters share ONE 64-byte
+/// line, and since every core bumps its slice on every IPC the line ping-pongs
+/// between cores — false sharing directly on the IPC fastpath.
+static mut IPC_MSGS_PC: [Pad64<u64>; MAX_CORES] = [const { Pad64(0) }; MAX_CORES];
+static mut IPC_FAST_PC: [Pad64<u64>; MAX_CORES] = [const { Pad64(0) }; MAX_CORES];
 #[inline]
 fn bump_ipc_msg() {
     let c = crate::smp::this_cpu() & (MAX_CORES - 1);
-    unsafe { IPC_MSGS_PC[c] = IPC_MSGS_PC[c].wrapping_add(1); }
+    unsafe { IPC_MSGS_PC[c].0 = IPC_MSGS_PC[c].0.wrapping_add(1); }
 }
 #[inline]
 fn bump_ipc_fast() {
     let c = crate::smp::this_cpu() & (MAX_CORES - 1);
-    unsafe { IPC_FAST_PC[c] = IPC_FAST_PC[c].wrapping_add(1); }
+    unsafe { IPC_FAST_PC[c].0 = IPC_FAST_PC[c].0.wrapping_add(1); }
 }
 pub fn ipc_msg_count() -> u64 {
     let mut n = IPC_MSGS.load(Ordering::Relaxed);
-    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_MSGS_PC[i]); } }
+    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_MSGS_PC[i].0); } }
     n
 }
 pub fn ipc_fastpath_count() -> u64 {
     let mut n = IPC_FASTPATH.load(Ordering::Relaxed);
-    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_FAST_PC[i]); } }
+    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_FAST_PC[i].0); } }
     n
 }
 pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -672,50 +675,62 @@ fn pick_next(from: usize) -> usize {
     from
 }
 
+/// Type of the saved switch data produced under the scheduler lock and consumed by
+/// `switch_context` AFTER the lock is released.
+type SwitchSet = (*mut u64, u64, *mut u8, *const u8, SwitchMeta);
+
+/// Prepare a direct context switch to `next` while the caller ALREADY holds
+/// `sync::SCHED`. Returns the data `switch_context` needs (to be invoked after the
+/// lock is released), or `None` if no switch is needed (prev == next). Factored out
+/// so a fastpath that has already taken the lock (deliver + switch) does so in a
+/// SINGLE critical section instead of dropping and re-acquiring it.
+fn switch_prep_locked(next: usize, keep_prev: bool) -> Option<SwitchSet> {
+    let me = crate::smp::this_cpu();
+    let c = me & (MAX_CORES - 1);
+    let prev = cur();
+    if prev == next {
+        return None;
+    }
+    if keep_prev && prev != 0 && task(prev).state == ST_RUNNABLE {
+        rq_enqueue_locked(prev);
+    }
+    unsafe {
+        CUR_BY_CORE[c].0 = next;
+        let (new_cr3, new_pcid, ntop) = if next == 0 {
+            (IDLE_CR3[c], 0u16, task(0).kstack_top)
+        } else {
+            let n = task(next);
+            (n.cr3, n.pcid, n.kstack_top)
+        };
+        let meta = SwitchMeta {
+            cr3: if new_cr3 != 0 { paging::cr3_value(new_cr3, new_pcid) } else { 0 },
+            tss_rsp0_addr: gdt::tss_rsp0_addr(me),
+            gs_rsp_addr: crate::smp::gs_rsp_addr(me),
+            kstack_top: ntop,
+            fpu_flags: (if prev != 0 && task(prev).fpu_disabled { 1 } else { 0 })
+                     | (if next != 0 && task(next).fpu_disabled { 2 } else { 0 }),
+        };
+        let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
+        let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }
+                       else { &mut task_mut(prev).kctx as *mut u64 };
+        let old_fpu = if prev == 0 { &mut IDLE_FPU[c] as *mut FpuArea as *mut u8 }
+                      else { &mut task_mut(prev).fpu as *mut FpuArea as *mut u8 };
+        let new_fpu = if next == 0 { &IDLE_FPU[c] as *const FpuArea as *const u8 }
+                      else { &task(next).fpu as *const FpuArea as *const u8 };
+        Some((old_slot, new_rsp, old_fpu, new_fpu, meta))
+    }
+}
+
 /// Direct context switch to a SPECIFIC task `next` (IPC fastpath). Unlike
 /// `schedule()`, this does not scan the run-queue — the caller already knows the
 /// peer to run. `prev` is left RUNNABLE and (if `keep_prev`) re-enqueued so it
 /// resumes later. Lock is released before the switch (never held across it).
 /// Returns after `next` later yields/blocks/exits and this task is rescheduled.
 fn switch_to(next: usize, keep_prev: bool) {
-    let me = crate::smp::this_cpu();
-    let c = me & (MAX_CORES - 1);
-    let mut switch: Option<(*mut u64, u64, *mut u8, *const u8, SwitchMeta)> = None;
-    {
+    let switch = {
         let _l = crate::sync::SCHED.lock();
-        let prev = cur();
-        if prev == next {
-            return;
-        }
-        if keep_prev && prev != 0 && task(prev).state == ST_RUNNABLE {
-            rq_enqueue_locked(prev);
-        }
-        unsafe {
-            CUR_BY_CORE[c].0 = next;
-            let (new_cr3, new_pcid, ntop) = if next == 0 {
-                (IDLE_CR3[c], 0u16, task(0).kstack_top)
-            } else {
-                let n = task(next);
-                (n.cr3, n.pcid, n.kstack_top)
-            };
-            let meta = SwitchMeta {
-                cr3: if new_cr3 != 0 { paging::cr3_value(new_cr3, new_pcid) } else { 0 },
-                tss_rsp0_addr: gdt::tss_rsp0_addr(me),
-                gs_rsp_addr: crate::smp::gs_rsp_addr(me),
-                kstack_top: ntop,
-                fpu_flags: (if prev != 0 && task(prev).fpu_disabled { 1 } else { 0 })
-                         | (if next != 0 && task(next).fpu_disabled { 2 } else { 0 }),
-            };
-            let new_rsp = if next == 0 { IDLE_KCTX[c] } else { task(next).kctx };
-            let old_slot = if prev == 0 { &mut IDLE_KCTX[c] as *mut u64 }
-                           else { &mut task_mut(prev).kctx as *mut u64 };
-            let old_fpu = if prev == 0 { &mut IDLE_FPU[c] as *mut FpuArea as *mut u8 }
-                          else { &mut task_mut(prev).fpu as *mut FpuArea as *mut u8 };
-            let new_fpu = if next == 0 { &IDLE_FPU[c] as *const FpuArea as *const u8 }
-                          else { &task(next).fpu as *const FpuArea as *const u8 };
-            switch = Some((old_slot, new_rsp, old_fpu, new_fpu, meta));
-        }
-    }
+        switch_prep_locked(next, keep_prev)
+    };
     if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
         unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu, &meta) };
     }
@@ -1253,7 +1268,7 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
     // receiver can demultiplex many clients sharing one endpoint.
     let mut msg = msg;
     msg.badge = ep_cap_badge(tid, idx);
-    let mut fastpath_to: Option<usize> = None;
+    let mut switch = None;
     {
         let _l = crate::sync::SCHED.lock();
         let e = ep(idx);
@@ -1264,7 +1279,10 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
             task_mut(rid).state = ST_RUNNABLE; // runnable, not enqueued (direct)
             bump_ipc_msg();
             bump_ipc_fast();
-            fastpath_to = Some(rid);
+            // Prepare the hand-off to the receiver in the SAME critical section we
+            // delivered in — one lock acquisition instead of two (halves this
+            // core's global-lock traffic, the cost that serializes cores).
+            switch = switch_prep_locked(rid, true);
         } else {
             // No receiver waiting: park the sender with its payload in its TCB.
             task_mut(tid).msg = msg;
@@ -1273,10 +1291,10 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
             block_current(idx, 1);
         }
     }
-    if let Some(rid) = fastpath_to {
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
         // Direct hand-off: run the receiver now; this sender resumes (RUNNABLE,
-        // re-enqueued by switch_to) when the receiver later yields/blocks/exits.
-        switch_to(rid, true);
+        // re-enqueued by switch_prep) when the receiver later yields/blocks/exits.
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu, &meta) };
         return;
     }
     schedule();
@@ -1396,7 +1414,7 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
         kill_current();
     }
     let mut m = Msg::one(word);
-    let mut handoff: Option<usize> = None;
+    let mut switch = None;
     {
         let _l = crate::sync::SCHED.lock();
         // 1) Deliver the reply to the caller of the last Call (if any), direct.
@@ -1405,6 +1423,7 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
         let rep_ep = t.pending_reply_ep;
         t.pending_reply_to = -1;
         t.pending_reply_ep = 0;
+        let mut handoff: Option<usize> = None;
         if target >= 0 {
             let caller = target as usize;
             ep(rep_ep).receivers.remove(caller);
@@ -1437,16 +1456,22 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
                 block_current(recv_ep, 2);
             }
         }
+        if taken.is_none() && handoff.is_some() {
+            // Prepare the hand-off to the caller in THIS critical section (one
+            // lock acquisition instead of two). We are parked as a receiver and
+            // blocked, so keep_prev=false does not re-enqueue us.
+            switch = switch_prep_locked(handoff.unwrap(), false);
+        }
         if let Some(w) = taken {
             bump_ipc_msg();
             return w; // got the next request inline; continue without switching
         }
     }
     bump_ipc_msg();
-    if let Some(caller) = handoff {
+    if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
         // We are parked as a receiver on recv_ep and blocked; run the caller so
         // its Call returns. Its next Call finds us in recv_ep and hands back.
-        switch_to(caller, false);
+        unsafe { switch_context(old_slot, new_rsp, old_fpu, new_fpu, &meta) };
         return task(tid).result;
     }
     schedule();
