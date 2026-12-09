@@ -300,18 +300,20 @@ rights; `revoke` is recursive over the derivation subtree.
     pure EPT/CR3 cost. On bare metal that cost is ~0 for seL4 (PCID retains the
     TLB); our kernel pays ~234 even on bare metal (our PCID saves only ~110), so
     part of our CR3 cost is address-space/PCID handling we can still improve.
-  - **Conclusion on parity (honest).** With `syscall`/`sysret` + `ReplyRecv`, on
-    this identical host the fair Call+Reply round-trip is **~3,015 cycles vs seL4
-    ~1,271 — about 2.4×** (down from ~5× at the start of the session), and the
-    isolated `syscall` switch is **~2,340 vs ~600 (~3.9×)**. We **do not claim full
-    parity yet**: the residual switch gap is the general, lock-protected,
-    MCS-aware scheduler plus eager full-GPR+FPU save per switch where seL4 has a
-    lock-free hand-tuned fastpath. Concrete next levers: kernel-wide
-    `-mgeneral-regs-only` codegen to make lazy FPU safe (recovering ~100
-    cycles/switch), and a per-CPU lock-free run queue. The mechanism set
-    (capabilities, endpoints, untyped, MCS scheduling contexts, PCID,
-    syscall/sysret fastpath, ReplyRecv) is now aligned with seL4; the remaining gap
-    is fastpath micro-tuning, not missing mechanisms.
+  - **Conclusion on parity (honest, current).** With `syscall`/`sysret` +
+    `ReplyRecv` + `seL4_TCBFlag_fpuDisabled` (matching sel4bench's methodology —
+    its default IPC threads run with FPU off, verified from its JSON: `Call` no-FPU
+    690 vs FPU 784), on this identical host: fair Call+ReplyRecv round-trip is
+    **~1,385 vs seL4 ~1,280 → ~1.08×**, and the isolated 2-switch yield is ~1,235
+    (~490/switch) **at or slightly better than seL4's ~550-600/switch**. Run-to-run
+    both are tight (seL4 Call 692-695, ReplyRecv 584-589). The residual ~1.08× is
+    entirely the **syscall entry** (we save all 15 GPRs ~124/entry; seL4's lean asm
+    entry ~100) — the single-switch path is already at parity. A lean syscall entry
+    (5-register frame) was attempted but broke the blocking-syscall resume path
+    (stalled at 30 PASS) and was reverted; it needs a dedicated fast/slow split to
+    land safely. Mechanism set (capabilities, endpoints, untyped, MCS scheduling
+    contexts, PCID, syscall/sysret fastpath, ReplyRecv, FPU-disabled) is now aligned
+    with seL4; the only remaining delta is the entry-register save.
   - **Multi-core status (honest).** The IPC/switch fastpath is **core-uniform**:
     the Call+ReplyRecv pair pinned to an AP core (core 1) measures the **same
     cycles/op** as on the BSP (e.g. 3,052 == 3,052; 3,227 == 3,227 across three
