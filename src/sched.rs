@@ -342,6 +342,7 @@ switch_context:
      * stacks. A timer in that window would use the new TSS.rsp0 on the old stack
      * -> mismatched frames -> intermittent kernel #GP. The incoming task restores
      * its OWN saved RFLAGS (incl. IF) via popfq, so IF is per-task-correct. */
+    pushfq
     cli
     push rbp
     push rbx
@@ -378,7 +379,7 @@ switch_context:
     pop r12
     pop rbx
     pop rbp
-    sti                 /* EXP: unconditional IF */
+    popfq               /* restore this task's RFLAGS (incl. IF) */
     ret
 "#
 );
@@ -528,14 +529,16 @@ fn free_kstack(phys: u64) {
 fn init_task_kstack(t: &mut Task, phys: u64, top: u64) {
     t.kstack_phys = phys;
     t.kstack_top = top;
+    // Layout expected by switch_context (grows down): [ret][rflags][6 GPRs].
     let ret_slot = (top - 8) as *mut u64;
     unsafe {
         *ret_slot = task_bootstrap as usize as u64;
+        *((top - 16) as *mut u64) = 0x202; // rflags: IF=1 (enabled on first run)
         for k in 0..6 {
-            *((top - 16 - k * 8) as *mut u64) = 0;
+            *((top - 24 - k * 8) as *mut u64) = 0;
         }
     }
-    t.kctx = top - 56;
+    t.kctx = top - 64;
 }
 
 // ---- Per-CPU ready queue (SMP stage 2) ----
