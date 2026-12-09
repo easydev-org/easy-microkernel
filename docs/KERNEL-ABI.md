@@ -165,20 +165,30 @@ rights; `revoke` is recursive over the derivation subtree.
     host. The safe software ceiling is therefore ~1.24×.
   - **Per-switch cost decomposition at `-O3` via ablation (this session, honest).**
     Measured on the dev KVM host by selectively removing each cost:
-    - syscall ping-only (entry, no switch): **~124** cycles (vs seL4 ~100).
+    - syscall ping-only (entry, no switch): **~121–126** cycles (vs seL4 ~100).
     - single context switch: **~598** (vs seL4 ~600) — parity.
     - `SCHED` spinlock `lock cmpxchg` on the switch path: **~64**/round-trip
       (removing CAS, keeping cli/sti). Inherent to SMP correctness (seL4's CLH
-      lock is also atomic); a per-CPU lock removes cross-core *contention* but not
-      the instruction cost.
+      lock is also atomic).
     - O(1) capability checks in ReplyRecv: **~17**/round-trip (cheap, confirmed).
-    - FXSAVE/FXRSTOR: **~200**/round-trip — but seL4 pays this too (its owner
-      model still saves+loads per ping-pong switch, see above).
-    The residual ~1.24× vs seL4 is thus spread across the two syscall **entries**
-    (~+48 each over seL4) and the general-C-`schedule()`-per-switch vs seL4's
-    hand-written asm fastpath (a few tens of cycles + the lock), **not** any single
-    removable hot spot. Closing it further needs an assembly `Call`/`ReplyRecv`
-    fastpath — a large, risky rewrite deferred as a scoped follow-up.
+    - FXSAVE/FXRSTOR: **~223**/round-trip — shared with seL4 (both save+load per
+      ping-pong switch). Attempted alternatives all measured **worse** on this KVM:
+      `xsaveopt`/`xrstor` (CR4.OSXSAVE, XCR0=x87|SSE) = **~1670** vs ~1555 (KVM
+      emulates xsaveopt worse than fxsave); `CR0.TS`-based lazy FPU = slower and
+      hazardous. So eager fxsave/fxrstor is optimal here.
+    - **CR3 write is expensive under KVM:** inserting one redundant CR3 write per
+      switch added **~380 cycles** (1555→1936), and disabling PCID cost **~120**
+      (1555→1673) — confirming the PCID+NOFLUSH path is active and helping, but the
+      necessary per-switch CR3 write to a *different* address space still forces
+      EPT/TLB work that PCID cannot fully hide. seL4's bench stayed same-vspace
+      (its `Same vspace?=false` `Call` was 690, i.e. also paid). This is the largest
+      remaining shared hardware cost.
+    After the fused-asm switch (all stores + CR3 + FPU + GPR swap inline, no C
+    calls), the fair Call+ReplyRecv is **~1,555 cycles ≈ 1.22× seL4's ~1,274**. The
+    residual is dominated by hardware costs seL4 also pays (CR3/EPT, FXSAVE) plus
+    the two syscall entries (~+48 each); there is **no single safely-removable
+    software hot spot left** — every candidate (lazy FPU, xsaveopt, LTO, target-cpu,
+    per-switch lock removal) was measured and either slower or unsafe here.
   - **Same-host comparison against seL4 — the decisive evidence (this session).**
     seL4 was built from source and run on the **same KVM host, same `-cpu host`,
     same QEMU**, with `sel4bench` (x86_64/pc99). Measured per operation (cycles,
