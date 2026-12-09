@@ -161,16 +161,20 @@ rights; `revoke` is recursive over the derivation subtree.
     |---|---|---|---|
     | syscall entry — `syscall`/`sysret` | ~124 | ~100 | ~1.24× |
     | **single context switch** (derived: (switch2−2·ping)/2) | **~598** | ~600 | **~1.0×** |
-    | fair round-trip — `syscall`+ReplyRecv | **~1,600** | **~1,274** | **~1.26×** |
+    | fair round-trip — `syscall`+ReplyRecv | **~1,585** | **~1,274** | **~1.24×** |
     | naive round-trip (SEND+RECV ×2, 4 syscalls) | ~3,100 | — | — |
 
     **Correction:** `switchbench`'s "switch-only" number (~1,445) is **two** context
     switches per yield iteration (client→peer→client), not one — so the single
     switch is ~598 cycles, **already at parity with seL4 (~600)**. The round-trip
-    gap (~1.26×) is therefore NOT in the switch itself but in the two syscall
+    gap (~1.24×) is therefore NOT in the switch itself but in the two syscall
     **entries** (~124 vs ~100 each), the eager **FXSAVE/FXRSTOR** (~100/switch on
-    this host) and ~155 cycles of IPC bookkeeping (cap checks, TSS/gs rsp writes).
-    Ablation: removing FXSAVE/FXRSTOR saves ~200/round-trip; a correct lazy-FPU
+    this host) and IPC bookkeeping (cap checks, TSS/gs rsp writes, message copy).
+    All the cheap software wins are now in: `-O3` (was `-O0`), per-CPU non-atomic
+    counters for syscall/IPC stats (removed `lock xadd` from both hot paths). The
+    residual is hardware-bound on KVM — the CR3/EPT write, the eager FPU save
+    (lazy is slower here, see below), and the trap entry's GPR save — where seL4's
+    hand-written asm fastpath is only marginally leaner.
     (CR0.TS) implementation is *slower* here because per-switch `mov cr0` is a
     VM-exit-class cost under KVM.
 
