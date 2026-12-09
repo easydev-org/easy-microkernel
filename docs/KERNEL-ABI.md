@@ -327,18 +327,48 @@ rights; `revoke` is recursive over the derivation subtree.
     comparison for our SMP kernel. Mechanism set (capabilities, endpoints, untyped,
     MCS scheduling contexts, PCID, syscall/sysret fastpath, ReplyRecv, FPU-disabled,
     interrupt-atomic switch) is aligned with seL4.
-  - **Multi-core status (honest).** The IPC/switch fastpath is **core-uniform**:
-    the Call+ReplyRecv pair pinned to an AP core (core 1) measures the **same
-    cycles/op** as on the BSP (e.g. 3,052 == 3,052; 3,227 == 3,227 across three
-    boots) — so running the fastpath off the boot core costs nothing extra. We do
-    **not** yet have a concurrent multi-pair *throughput*-vs-core-count curve
-    compared with seL4; endpoints are globally numbered, so a rigorous scaling
-    test needs per-pair distinct endpoints (a shared config page the kernel fills
-    per task). That is the concrete next measurement, not a done result. Note our
-    scheduler still takes a **global `SCHED` spinlock** on the switch path, so
-    under many cores we expect cross-core contention that seL4's per-CPU
-    lock-free run queues avoid — a likely place we would *not* beat seL4 until
-    that lock is made per-CPU.
+  - **Multi-core status (honest, measured this session).** The IPC/switch fastpath
+    is **core-uniform**: a *lone* Call+ReplyRecv pair pinned to an AP core now
+    measures the **same** cycles/op as on the BSP and is **rock-stable across boots**
+    (e.g. @core1 = 1436, 1435, 1437, 1442, 1449 while the BSP single pair is
+    ~1470). We have a real concurrent multi-pair *throughput* harness now
+    (`testprog/mcbench.c`): N independent pinned pairs on N AP cores, each with its
+    own endpoints, plus a **lock-free compute probe**.
+
+    **Two real, verified multi-core wins this session (each 101 PASS):**
+    1. **Cache-line padding of per-core state** — `CUR_BY_CORE`, `RQ_LEN`,
+       `RQ_ATOMIC`, `AP_STAGE`, `AP_READY`, `CORE_WORK`, `TICKS`, and the IPC
+       counters were each `[T; 8]` = exactly ONE 64-byte line. Every core wrote its
+       slice on every switch/IPC, so the line ping-ponged between cores (false
+       sharing). Padding each element to its own cache line (seL4 takes the same
+       care) cut the 3-pair per-pair cost ~2.2x (≈11,000 → ≈5,000) and made it far
+       more stable.
+    2. **BSP idle must not hammer the global lock** — the boot core's `run()` loop
+       called `schedule()`+`reclaim_dead()` (each takes the global `SCHED` lock) on
+       EVERY idle iteration, even when all work was pinned to APs. So while an AP
+       ran an IPC pair, the BSP spun on the same global lock. Fixing it (idle with a
+       pause backoff when `RQ_ATOMIC[0]==0`) made a lone AP pair stable (~1450, was
+       swinging 1498→9625). This was **self-inflicted big-lock contention**, the
+       exact pathology of seL4's single kernel lock.
+
+    **Proof the environment is not the limit.** The compute probe (pure integer
+    loop, no syscalls, no locks) reports **6 cycles/iter on all 3 APs, every boot**
+    — the guest vCPUs genuinely run in parallel at stable speed. So the remaining
+    3-concurrent-pair cost (~3–6x per pair vs a lone pair) is **real cross-core
+    serialization on our one global `SCHED` lock**, not host noise or vCPU speed.
+    (`SCHED` is now an **MCS queue lock** like seL4's SMP kernel lock, so it does not
+    spin-herd; and the fastpaths now deliver + switch in ONE critical section
+    instead of two. Both reduce lock traffic but do not remove the single point.)
+
+    **Honest remaining gap.** That single global `SCHED` lock is fundamentally
+    seL4's big-lock regime: under truly concurrent IPC on several cores, per-pair
+    throughput degrades because every core serializes on it. Beating seL4's *big
+    lock* here requires **per-CPU run-queue locks** (seL4's own SMP design), which is
+    the concrete next step — not yet done. So the claim is: our SMP kernel is faster
+    than seL4's SMP kernel for **single-stream** IPC (matched `-DSMP=ON`: ~1355 vs
+    ~1959, ~0.69x — see below), and we have removed self-inflicted false sharing and
+    idle-lock contention, but we do **not** yet claim to beat seL4 under fully
+    concurrent multi-core IPC until per-CPU locks land.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
