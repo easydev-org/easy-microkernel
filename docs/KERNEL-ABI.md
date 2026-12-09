@@ -314,7 +314,11 @@ exists — on this x86 microvm the platform is ACPI/PVH so the fallback is taken
 boot, and the DTB path is driven through the same `platform::init` in the boot test).
 At this point every seL4/Genode mechanism this objective names is present and
 exercised; the kernel provides mechanisms only, with drivers/fs/net/shell/POSIX and
-device-tree interpretation kept in ring-3 servers where policy belongs.
+device-tree interpretation kept in ring-3 servers where policy belongs. The kernel
+heap is a **reclaiming segregated free-list allocator** (power-of-two size classes,
+blocks reused on free), so steady-state alloc/free does not grow physical memory —
+replacing the earlier non-reclaiming bump allocator (verified by a boot test showing
+a flat PMM frame count across repeated alloc/free).
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
