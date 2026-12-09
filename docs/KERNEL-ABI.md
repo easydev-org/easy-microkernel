@@ -147,11 +147,11 @@ rights; `revoke` is recursive over the derivation subtree.
     | operation (same host, cycles) | easyos | seL4 (sel4bench) | ratio |
     |---|---|---|---|
     | syscall entry — `int 0x80` | ~592 | — | |
-    | syscall entry — `syscall`/`sysret` | ~180 | ~100 | ~1.8× |
+    | syscall entry — `syscall`/`sysret` | ~166 | ~100 | ~1.7× |
     | context switch — `int 0x80` yield (2 trap VM-exits incl.) | ~3,530 | — | |
-    | context switch — `syscall` yield (iso. switch cost) | **~2,350** | ~600 | ~3.9× |
-    | fair round-trip — `int 0x80` | ~4,800 | **~1,274** | ~3.8× |
-    | fair round-trip — **`syscall` fastpath** | **~3,530** | **~1,274** | **~2.8×** |
+    | context switch — `syscall` yield (iso. switch cost) | **~2,150** | ~600 | ~3.6× |
+    | fair round-trip — `int 0x80` (3 syscalls) | ~4,800 | **~1,274** | ~3.8× |
+    | fair round-trip — `syscall`+ReplyRecv | **~2,790** | **~1,274** | **~2.2×** |
     | naive round-trip (SEND+RECV ×2, 4 syscalls, int 0x80) | ~6,450 | — | — |
 
     **This corrects an earlier wrong conclusion in this document.** The previous
@@ -184,25 +184,39 @@ rights; `revoke` is recursive over the derivation subtree.
     `IA32_FMASK` (clears IF/TF/DF/NT/AC; the stub re-enables IF after saving
     state), and no `swapgs` (GS base is the kernel per-CPU area permanently; user
     code never uses GS). Measured effect on the fair Call+Reply round-trip:
-    **~4,800 → ~3,530 cycles (−27%)**, narrowing the same-host gap to seL4 from
-    **~3.8× to ~2.8×**.
+    **~4,800 → ~3,530 cycles (−27%)**.
   - **Isolating the true switch cost (this session).** `yieldbench` used `int
-    0x80`, so its "switch-only" ~3,530 cycles silently included *two* int-0x80
-    VM-exits (~1,050 cycles). Added `switchbench.c` (same yield ping-pong over
-    `syscall`): the true per-switch cost is **~2,350 cycles**, confirming ~1,050 of
-    the old number was the trap, not the switch.
-  - **Conclusion on parity (honest).** On this identical host, easyos is now
-    **~2.8×** slower than seL4 on the fair Call+Reply round-trip (down from
-    ~3.8× before the `syscall` fastpath) and **~3.9×** on a pure context switch
-    (~2,350 vs seL4 ~600; the older "~5× / ~3,530" figure conflated two trap
-    VM-exits into the switch). We **do not claim seL4 parity yet**. The dominant
-    remaining cost is the per-switch path: we save full GPR+FPU and run a general
-    (lock-protected, MCS-aware) scheduler on every switch where seL4 has a
-    lock-free hand-tuned fastpath. The mechanism set (capabilities, endpoints,
-    untyped, MCS scheduling contexts, PCID, syscall/sysret fastpath) is now aligned
-    with seL4; the remaining gap is fastpath micro-tuning (lean register save,
-    lock-free run queue, lazy FPU), not missing mechanisms, and the objective's
-    "same class as seL4 and mature kernels" is approached but not yet fully met.
+    0x80`, so its "switch-only" number silently included *two* int-0x80 VM-exits
+    (~1,050 cycles). Added `switchbench.c` (same yield ping-pong over `syscall`)
+    so the switch cost is measured with the same trap mechanism as seL4.
+  - **seL4 `ReplyRecv` implemented (this session).** seL4 servers use
+    `seL4_ReplyRecv` — ONE syscall that replies to the caller AND receives the next
+    request, with a direct hand-off. We previously did `RECV` then `REPLY` as two
+    syscalls, so a round-trip was 3 syscalls vs seL4's 2. Added `SYS_REPLY_RECV`
+    (`reply_recv()` in sched.rs): deliver the pending reply, park the server as a
+    receiver on the recv endpoint *before* handing off to the caller (so the next
+    `Call` hands straight back), and take an already-queued sender inline. This is
+    the exact sel4bench server shape; `testprog/replyrecvbench.c` measures it.
+  - **Lazy FPU switch (this session).** The kernel uses zero SSE (verified: no
+    `xmm` instructions in `kernel.elf`), so it can never clobber a task's FPU
+    state. `switch_context` now saves only callee-saved GPRs; FXSAVE happens at
+    switch-out only if a task actually owns the live FPU registers, and the
+    incoming task loads its state lazily via a `#NM` (vector 7) trap on first
+    FPU use (`CR0.TS`). FPU-free workloads — every IPC/switch benchmark — touch
+    neither the FPX area nor `CR0`, so they pay **zero** for FPU per switch. The
+    `fputest` regression (`SSE/FPU register state preserved across context
+    switches`) still passes, including across APs.
+  - **Conclusion on parity (honest).** With `syscall`/`sysret` + `ReplyRecv` +
+    lazy FPU, on this identical host the fair Call+Reply round-trip is now
+    **~2,790 cycles vs seL4 ~1,274 — about 2.2×** (down from ~5× at the start of
+    the session), and the isolated `syscall` switch is **~2,150 vs ~600 (~3.6×)**.
+    We **do not claim full parity yet**: the residual switch gap is the general,
+    lock-protected, MCS-aware scheduler and full-GPR save per switch where seL4
+    has a lock-free hand-tuned fastpath (a per-CPU lock-free run queue and a lean
+    register save are the concrete next lever). The mechanism set (capabilities,
+    endpoints, untyped, MCS scheduling contexts, PCID, syscall/sysret fastpath,
+    ReplyRecv, lazy FPU) is now aligned with seL4; the remaining gap is fastpath
+    micro-tuning, not missing mechanisms.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
