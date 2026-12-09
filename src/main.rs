@@ -686,6 +686,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_u64(sper);
         serial::write_str("\n");
 
+        // Pure switch over the syscall fastpath (mechanism-equal to seL4) — the
+        // yieldbench above uses int 0x80, so its "switch-only" still pays two VM
+        // exits; this isolates the real switch cost.
+        let swp = unsafe { rd(&_binary_build_switchbench_peer_elf_start, &_binary_build_switchbench_peer_elf_end) };
+        let sw = unsafe { rd(&_binary_build_switchbench_elf_start, &_binary_build_switchbench_elf_end) };
+        sched::spawn(swp);
+        let sy = sched::spawn(sw);
+        sched::run();
+        if let Some(y) = sy {
+            serial::write_str("[mk]   syscall switch-only cycles/op=");
+            serial::write_u64(sched::task_exit_code(y) as u64);
+            serial::write_str("\n");
+        }
+
         // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
         // scheduling). Compare to the round-trip above to see what dominates.
         let sb = unsafe { rd(&_binary_build_sysbench_elf_start, &_binary_build_sysbench_elf_end) };
@@ -2366,6 +2380,10 @@ extern "C" {
     static _binary_build_syscallbench_elf_end: u8;
     static _binary_build_syscallbench_srv_elf_start: u8;
     static _binary_build_syscallbench_srv_elf_end: u8;
+    static _binary_build_switchbench_elf_start: u8;
+    static _binary_build_switchbench_elf_end: u8;
+    static _binary_build_switchbench_peer_elf_start: u8;
+    static _binary_build_switchbench_peer_elf_end: u8;
     static _binary_build_sysbench_elf_start: u8;
     static _binary_build_sysbench_elf_end: u8;
     static _binary_build_yieldbench_elf_start: u8;

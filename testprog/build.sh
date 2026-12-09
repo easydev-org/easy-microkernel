@@ -136,6 +136,14 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/syscallbench_srv.elf" syscallbench.c
 ld -r -b binary -o "$OUT/syscallbench_elf.o" "$OUT/syscallbench.elf"
 ld -r -b binary -o "$OUT/syscallbench_srv_elf.o" "$OUT/syscallbench_srv.elf"
+
+echo "[testprog] building syscall-fastpath pure-switch bench"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/switchbench.elf" switchbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DPEER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/switchbench_peer.elf" switchbench.c
+ld -r -b binary -o "$OUT/switchbench_elf.o" "$OUT/switchbench.elf"
+ld -r -b binary -o "$OUT/switchbench_peer_elf.o" "$OUT/switchbench_peer.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"
