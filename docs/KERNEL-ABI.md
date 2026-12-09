@@ -275,10 +275,12 @@ diagnostics** and a one-byte `SYS_CONSOLE_PUT`.
 
 **Alignment with seL4 / Genode mechanisms:** ✓ capability = sole authority
 (slot-indexed, rights, derive/revoke subtree, object kinds; the cap table is a
-**dynamic CNode** — 256 inline base slots plus a heap-owned overflow region that
-grows on demand, so there is no hard slot-count limit; the hot endpoint-
-authorization path is **O(1)** via a per-table endpoint-rights index rebuilt on
-mutation — the CNode-style fast path, not a linear slot scan), ✓ endpoint IPC
+**dynamic CNode** — a lazily heap-allocated base slot array plus a heap-owned
+overflow region that grows on demand, so the slot array is off the TCB (keeping
+Task small) and there is no hard slot-count limit; the hot endpoint-
+authorization path is **O(1)** via a per-table endpoint-rights index, and the
+send-path delivery-badge lookup is **O(1)** via an endpoint-badge index, both
+rebuilt on mutation — the CNode-style fast path, not a linear slot scan), ✓ endpoint IPC
 (rendezvous + fastpath + `Call`), ✓ reply-recv registration, ✓ **badges** for
 endpoint demultiplexing, ✓ **notification bitmaps** (multi-source), ✓ **fault
 endpoints** (a ring-3 supervisor inspects/resumes/kills a faulted task), ✓
