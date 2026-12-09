@@ -127,6 +127,20 @@ rights; `revoke` is recursive over the derivation subtree.
     Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
     no-POSIX microkernel does not provide by design).
+  - **Compared to seL4 (published, different hardware — order-of-magnitude only).**
+    seL4 context-switch cost is documented at **400–600 cycles** (LionsOS/Heiser
+    2025, citing seL4 Foundation), and intra-core fastpath round-trip IPC on the
+    three systems compared there was **986 / 2717 / 8157 cycles** (the 986 being
+    the best-tuned). Our currently measured **~3,280 cycles/switch** and
+    **~6,781 cycles/IPC round-trip** (this dev KVM host; the numbers move with
+    host) are therefore **~5–8× slower than seL4's fastpath** — expected, since we
+    take `int 0x80` (not `syscall`), save full GPR+FPU per switch, run a per-tick
+    `sc_tick` in the timer ISR, and do a bitmap/growable-cap-table lookup rather
+    than a single CNode slot read. **Conclusion: we do NOT claim performance
+    parity with seL4** — the mechanism set is aligned, the fastpath is not tuned to
+    seL4's level. A comparable (same-CPU, same-workload) benchmark is still
+    outstanding because seL4's published figures are on ARM/x86 boards, not this
+    QEMU microvm.
   - **Minimal POSIX server (user space).** `testprog/posixserver.c` is a ring-3
     service that owns a tiny ramfs and exposes a POSIX-shaped API (open/read/
     write/close) over capability IPC (control on endpoints 90/91, data in a
