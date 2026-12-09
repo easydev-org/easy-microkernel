@@ -1143,8 +1143,8 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
             // hand the CPU straight to it instead of blocking + rescheduling.
             deliver(tid, rid, &msg);
             task_mut(rid).state = ST_RUNNABLE; // runnable, not enqueued (direct)
-            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
+            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
             fastpath_to = Some(rid);
         } else {
             // No receiver waiting: park the sender with its payload in its TCB.
@@ -1161,7 +1161,7 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
         return;
     }
     schedule();
-    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// recv(ep, nwords) -> first word. Blocks until a sender arrives; the full
@@ -1188,8 +1188,8 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
             let m = task(sid).msg;
             deliver(sid, tid, &m);
             wake(sid);
-            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
+            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
             return task(tid).result;
         }
         // No sender waiting: park the receiver, recording how many words it wants.
@@ -1198,7 +1198,7 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
         block_current(idx, 2);
     }
     schedule();
-    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
     task(tid).result
 }
 
@@ -1257,7 +1257,7 @@ pub fn reply(tid: usize, word: u64) -> bool {
             rq_enqueue_locked(caller);
         }
     }
-    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
     true
 }
 
@@ -1295,8 +1295,8 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
             // it directly (the reply will fastpath back to us via reply_ep).
             deliver(tid, rid, &msg);
             task_mut(rid).state = ST_RUNNABLE;
-            IPC_MSGS.fetch_add(1, Ordering::SeqCst);
-            IPC_FASTPATH.fetch_add(1, Ordering::SeqCst);
+            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
             fastpath_to = Some(rid);
             // Mark ourselves blocked+call now (we're about to be switched out).
             task_mut(tid).state = ST_BLOCKED;
@@ -1317,7 +1317,7 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
     } else {
         schedule();
     }
-    IPC_MSGS.fetch_add(1, Ordering::SeqCst);
+    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
     task(tid).result
 }
 
