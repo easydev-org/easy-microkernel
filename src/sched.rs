@@ -634,7 +634,7 @@ fn switch_to(next: usize, keep_prev: bool) {
                 (task(next).cr3, task(next).pcid)
             };
             let n = task(next);
-            gdt::set_rsp0(n.kstack_top);
+            gdt::set_rsp0_for(me, n.kstack_top);
             crate::smp::set_syscall_rsp(me, if next == 0 { 0 } else { n.kstack_top });
             if new_cr3 != 0 {
                 paging::load_cr3_pcid(new_cr3, new_pcid);
@@ -694,7 +694,7 @@ pub fn schedule() {
                     (task(next).cr3, task(next).pcid)
                 };
                 let n = task(next);
-                gdt::set_rsp0(n.kstack_top);
+                gdt::set_rsp0_for(me, n.kstack_top);
                 crate::smp::set_syscall_rsp(me, if next == 0 { 0 } else { n.kstack_top });
                 if new_cr3 != 0 {
                     paging::load_cr3_pcid(new_cr3, new_pcid);
