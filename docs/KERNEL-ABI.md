@@ -148,9 +148,10 @@ rights; `revoke` is recursive over the derivation subtree.
     |---|---|---|---|
     | syscall entry — `int 0x80` | ~592 | — | |
     | syscall entry — `syscall`/`sysret` | ~180 | ~100 | ~1.8× |
-    | context switch (yield) | ~3,130 | ~600 | ~5× |
+    | context switch — `int 0x80` yield (2 trap VM-exits incl.) | ~3,530 | — | |
+    | context switch — `syscall` yield (iso. switch cost) | **~2,350** | ~600 | ~3.9× |
     | fair round-trip — `int 0x80` | ~4,800 | **~1,274** | ~3.8× |
-    | fair round-trip — **`syscall` fastpath** | **~3,510** | **~1,274** | **~2.75×** |
+    | fair round-trip — **`syscall` fastpath** | **~3,530** | **~1,274** | **~2.8×** |
     | naive round-trip (SEND+RECV ×2, 4 syscalls, int 0x80) | ~6,450 | — | — |
 
     **This corrects an earlier wrong conclusion in this document.** The previous
@@ -183,25 +184,32 @@ rights; `revoke` is recursive over the derivation subtree.
     `IA32_FMASK` (clears IF/TF/DF/NT/AC; the stub re-enables IF after saving
     state), and no `swapgs` (GS base is the kernel per-CPU area permanently; user
     code never uses GS). Measured effect on the fair Call+Reply round-trip:
-    **~4,800 → ~3,510 cycles (−27%)**, narrowing the same-host gap to seL4 from
-    **~3.8× to ~2.75×**.
+    **~4,800 → ~3,530 cycles (−27%)**, narrowing the same-host gap to seL4 from
+    **~3.8× to ~2.8×**.
+  - **Isolating the true switch cost (this session).** `yieldbench` used `int
+    0x80`, so its "switch-only" ~3,530 cycles silently included *two* int-0x80
+    VM-exits (~1,050 cycles). Added `switchbench.c` (same yield ping-pong over
+    `syscall`): the true per-switch cost is **~2,350 cycles**, confirming ~1,050 of
+    the old number was the trap, not the switch.
   - **Conclusion on parity (honest).** On this identical host, easyos is now
-    **~2.75×** slower than seL4 on the fair Call+Reply round-trip (down from
-    ~3.8× before the `syscall` fastpath) and **~5×** on a raw yield switch. We
-    **do not claim seL4 parity yet**. The dominant remaining costs are (a) the
-    per-switch path — we save full GPR+FPU and run a general scheduler where seL4
-    has a hand-tuned fastpath, and (b) the timer tick's per-tick `sc_tick` work.
-    The mechanism set (capabilities, endpoints, untyped, MCS scheduling contexts,
-    PCID, syscall fastpath) is now aligned with seL4; the remaining gap is fastpath
-    tuning, not missing mechanisms.
+    **~2.8×** slower than seL4 on the fair Call+Reply round-trip (down from
+    ~3.8× before the `syscall` fastpath) and **~3.9×** on a pure context switch
+    (~2,350 vs seL4 ~600; the older "~5× / ~3,530" figure conflated two trap
+    VM-exits into the switch). We **do not claim seL4 parity yet**. The dominant
+    remaining cost is the per-switch path: we save full GPR+FPU and run a general
+    (lock-protected, MCS-aware) scheduler on every switch where seL4 has a
+    lock-free hand-tuned fastpath. The mechanism set (capabilities, endpoints,
+    untyped, MCS scheduling contexts, PCID, syscall/sysret fastpath) is now aligned
+    with seL4; the remaining gap is fastpath micro-tuning (lean register save,
+    lock-free run queue, lazy FPU), not missing mechanisms, and the objective's
+    "same class as seL4 and mature kernels" is approached but not yet fully met.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
     -initrd sel4benchapp-image-x86_64-pc99 -nographic -serial mon:stdio`; read the
     `JSON OUTPUT` IPC block. easyos —
     `qemu-system-x86_64 -machine microvm,accel=kvm -cpu host -kernel build/kernel.elf`
-    and read the `switch-only`/`call+reply round-trip cycles/op` lines.
-  - **Minimal POSIX server (user space).** `testprog/posixserver.c` is a ring-3
+    and read the `switch-only`/`call+reply round-trip cycles/op` lines.  - **Minimal POSIX server (user space).** `testprog/posixserver.c` is a ring-3
     service that owns a tiny ramfs and exposes a POSIX-shaped API (open/read/
     write/close) over capability IPC (control on endpoints 90/91, data in a
     shared page) — the MINIX/Hurd pattern: the kernel stays POSIX-free and a
