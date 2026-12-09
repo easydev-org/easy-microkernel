@@ -1547,6 +1547,31 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Dynamic object table: create >MAX_OBJ (512) live objects; the table grows on
+    // demand (heap vector) instead of a fixed 512 static cap. Verify a valid id is
+    // returned for the 700th object and that it is live.
+    {
+        let mut ids = [0u64; 700];
+        let mut ok = true;
+        for i in 0..700 {
+            match object::create(object::ObjType::SharedPage) {
+                Some(id) => ids[i] = id,
+                None => { ok = false; break; }
+            }
+        }
+        let created = ids.iter().filter(|&&x| x != 0).count();
+        let last_live = ids[699] != 0 && object::is_live(ids[699]);
+        // Clean up to avoid exhausting PMM.
+        for &id in ids[..created].iter() { object::destroy(id); }
+        serial::write_str("[mk]   objtable: created=");
+        serial::write_u32(created as u32);
+        serial::write_str(" (limit was 512)\n");
+        pass(
+            ok && created == 700 && last_live,
+            "object table grows past MAX_OBJ=512 on demand (heap vector, no fixed object cap)",
+        );
+    }
+
     // Task-table capacity: prove the table holds >32 concurrently-occupied slots
     // (previously the hard limit was 32; seL4 likewise sizes its TCB array at
     // build time via CONFIG_MAX_NUM_TCB). Allocate stubs up to MAX_TASKS-1.
