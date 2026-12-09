@@ -160,9 +160,19 @@ rights; `revoke` is recursive over the derivation subtree.
     | operation (same host, cycles) | easyos (-O3) | seL4 | ratio |
     |---|---|---|---|
     | syscall entry — `syscall`/`sysret` | ~124 | ~100 | ~1.24× |
-    | context switch — `syscall` yield (isolated) | **~1,445** | ~600 | ~2.4× |
+    | **single context switch** (derived: (switch2−2·ping)/2) | **~598** | ~600 | **~1.0×** |
     | fair round-trip — `syscall`+ReplyRecv | **~1,600** | **~1,274** | **~1.26×** |
     | naive round-trip (SEND+RECV ×2, 4 syscalls) | ~3,100 | — | — |
+
+    **Correction:** `switchbench`'s "switch-only" number (~1,445) is **two** context
+    switches per yield iteration (client→peer→client), not one — so the single
+    switch is ~598 cycles, **already at parity with seL4 (~600)**. The round-trip
+    gap (~1.26×) is therefore NOT in the switch itself but in the two syscall
+    **entries** (~124 vs ~100 each), the eager **FXSAVE/FXRSTOR** (~100/switch on
+    this host) and ~155 cycles of IPC bookkeeping (cap checks, TSS/gs rsp writes).
+    Ablation: removing FXSAVE/FXRSTOR saves ~200/round-trip; a correct lazy-FPU
+    (CR0.TS) implementation is *slower* here because per-switch `mov cr0` is a
+    VM-exit-class cost under KVM.
 
     **Headline (honest):** with `-O3` (the kernel was previously unoptimised), the
     fair Call+ReplyRecv round-trip is now **~1,600 cycles vs seL4's ~1,274 — about
