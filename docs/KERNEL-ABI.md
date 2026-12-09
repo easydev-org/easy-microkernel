@@ -127,6 +127,21 @@ rights; `revoke` is recursive over the derivation subtree.
     Debian qcow2 for the Linux side). This is a **micro-benchmark**, not a
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
     no-POSIX microkernel does not provide by design).
+  - **Per-switch cost decomposition (measured this session, dev KVM host).**
+    Current: syscall entry (`int 0x80` + 15 GPR push) ≈ **597** cycles;
+    context switch (schedule + CR3 write + FPU save/restore) ≈ **~3,200**;
+    IPC round-trip ≈ **~6,750**. Controlled experiments: removing the per-switch
+    `fxsave/fxrstor` only moved the switch by **~80 cycles** (3200→3117), so FPU
+    save is *not* the bottleneck. Enabling **PCID** (to retain user TLB across CR3
+    switches) actually made switches **slower** on this KVM host (3200→~3,480) and
+    was reverted — under virtualisation a CR3 write is a VM-exit-class operation,
+    so the "TLB flush" saving does not materialise. Conclusion: the dominant
+    per-switch cost under KVM is the CR3/VM-exit, which is not removable in
+    software here. The kernel is faster than Linux `pipe` IPC but ~5–6× slower than
+    seL4's *bare-metal* fastpath numbers — part of that gap is hardware/virtualisation
+    (KVM CR3 cost), part is `int 0x80` vs `syscall` and full GPR+FPU saves. **We do
+    not claim seL4-parity on this platform**; a same-hardware bare-metal comparison
+    would be needed to separate kernel inefficiency from virtualisation overhead.
   - **Compared to seL4 (published, different hardware — order-of-magnitude only).**
     seL4 context-switch cost is documented at **400–600 cycles** (LionsOS/Heiser
     2025, citing seL4 Foundation), and intra-core fastpath round-trip IPC on the
