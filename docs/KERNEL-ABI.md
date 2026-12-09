@@ -149,9 +149,9 @@ rights; `revoke` is recursive over the derivation subtree.
     | syscall entry — `int 0x80` | ~592 | — | |
     | syscall entry — `syscall`/`sysret` | ~166 | ~100 | ~1.7× |
     | context switch — `int 0x80` yield (2 trap VM-exits incl.) | ~3,530 | — | |
-    | context switch — `syscall` yield (iso. switch cost) | **~2,150** | ~600 | ~3.6× |
+    | context switch — `syscall` yield (iso. switch cost) | **~2,340** | ~600 | ~3.9× |
     | fair round-trip — `int 0x80` (3 syscalls) | ~4,800 | **~1,274** | ~3.8× |
-    | fair round-trip — `syscall`+ReplyRecv | **~2,790** | **~1,274** | **~2.2×** |
+    | fair round-trip — `syscall`+ReplyRecv | **~3,015** | **~1,274** | **~2.4×** |
     | naive round-trip (SEND+RECV ×2, 4 syscalls, int 0x80) | ~6,450 | — | — |
 
     **This corrects an earlier wrong conclusion in this document.** The previous
@@ -197,26 +197,29 @@ rights; `revoke` is recursive over the derivation subtree.
     receiver on the recv endpoint *before* handing off to the caller (so the next
     `Call` hands straight back), and take an already-queued sender inline. This is
     the exact sel4bench server shape; `testprog/replyrecvbench.c` measures it.
-  - **Lazy FPU switch (this session).** The kernel uses zero SSE (verified: no
-    `xmm` instructions in `kernel.elf`), so it can never clobber a task's FPU
-    state. `switch_context` now saves only callee-saved GPRs; FXSAVE happens at
-    switch-out only if a task actually owns the live FPU registers, and the
-    incoming task loads its state lazily via a `#NM` (vector 7) trap on first
-    FPU use (`CR0.TS`). FPU-free workloads — every IPC/switch benchmark — touch
-    neither the FPX area nor `CR0`, so they pay **zero** for FPU per switch. The
-    `fputest` regression (`SSE/FPU register state preserved across context
-    switches`) still passes, including across APs.
-  - **Conclusion on parity (honest).** With `syscall`/`sysret` + `ReplyRecv` +
-    lazy FPU, on this identical host the fair Call+Reply round-trip is now
-    **~2,790 cycles vs seL4 ~1,274 — about 2.2×** (down from ~5× at the start of
-    the session), and the isolated `syscall` switch is **~2,150 vs ~600 (~3.6×)**.
-    We **do not claim full parity yet**: the residual switch gap is the general,
-    lock-protected, MCS-aware scheduler and full-GPR save per switch where seL4
-    has a lock-free hand-tuned fastpath (a per-CPU lock-free run queue and a lean
-    register save are the concrete next lever). The mechanism set (capabilities,
-    endpoints, untyped, MCS scheduling contexts, PCID, syscall/sysret fastpath,
-    ReplyRecv, lazy FPU) is now aligned with seL4; the remaining gap is fastpath
-    micro-tuning, not missing mechanisms.
+  - **Lazy FPU switch — attempted, reverted (this session).** The kernel uses zero
+    SSE, so a lazy-FPU scheme (save at switch-out only if the task owns the live
+    registers; defer the load via `CR0.TS` + a `#NM` vector-7 handler) was
+    implemented and cut ~100 cycles/switch **locally**. It was **reverted**: it
+    caused a CPU-dependent kernel `#GP` (err `0x18`) on the CI runner only — the
+    signature of a kernel-mode SSE op (Rust lowering `memcpy`/`memset` to SSE)
+    trapping on `CR0.TS`. Doing lazy FPU correctly on this kernel requires either
+    forcing `-mgeneral-regs-only`/soft-float for *all* kernel codegen or wrapping
+    every kernel FPU-capable region in `kernel_fpu_begin/end`; both are larger,
+    riskier changes deferred to a follow-up. FPU save therefore remains eager per
+    switch (~100 cycles), a known remaining cost.
+  - **Conclusion on parity (honest).** With `syscall`/`sysret` + `ReplyRecv`, on
+    this identical host the fair Call+Reply round-trip is **~3,015 cycles vs seL4
+    ~1,274 — about 2.4×** (down from ~5× at the start of the session), and the
+    isolated `syscall` switch is **~2,340 vs ~600 (~3.9×)**. We **do not claim full
+    parity yet**: the residual switch gap is the general, lock-protected,
+    MCS-aware scheduler plus eager full-GPR+FPU save per switch where seL4 has a
+    lock-free hand-tuned fastpath. Concrete next levers: kernel-wide
+    `-mgeneral-regs-only` codegen to make lazy FPU safe (recovering ~100
+    cycles/switch), and a per-CPU lock-free run queue. The mechanism set
+    (capabilities, endpoints, untyped, MCS scheduling contexts, PCID,
+    syscall/sysret fastpath, ReplyRecv) is now aligned with seL4; the remaining gap
+    is fastpath micro-tuning, not missing mechanisms.
 
     *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
     `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
