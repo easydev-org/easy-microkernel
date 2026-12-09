@@ -230,11 +230,11 @@ static mut IDLE_KCTX: [u64; MAX_CORES] = [0; MAX_CORES];
 static mut IDLE_FPU: [FpuArea; MAX_CORES] = [const { FpuArea([0; 512]) }; MAX_CORES];
 static mut BOOT_CR3_BY_CORE: [u64; MAX_CORES] = [0; MAX_CORES];
 static mut IDLE_CR3: [u64; MAX_CORES] = [0; MAX_CORES];
-static AP_READY: [core::sync::atomic::AtomicBool; MAX_CORES] = [
-    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
-    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
-    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
-    core::sync::atomic::AtomicBool::new(false), core::sync::atomic::AtomicBool::new(false),
+static AP_READY: [Pad64<core::sync::atomic::AtomicBool>; MAX_CORES] = [
+    const { Pad64(core::sync::atomic::AtomicBool::new(false)) }, const { Pad64(core::sync::atomic::AtomicBool::new(false)) },
+    const { Pad64(core::sync::atomic::AtomicBool::new(false)) }, const { Pad64(core::sync::atomic::AtomicBool::new(false)) },
+    const { Pad64(core::sync::atomic::AtomicBool::new(false)) }, const { Pad64(core::sync::atomic::AtomicBool::new(false)) },
+    const { Pad64(core::sync::atomic::AtomicBool::new(false)) }, const { Pad64(core::sync::atomic::AtomicBool::new(false)) },
 ];
 
 static SCHED_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -786,7 +786,7 @@ pub fn preempt(from_user: bool) {
     }
     // Don't schedule on a core whose per-CPU scheduler state isn't set up yet.
     let me = crate::smp::this_cpu();
-    if me != 0 && !AP_READY[me & (MAX_CORES - 1)].load(Ordering::Relaxed) {
+    if me != 0 && !AP_READY[me & (MAX_CORES - 1)].0.load(Ordering::Relaxed) {
         return;
     }
     PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
@@ -2230,6 +2230,18 @@ pub fn run() {
             continue;
         }
         no_progress_spins = 0; // there was runnable work → progress
+        // Lock-free idle backoff for THIS core. If nothing is queued for the BSP
+        // itself, do NOT call schedule()/reclaim_dead() (each takes the global
+        // SCHED lock): the real work may be pinned to an AP, and a BSP that spins
+        // on the shared lock every iteration makes the AP's every IPC contend on
+        // the same cache line — self-inflicted big-lock serialization (this made a
+        // LONE AP pair swing up to 6x). Read the per-core atomic instead and back
+        // off, exactly like the AP idle loop. `all_user_tasks_done()` above is a
+        // lock-free scan, so round completion is still detected each iteration.
+        if RQ_ATOMIC[0].0.load(Ordering::Acquire) == 0 {
+            for _ in 0..512 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+            continue;
+        }
         // If every runnable task is MCS budget-blocked, calling schedule() would just
         // bounce to idle and spin. Instead wait one timer tick so sc_tick replenishes
         // a budget (hlt returns on the next interrupt), then retry.
@@ -2319,7 +2331,7 @@ pub unsafe fn ap_prepare(core: usize, tid: usize, kstack_top: u64) {
 }
 pub unsafe fn ap_enter(cr3: u64, pcid: u16, entry: u64, user_rsp: u64, start_arg: u64) -> ! { paging::load_cr3_pcid(cr3, pcid); user::enter_user_iretq(cr3, entry, user_rsp, start_arg) }
 pub fn run_task_on_core(core: usize, tid: usize) {
-    AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
+    AP_READY[core & (MAX_CORES - 1)].0.store(true, Ordering::Relaxed);
     let (cr3, pcid, entry, user_rsp, kstack_top, start_arg) = { let n = task(tid); (n.cr3, n.pcid, n.entry, n.user_rsp, n.kstack_top, n.start_arg) };
     unsafe {
         CUR_BY_CORE[core & (MAX_CORES - 1)].0 = tid;
@@ -2337,7 +2349,7 @@ pub fn ap_sched_init(core: usize) {
         IDLE_CR3[core & (MAX_CORES - 1)] = idle_cr3;
         IDLE_KCTX[core & (MAX_CORES - 1)] = 0;
     }
-    AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
+    AP_READY[core & (MAX_CORES - 1)].0.store(true, Ordering::Relaxed);
 }
 
 /// Per-CPU scheduler loop for an AP. Pops tasks from this core's run-queue
@@ -2348,12 +2360,12 @@ pub fn ap_sched_init(core: usize) {
 pub fn ap_scheduler_loop(core: usize) -> ! {
     let core = core & (MAX_CORES - 1);
     ap_sched_init(core);
-    crate::smp::AP_STAGE[core].store(10, Ordering::SeqCst);
+    crate::smp::AP_STAGE[core].0.store(10, Ordering::SeqCst);
     // Don't touch shared TASKS until the BSP has finished bring_up.
     while !crate::smp::AP_GO.load(Ordering::SeqCst) {
         for _ in 0..1024 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
     }
-    crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
+    crate::smp::AP_STAGE[core].0.store(11, Ordering::SeqCst);
     // Enable this AP's LAPIC timer (vector 0x20, same as the BSP's PIT IRQ0) and
     // unmask interrupts so the AP preempts its own user tasks symmetrically. The
     // timer only matters while a user task runs (preempt() gates on from_user and
@@ -2375,11 +2387,11 @@ pub fn ap_scheduler_loop(core: usize) -> ! {
             unsafe { rq_has_runnable_locked(core) }
         };
         if has_work {
-            crate::smp::AP_STAGE[core].store(12, Ordering::SeqCst);
+            crate::smp::AP_STAGE[core].0.store(12, Ordering::SeqCst);
             // Run until the task exits/blocks; switch_context returns us to this
             // core's idle context (the loop here) when nothing else is runnable.
             schedule();
-            crate::smp::AP_STAGE[core].store(11, Ordering::SeqCst);
+            crate::smp::AP_STAGE[core].0.store(11, Ordering::SeqCst);
         } else {
             // No work queued for this core right now: idle, then re-check. An AP
             // is a permanent worker — never retired after one task.

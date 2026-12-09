@@ -255,7 +255,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_u32(online as u32);
                 serial::write_str(" stages=");
                 for i in 0..smp::MAX_CPUS {
-                    serial::write_u32(smp::AP_STAGE[i].load(core::sync::atomic::Ordering::SeqCst) as u32);
+                    serial::write_u32(smp::AP_STAGE[i].0.load(core::sync::atomic::Ordering::SeqCst) as u32);
                     serial::write_str(",");
                 }
                 serial::write_str(" work=");
@@ -285,6 +285,17 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     for _ in 0..30_000_000_000u64 { let mut d=true; for k in 0..np { if let Some(c)=cl[k]{let st=sched::task_ref(c).state; if st!=sched::ST_DEAD&&st!=sched::ST_UNUSED{d=false;break;}}} if d{break;} core::hint::spin_loop(); }
                     for k in 0..np { if let Some(c)=cl[k] { serial::write_str("[mk]   mcpair core="); serial::write_u32(ap_cores[k] as u32); serial::write_str(" cycles/op="); serial::write_u64(sched::task_exit_code(c) as u64); serial::write_str("\n"); } }
                     serial::write_str("[mk]   mcpairs="); serial::write_u32(np as u32); serial::write_str("\n");
+                    // Pure-compute probe: 3 tasks on distinct AP cores, NO syscalls/
+                    // locks in the loop. Reports raw cycles/iter per core — isolates
+                    // guest-vCPU speed from any kernel IPC/lock cost.
+                    let mut ccl:[Option<usize>;4]=[None;4];
+                    for k in 0..np {
+                        let core=ap_cores[k] as u8;
+                        let ca=(1u64<<41);
+                        if let Some(c)=sched::spawn_with_arg(mc,ca){ sched::set_pref_cpu(c,core); ccl[k]=Some(c); }
+                    }
+                    for _ in 0..30_000_000_000u64 { let mut d=true; for k in 0..np { if let Some(c)=ccl[k]{let st=sched::task_ref(c).state; if st!=sched::ST_DEAD&&st!=sched::ST_UNUSED{d=false;break;}}} if d{break;} core::hint::spin_loop(); }
+                    for k in 0..np { if let Some(c)=ccl[k] { serial::write_str("[mk]   compute core="); serial::write_u32(ap_cores[k] as u32); serial::write_str(" cycles/iter="); serial::write_u64(sched::task_exit_code(c) as u64); serial::write_str("\n"); } }
                 }
 
                 {

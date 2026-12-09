@@ -58,6 +58,6 @@ pub fn bump_work(core: usize) {
 /// Bump this core's tick counter (called from the timer ISR on each core).
 #[inline]
 pub fn bump_tick(core: usize) {
-    crate::smp::TICKS[core & (crate::smp::MAX_CPUS - 1)]
+    crate::smp::TICKS[core & (crate::smp::MAX_CPUS - 1)].0
         .fetch_add(1, Ordering::Relaxed);
 }

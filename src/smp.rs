@@ -29,23 +29,27 @@ pub static AP_COUNT: AtomicUsize = AtomicUsize::new(0);
 static AP_ID_BITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static BSP_ID: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 // Core index 0 is the BSP; APs take 1,2,... Distinct-core counters live here.
-pub static CORE_WORK: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+/// Cache-line-padded wrapper: each element on its own 64-byte line so per-core
+/// counters don't false-share (a major multi-core cost we measured).
+#[repr(C, align(64))]
+pub struct Pad64<T>(pub T);
+pub static CORE_WORK: [Pad64<core::sync::atomic::AtomicU64>; MAX_CPUS] = [
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
 ];
-pub static TICKS: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+pub static TICKS: [Pad64<core::sync::atomic::AtomicU64>; MAX_CPUS] = [
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
 ];
-pub static AP_STAGE: [core::sync::atomic::AtomicU64; MAX_CPUS] = [
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0),
+pub static AP_STAGE: [Pad64<core::sync::atomic::AtomicU64>; MAX_CPUS] = [
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
+    const { Pad64(core::sync::atomic::AtomicU64::new(0)) }, const { Pad64(core::sync::atomic::AtomicU64::new(0)) },
 ];
 pub static DIAG_HALT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// Set by the BSP after bring_up; APs wait for it before touching shared TASKS.
@@ -76,17 +80,17 @@ pub fn this_cpu() -> usize {
 }
 
 pub fn core_work(core: usize) -> u64 {
-    CORE_WORK[core & (MAX_CPUS - 1)].load(Ordering::Relaxed)
+    CORE_WORK[core & (MAX_CPUS - 1)].0.load(Ordering::Relaxed)
 }
 
 pub fn bump_core_work(core: usize) {
-    CORE_WORK[core & (MAX_CPUS - 1)].fetch_add(1, Ordering::Relaxed);
+    CORE_WORK[core & (MAX_CPUS - 1)].0.fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn cores_active() -> usize {
     let mut n = 0;
     for i in 0..MAX_CPUS {
-        if CORE_WORK[i].load(Ordering::Relaxed) > 0 { n += 1; }
+        if CORE_WORK[i].0.load(Ordering::Relaxed) > 0 { n += 1; }
     }
     n
 }
