@@ -121,10 +121,6 @@ isr_common:
     movq %rsp, %rdi     /* arg0 = *mut TrapFrame */
     call isr_dispatch
 
-    /* Mask interrupts while restoring the frame so a timer cannot fire between the
-     * pops and iretq and shift/re-enter on this stack (defensive against a rare
-     * frame-corruption GP). iretq restores IF from the saved user RFLAGS. */
-    cli
     popq %r15
     popq %r14
     popq %r13
