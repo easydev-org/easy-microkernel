@@ -1056,22 +1056,11 @@ fn ep_cap_badge(tid: usize, idx: u64) -> u64 {
 }
 
 fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {
-    let t = task(tid);
-    // A cap stores the endpoint identifier in one of two forms: a small static
-    // id (< MAX_EP, used directly as the rendezvous slot) or a high object id
-    // (>= OBJ_ID_BASE, resolved to its EPS slot). Match if the caller's argument
-    // and the cap refer to the same rendezvous slot.
-    let want_key = resolve_ep(idx);
-    for slot in 0..crate::cap::MAX_SLOTS {
-        if let Some(c) = t.caps.get(slot) {
-            if let ObjKind::Endpoint(x) = c.kind {
-                if resolve_ep(x) == want_key && c.rights.contains(need) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // O(1): the cap table maintains an endpoint-key -> rights index (rebuilt on
+    // mutation), so authorization is a single lookup rather than a linear scan of
+    // all slots — the CNode-style fast path.
+    let want_key = resolve_ep(idx) as usize;
+    task(tid).caps.ep_rights_has(want_key, need)
 }
 
 /// Install a set of transferred caps into a task's table; record the first slot.

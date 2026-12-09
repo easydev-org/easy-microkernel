@@ -89,11 +89,45 @@ impl ObjKind {
 
 pub struct CapTable {
     pub slots: [Cap; MAX_SLOTS],
+    /// O(1) endpoint-rights index: for each endpoint rendezvous key (0..256), the
+    /// OR of the rights held via (possibly several) Endpoint caps to that key. It is
+    /// rebuilt whenever the table mutates, so the hot IPC authorization path
+    /// (`check_ep_cap`) is an O(1) lookup rather than a linear slot scan — the seL4
+    /// CNode-style fast path. Index is only valid after a `reindex`.
+    pub ep_rights: [u8; 256],
+}
+
+/// Resolve a cap's endpoint identifier to its rendezvous key (small static ids are
+/// used directly; high object ids map to their allocated EPS slot). Mirrors
+/// `sched::resolve_ep`; kept here so the index can be built without the scheduler.
+fn ep_key_of(x: u64) -> Option<usize> {
+    let k = if x < 256 { x } else { crate::object::endpoint_slot(x)? as u64 };
+    Some(k as usize)
 }
 
 impl CapTable {
     pub const fn new() -> Self {
-        CapTable { slots: [EMPTY_CAP; MAX_SLOTS] }
+        CapTable { slots: [EMPTY_CAP; MAX_SLOTS], ep_rights: [0; 256] }
+    }
+
+    /// Rebuild the O(1) endpoint-rights index from the slot array. Called after any
+    /// mutation (mint/derive/revoke/revoke_object).
+    fn reindex(&mut self) {
+        self.ep_rights = [0u8; 256];
+        for s in 0..MAX_SLOTS {
+            if let ObjKind::Endpoint(x) = self.slots[s].kind {
+                if let Some(k) = ep_key_of(x) {
+                    self.ep_rights[k] |= self.slots[s].rights.0;
+                }
+            }
+        }
+    }
+
+    /// O(1) check: does this table hold an Endpoint cap on rendezvous key `key` with
+    /// rights `need`? Uses the incrementally-maintained index.
+    #[inline]
+    pub fn ep_rights_has(&self, key: usize, need: Rights) -> bool {
+        key < 256 && (self.ep_rights[key] & need.0) == need.0
     }
 
     /// Insert a freshly minted capability; returns its slot index or None if full.
@@ -106,6 +140,11 @@ impl CapTable {
         for i in 0..MAX_SLOTS {
             if let ObjKind::Empty = self.slots[i].kind {
                 self.slots[i] = Cap { kind, rights, badge, parent };
+                if let ObjKind::Endpoint(x) = kind {
+                    if let Some(k) = ep_key_of(x) {
+                        self.ep_rights[k] |= rights.0;
+                    }
+                }
                 return Some(i);
             }
         }
@@ -130,7 +169,9 @@ impl CapTable {
         if slot >= MAX_SLOTS || self.slots[slot].kind == ObjKind::Empty {
             return 0;
         }
-        self.revoke_subtree(slot as i16)
+        let n = self.revoke_subtree(slot as i16);
+        self.reindex();
+        n
     }
 
     fn revoke_subtree(&mut self, root: i16) -> usize {
@@ -191,6 +232,9 @@ impl CapTable {
                 self.slots[i] = EMPTY_CAP;
                 n += 1;
             }
+        }
+        if n > 0 {
+            self.reindex();
         }
         n
     }

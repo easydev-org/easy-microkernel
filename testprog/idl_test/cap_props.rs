@@ -10,6 +10,15 @@
 mod cap;
 use cap::*;
 
+// Minimal host shim for the kernel `object` module that cap.rs references for the
+// endpoint-key index (only needed for high object-id endpoints; the property tests
+// use small static ids, so this is never actually hit).
+mod object {
+    pub fn endpoint_slot(_id: u64) -> Option<u16> {
+        None
+    }
+}
+
 fn rng(x: &mut u64) -> u64 {
     *x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     *x
