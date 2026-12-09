@@ -276,10 +276,12 @@ cycles leak no per-cycle frames), ✓ **larger task table** (`TASKS[64]`, up fro
 — seL4 likewise sizes its TCB array at build time; a test proves >32 concurrent
 tasks), ✓ **untyped-backed task memory** (each task's kernel stack is carved from
 the PMM's untyped-managed pool at spawn and freed at teardown, not embedded in the
-TCB), ✓ **untyped-backed TCBs** (the TCB metadata structs are heap-allocated from
-the untyped-backed kernel heap, not a static array — `TASKS` is a pointer table;
-the array length stays bounded at `MAX_TASKS=64` exactly as seL4 bounds TCBs via
-`CONFIG_MAX_NUM_TCB`, but the TCB memory is untyped-backed), ✓ **untyped-backed
+TCB), ✓ **untyped-backed TCBs** (each slot's TCB backing store is carved directly
+from the PMM — the kernel's untyped-managed physical memory — via
+`alloc_contiguous`, not the kernel heap; `TASKS` is a pointer table and the TCB
+memory is a fixed per-slot pool reused across spawn/teardown, bounded at
+`MAX_TASKS=64` exactly as seL4 bounds TCBs via `CONFIG_MAX_NUM_TCB`), ✓
+**untyped-backed
 boot memory** (the kernel-as-root-task reserves a boot untyped pool and carves its
 internal image regions from it), ✓ **MCS scheduling contexts** (each TCB binds a
 budget/period scheduling context; the budget is charged per tick, replenished each
