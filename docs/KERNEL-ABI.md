@@ -154,10 +154,15 @@ rights; `revoke` is recursive over the derivation subtree.
     switch, so seL4 **also does FXSAVE+FXRSTOR on every switch** — identical to our
     eager path. The `clts`-only fast path only fires when the *same* thread is
     rescheduled consecutively (not a benchmark ping-pong). So FPU save is **not**
-    our differentiator: both kernels pay it. (We also can't use our previous
-    `CR0.TS`-per-switch trick: setting TS needs `mov cr0`, a VM-exit-class cost
-    under KVM, ~200 cycles, exceeding what it saves. `clts` is cheap but only
+    our differentiator: both kernels pay it. (We also can't use a `CR0.TS`-per-switch
+    trick: setting TS needs `mov cr0`, which — tested this session — both costs a
+    VM-exit-class amount under KVM *and* is hazardous here: inserting even a harmless
+    `mov cr0` in `switch_context` hung the `-smp 1` boot. `clts` is cheap but only
     *clears* TS.) The kernel is built with `-mno-sse` so it never executes SSE.
+    **Measured ceiling:** at `-O3`, removing FXSAVE/FXRSTOR entirely (incorrect, but
+    an upper bound) gives ReplyRecv ~1,362 (≈1.07× seL4) — so FPU save is ~223 of the
+    gap, but it is *shared cost* with seL4 and cannot be safely skipped on this KVM
+    host. The safe software ceiling is therefore ~1.24×.
   - **Per-switch cost decomposition at `-O3` via ablation (this session, honest).**
     Measured on the dev KVM host by selectively removing each cost:
     - syscall ping-only (entry, no switch): **~124** cycles (vs seL4 ~100).
