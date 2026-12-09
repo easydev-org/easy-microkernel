@@ -292,9 +292,12 @@ runs out of budget is skipped live, verified end-to-end: a task under a
 2/20 budget completes ~1/10 the work of an unbudgeted peer in the same wall window,
 and the scheduler waits one tick for replenishment when all runnable tasks are
 budget-blocked rather than spinning), ✓
-**retype-on-demand untyped** (a per-untyped allocation bitmap tracks which pages
-are subdivided; carving an already-used offset is refused, and destroying a carved
-object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`), ✓
+**retype-on-demand untyped** (like seL4, granularity is 2^n — 4 KiB pages — not
+byte-level; seL4's `MinUntypedBits` is 12 by default too. Where we differ from
+seL4: we track subdivided pages with a per-untyped bitmap and allow reclaim of any
+carved page on object destroy, whereas seL4 uses a single monotonic **watermark** per
+untyped and only reclaims via revoking child capabilities. Functionally equivalent
+for object creation; the representation differs — `SYS_UNTYPED_RETYPE`), ✓
 **TCB and SchedContext as first-class objects retyped from untyped that a live task
 actually runs under** (`SYS_UNTYPED_RETYPE` type 1/2 mints `ObjKind::Tcb`/
 `SchedContext`; `spawn_with_tcb` makes a spawned task record the retyped TCB id and
