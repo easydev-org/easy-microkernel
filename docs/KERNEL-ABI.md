@@ -258,7 +258,9 @@ TSS/GS, and the arch primitives a server cannot do itself: **boot/panic
 diagnostics** and a one-byte `SYS_CONSOLE_PUT`.
 
 **Alignment with seL4 / Genode mechanisms:** ✓ capability = sole authority
-(slot-indexed, rights, derive/revoke subtree, object kinds; the hot endpoint-
+(slot-indexed, rights, derive/revoke subtree, object kinds; the cap table is a
+**dynamic CNode** — 256 inline base slots plus a heap-owned overflow region that
+grows on demand, so there is no hard slot-count limit; the hot endpoint-
 authorization path is **O(1)** via a per-table endpoint-rights index rebuilt on
 mutation — the CNode-style fast path, not a linear slot scan), ✓ endpoint IPC
 (rendezvous + fastpath + `Call`), ✓ reply-recv registration, ✓ **badges** for
