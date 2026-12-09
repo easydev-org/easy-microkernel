@@ -37,6 +37,10 @@ pub struct FpuArea(pub [u8; 512]);
 pub struct Task {
     pub state: u8,
     pub cr3: u64,
+    /// PCID (0..4094) tagging this task's address space, so its user TLB entries
+    /// survive a context switch (CR3.NOFLUSH). 0 is reserved for the kernel boot
+    /// space; user spaces get 1..MAX_PCID. Unused when the CPU lacks PCID.
+    pub pcid: u16,
     pub kstack_top: u64,
     /// Physical base of this task's kernel stack, allocated from PMM (untyped-
     /// managed memory) at spawn and freed at teardown. 0 for the boot/idle task
@@ -103,6 +107,7 @@ impl Task {
         Task {
             state: ST_UNUSED,
             cr3: 0,
+            pcid: 0,
             kstack_top: 0,
             kstack_phys: 0,
             kctx: 0,
@@ -156,6 +161,34 @@ static mut TCB_PHYS: [u64; MAX_TASKS] = [0; MAX_TASKS];
 const TCB_FRAMES: usize =
     (core::mem::size_of::<Task>() + crate::pmm::FRAME_SIZE - 1) / crate::pmm::FRAME_SIZE;
 pub static mut CURRENT: usize = 0;
+
+// ---- PCID allocator (address-space tags for TLB retention across switches) ----
+// PCID 0 is reserved for the kernel boot space. Each user address space receives
+// a PCID that is NEVER reused (monotonic 1..=MAX_PCID). This is deliberate: if a
+// PCID were recycled while another core still held stale TLB entries under it,
+// INVPCID on the local core would not clear the remote one (no IPI broadcast) and
+// the new space could resolve the old one's mappings. Never reusing a tag makes
+// stale entries permanently unreachable (lookups are PCID-qualified) at the cost
+// of a finite tag space — ample here (MAX_TASKS=64 concurrent, 4094 tags). When
+// exhausted we fall back to PCID 0 (full flush), which is still correct.
+pub const MAX_PCID: u16 = 4094;
+static mut PCID_NEXT: u16 = 1;
+
+/// Allocate a fresh PCID for a new address space. Monotonic (never reused). An
+/// exhausted pool returns 0 = "no PCID", meaning that space takes the full-flush
+/// path (correct, just slower). Caller holds SCHED or is single-core at spawn.
+fn pcid_alloc() -> u16 {
+    unsafe {
+        if !crate::cpu::PCID_ENABLED.load(core::sync::atomic::Ordering::Relaxed) { return 0; }
+        let p = PCID_NEXT;
+        if p >= MAX_PCID {
+            return 0; // exhausted: full-flush fallback (never happens at our scale)
+        }
+        PCID_NEXT = p + 1;
+        p
+    }
+}
+
 
 /// Return `*mut Task` for slot `i`, allocating (from the heap/untyped) on first
 /// use. Returns null on allocation failure.
@@ -569,11 +602,15 @@ fn switch_to(next: usize, keep_prev: bool) {
         }
         unsafe {
             CUR_BY_CORE[me & (MAX_CORES - 1)] = next;
-            let new_cr3 = if next == 0 { IDLE_CR3[me & (MAX_CORES - 1)] } else { task(next).cr3 };
+            let (new_cr3, new_pcid) = if next == 0 {
+                (IDLE_CR3[me & (MAX_CORES - 1)], 0u16)
+            } else {
+                (task(next).cr3, task(next).pcid)
+            };
             let n = task(next);
             gdt::set_rsp0(n.kstack_top);
             if new_cr3 != 0 {
-                paging::load_cr3(new_cr3);
+                paging::load_cr3_pcid(new_cr3, new_pcid);
             }
             let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
             let old_slot = if prev == 0 {
@@ -624,15 +661,15 @@ pub fn schedule() {
                 // TASKS[0].cr3 is only meaningful on the BSP (set by run()); on an
                 // AP it is 0, and loading CR3=0 would fault. Each core has its own
                 // idle address space recorded in IDLE_CR3.
-                let new_cr3 = if next == 0 {
-                    IDLE_CR3[me & (MAX_CORES - 1)]
+                let (new_cr3, new_pcid) = if next == 0 {
+                    (IDLE_CR3[me & (MAX_CORES - 1)], 0u16)
                 } else {
-                    task(next).cr3
+                    (task(next).cr3, task(next).pcid)
                 };
                 let n = task(next);
                 gdt::set_rsp0(n.kstack_top);
                 if new_cr3 != 0 {
-                    paging::load_cr3(new_cr3);
+                    paging::load_cr3_pcid(new_cr3, new_pcid);
                 }
                 let new_rsp = if next == 0 { IDLE_KCTX[me & (MAX_CORES - 1)] } else { n.kctx };
                 let old_slot = if prev == 0 {
@@ -844,6 +881,7 @@ pub fn reclaim_dead() {
             paging::free_user_space(t.cr3);
             free_kstack(t.kstack_phys);
             t.cr3 = 0;
+            t.pcid = 0;
             t.kstack_phys = 0;
             t.state = ST_UNUSED;
             t.caps = CapTable::new();
@@ -1493,6 +1531,7 @@ pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Se
     };
     let t = task_mut(tid);
     t.cr3 = pml4;
+    t.pcid = pcid_alloc();
     t.entry = entry;
     t.user_rsp = stack_top;
     t.state = ST_RUNNABLE;
@@ -1530,6 +1569,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
                     paging::free_user_space(t.cr3);
                     free_kstack(t.kstack_phys);
                     t.cr3 = 0;
+                    t.pcid = 0;
                     t.kstack_phys = 0;
                     t.state = ST_UNUSED;
                     t.caps = CapTable::new();
@@ -1542,6 +1582,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
     };
     let t = task_mut(tid);
     t.cr3 = pml4;
+    t.pcid = pcid_alloc();
     t.entry = entry;
     t.user_rsp = user::USER_STACK_TOP;
     t.state = ST_RUNNABLE;
@@ -2121,17 +2162,17 @@ pub unsafe fn ap_prepare(core: usize, tid: usize, kstack_top: u64) {
     gdt::set_rsp0_for(core, kstack_top);
     AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
 }
-pub unsafe fn ap_enter(cr3: u64, entry: u64, user_rsp: u64) -> ! { paging::load_cr3(cr3); user::enter_user_iretq(cr3, entry, user_rsp) }
+pub unsafe fn ap_enter(cr3: u64, pcid: u16, entry: u64, user_rsp: u64) -> ! { paging::load_cr3_pcid(cr3, pcid); user::enter_user_iretq(cr3, entry, user_rsp) }
 pub fn run_task_on_core(core: usize, tid: usize) {
     AP_READY[core & (MAX_CORES - 1)].store(true, Ordering::Relaxed);
-    let (cr3, entry, user_rsp, kstack_top) = {
+    let (cr3, pcid, entry, user_rsp, kstack_top) = {
         let n = task(tid);
-        (n.cr3, n.entry, n.user_rsp, n.kstack_top)
+        (n.cr3, n.pcid, n.entry, n.user_rsp, n.kstack_top)
     };
     unsafe {
         CUR_BY_CORE[core & (MAX_CORES - 1)] = tid;
         gdt::set_rsp0_for(core, kstack_top);
-        paging::load_cr3(cr3);
+        paging::load_cr3_pcid(cr3, pcid);
     }
     AP_LAST_TID.store(tid as u64, Ordering::SeqCst);
     unsafe { user::enter_user_iretq(cr3, entry, user_rsp) }

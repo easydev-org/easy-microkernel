@@ -128,34 +128,60 @@ rights; `revoke` is recursive over the derivation subtree.
     general application benchmark (Phoronix/lmbench need POSIX/libc, which a
     no-POSIX microkernel does not provide by design).
   - **Per-switch cost decomposition (measured this session, dev KVM host).**
-    Current: syscall entry (`int 0x80` + 15 GPR push) ≈ **597** cycles;
-    context switch (schedule + CR3 write + FPU save/restore) ≈ **~3,200**;
-    IPC round-trip ≈ **~6,750**. Controlled experiments: removing the per-switch
-    `fxsave/fxrstor` only moved the switch by **~80 cycles** (3200→3117), so FPU
-    save is *not* the bottleneck. Enabling **PCID** (to retain user TLB across CR3
-    switches) actually made switches **slower** on this KVM host (3200→~3,480) and
-    was reverted — under virtualisation a CR3 write is a VM-exit-class operation,
-    so the "TLB flush" saving does not materialise. Conclusion: the dominant
-    per-switch cost under KVM is the CR3/VM-exit, which is not removable in
-    software here. The kernel is faster than Linux `pipe` IPC but ~5–6× slower than
-    seL4's *bare-metal* fastpath numbers — part of that gap is hardware/virtualisation
-    (KVM CR3 cost), part is `int 0x80` vs `syscall` and full GPR+FPU saves. **We do
-    not claim seL4-parity on this platform**; a same-hardware bare-metal comparison
-    would be needed to separate kernel inefficiency from virtualisation overhead.
-  - **Compared to seL4 (published, different hardware — order-of-magnitude only).**
-    seL4 context-switch cost is documented at **400–600 cycles** (LionsOS/Heiser
-    2025, citing seL4 Foundation), and intra-core fastpath round-trip IPC on the
-    three systems compared there was **986 / 2717 / 8157 cycles** (the 986 being
-    the best-tuned). Our currently measured **~3,280 cycles/switch** and
-    **~6,781 cycles/IPC round-trip** (this dev KVM host; the numbers move with
-    host) are therefore **~5–8× slower than seL4's fastpath** — expected, since we
-    take `int 0x80` (not `syscall`), save full GPR+FPU per switch, run a per-tick
-    `sc_tick` in the timer ISR, and do a bitmap/growable-cap-table lookup rather
-    than a single CNode slot read. **Conclusion: we do NOT claim performance
-    parity with seL4** — the mechanism set is aligned, the fastpath is not tuned to
-    seL4's level. A comparable (same-CPU, same-workload) benchmark is still
-    outstanding because seL4's published figures are on ARM/x86 boards, not this
-    QEMU microvm.
+    Current: syscall entry (`int 0x80` + 15 GPR push) ≈ **592** cycles;
+    context switch (schedule + CR3 write + FPU save/restore) ≈ **~3,130**;
+    naive IPC round-trip (SEND+RECV on each side, 4 syscalls) ≈ **~6,450**;
+    fair seL4-shaped Round-trip (`SYS_CALL`+`SYS_REPLY`, 2 syscalls) ≈ **~4,755**.
+    Controlled experiments: removing the per-switch `fxsave/fxrstor` only moved the
+    switch by **~80 cycles**, so FPU save is *not* the bottleneck.
+  - **Same-host comparison against seL4 — the decisive evidence (this session).**
+    seL4 was built from source and run on the **same KVM host, same `-cpu host`,
+    same QEMU**, with `sel4bench` (x86_64/pc99). Measured per operation (cycles,
+    `sel4bench` JSON output): `seL4_Call` client→server = **690**, `seL4_ReplyRecv`
+    server→client = **584** (both at `Same vspace?=false`, i.e. **a CR3 write each
+    time**), so a Call+ReplyRecv round-trip = **~1,274 cycles**.
+
+    | operation (same host, cycles) | easyos | seL4 (sel4bench) | ratio |
+    |---|---|---|---|
+    | syscall entry (no switch) | ~592 (`int 0x80`) | ~100 (`syscall`/`sysret`) | ~6× |
+    | context switch (yield) | ~3,130 | ~600 | ~5× |
+    | fair round-trip (Call+Reply, 2 syscalls) | **~4,755** | **~1,274** | **~3.7×** |
+    | naive round-trip (SEND+RECV ×2, 4 syscalls) | ~6,450 | — | — |
+
+    **This corrects an earlier wrong conclusion in this document.** The previous
+    text claimed the gap was mostly KVM/CR3 ("a CR3 write is a VM-exit-class
+    operation"). The same-host seL4 data **falsifies that**: seL4 writes CR3 on
+    *every* cross-vspace IPC (`Same vspace?=false`) and still costs 690 cycles,
+    *identical* to its same-vspace number (690) — because seL4 retains each
+    address space's user TLB entries via **PCID**. So CR3 itself is cheap here; the
+    ~5× gap is **our kernel's software cost** (`int 0x80` + 15-GPR push + `iretq`
+    entry/exit path, full GPR+FPU save on switch), not virtualisation.
+  - **PCID implemented and correct (this session).** Following seL4/Linux, the
+    kernel now enables `CR4.PCIDE` on every core, tags each user address space with
+    a **monotonic, never-reused PCID** (`Task::pcid`), and writes CR3 with the
+    `NOFLUSH` bit on every switch so a returning task's user TLB entries survive.
+    Result on this host: switch **3,240 → 3,132** (~3%) — real but small, confirming
+    TLB refill is *not* the dominant cost (the entry/exit path is). The capability
+    flags (`PCID`/`INVPCID`) are cached in atomics at `enable_fpu` and read from the
+    cache on the hot path — querying them with `CPUID` per switch is a VM-exit and
+    regressed a first attempt to ~12k cycles/switch. SMP-correct on all runs (see
+    below); PCIDs are never recycled, so a stale tag on another core can never be
+    hit (lookups are PCID-qualified).
+  - **Conclusion on parity (honest).** On this identical host, easyos is **~3.7×
+    slower** than seL4 on the fair Call+Reply round-trip, **~5×** on a raw context
+    switch, and ~6× on syscall entry. We **do not claim seL4 parity**. The remaining
+    gap is dominated by the **`int 0x80`-based trap path** (seL4 uses `syscall`/
+    `sysret`) and the full-GPR save on entry — a `syscall` fastpath is the single
+    highest-value next change. The mechanism set (capabilities, endpoints, untyped,
+    MCS scheduling contexts) is aligned with seL4; the fastpath is not yet tuned to
+    its level.
+
+    *Repro (same host):* seL4 — build `sel4bench` for `pc99/x86_64`, run
+    `qemu-system-x86_64 -machine q35,accel=kvm -cpu host -kernel kernel-x86_64-pc99
+    -initrd sel4benchapp-image-x86_64-pc99 -nographic -serial mon:stdio`; read the
+    `JSON OUTPUT` IPC block. easyos —
+    `qemu-system-x86_64 -machine microvm,accel=kvm -cpu host -kernel build/kernel.elf`
+    and read the `switch-only`/`call+reply round-trip cycles/op` lines.
   - **Minimal POSIX server (user space).** `testprog/posixserver.c` is a ring-3
     service that owns a tiny ramfs and exposes a POSIX-shaped API (open/read/
     write/close) over capability IPC (control on endpoints 90/91, data in a

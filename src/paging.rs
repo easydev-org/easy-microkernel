@@ -184,9 +184,40 @@ pub fn map_page(pml4: u64, vaddr: u64, paddr: u64, flags: u64) {
     }
 }
 
+/// CR3 bit 63: with CR4.PCIDE=1, set on a CR3 write to *not* flush the address
+/// space tagged with the outgoing PCID. This is what lets each task keep its
+/// user TLB entries across a switch — the reason seL4's cross-vspace IPC costs
+/// the same as same-vspace on this host (measured: 690 vs 690 cycles).
+pub const CR3_NOFLUSH: u64 = 1 << 63;
+
 #[inline]
 pub unsafe fn load_cr3(pml4: u64) {
-    core::arch::asm!("mov cr3, {}", in(reg) pml4, options(nostack, preserves_flags));
+    // Low 12 bits of the value carry the PCID; page-table bits above 12. OR in
+    // NOFLUSH so the previous address space's entries survive (PCID-qualified).
+    let v = if crate::cpu::PCID_ENABLED.load(core::sync::atomic::Ordering::Relaxed) { pml4 | CR3_NOFLUSH } else { pml4 };
+    core::arch::asm!("mov cr3, {}", in(reg) v, options(nostack, preserves_flags));
+}
+
+/// Invalidate all TLB entries tagged with `pcid` (INVPCID type 1, "single
+/// address-space"), so a recycled PCID cannot resolve to a freed address
+/// space's stale mappings. Call before reusing a PCID or freeing a space.
+/// (Not needed by the current monotonic, never-reused PCID allocator; kept as
+/// the correct primitive if recycling is introduced.)
+#[allow(dead_code)]
+#[inline]
+pub unsafe fn invpcid_single(pcid: u16) {
+    if crate::cpu::INVPCID_ENABLED.load(core::sync::atomic::Ordering::Relaxed) {
+        let desc: u128 = (pcid as u128) & 0xfff; // type 1 = single-AS, low 12 = PCID
+        core::arch::asm!(
+            "invpcid {typ}, [{desc}]",
+            typ = in(reg) 1u64,
+            desc = in(reg) &desc as *const u128,
+            options(nostack, preserves_flags),
+        );
+    } else {
+        // No INVPCID: fall back to a full flush (rare teardown path only).
+        core::arch::asm!("mov cr3, {}", in(reg) read_cr3() & !0xfff, options(nostack, preserves_flags));
+    }
 }
 
 /// Unmap every 4 KiB mapping of `frame` in address space `pml4` (any virtual
@@ -244,9 +275,42 @@ pub fn unmap_frame(pml4: u64, frame: u64) -> usize {
 
 #[inline]
 pub fn read_cr3() -> u64 {
+    // With CR4.PCIDE=1 the low 12 bits hold the current PCID; callers expect a
+    // pure page-table physical address, so mask them off (the PML4 is page
+    // aligned, so this is lossless for the pointer).
     let v: u64;
     unsafe { core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack, preserves_flags)) };
-    v
+    // Strip both the NOFLUSH bit (63) and the PCID (low 12); the result is the
+    // pure, page-aligned page-table physical address callers compare against.
+    v & !CR3_NOFLUSH & !0xfff
+}
+
+/// Current task's PCID (low 12 bits of CR3 when CR4.PCIDE=1).
+#[inline]
+pub fn current_pcid() -> u16 {
+    let v: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack, preserves_flags)) };
+    (v & 0xfff) as u16
+}
+
+/// Load `pml4` tagged with `pcid`, WITHOUT flushing the outgoing address space
+/// (CR3.NOFLUSH). This is the hot context-switch write: each task keeps its user
+/// TLB entries under its own PCID, so a switch no longer pays a page-walk for
+/// every user page it touches.
+#[inline]
+pub unsafe fn load_cr3_pcid(pml4: u64, pcid: u16) {
+    let mut v = pml4 & !0xfff;
+    // Read the cached flag, never CPUID: CPUID is a VM-exit under KVM (~1000s of
+    // cycles) and would be paid on EVERY switch if queried here.
+    // PCID 0 is the shared kernel/boot tag and the "no PCID" fallback: a write
+    // tagged 0 MUST flush (plain CR3) — NOFLUSH with two spaces on tag 0 would
+    // let one resolve the other's stale TLB entries. Only a distinct tag (>0)
+    // gets NOFLUSH, which is the case that actually preserves a task's TLB.
+    if crate::cpu::PCID_ENABLED.load(core::sync::atomic::Ordering::Relaxed) && pcid != 0 {
+        v |= (pcid as u64) & 0xfff;
+        v |= CR3_NOFLUSH;
+    }
+    core::arch::asm!("mov cr3, {}", in(reg) v, options(nostack, preserves_flags));
 }
 
 /// Free an entire user address space: walk non-zero PML4 entries, free the

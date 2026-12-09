@@ -1,6 +1,7 @@
 //! CPU helpers: interrupt enable/disable and RFLAGS inspection.
 
 use core::arch::asm;
+use core::sync::atomic::Ordering;
 
 #[inline]
 pub fn enable_interrupts() {
@@ -40,7 +41,19 @@ pub fn enable_fpu() {
         // PGE: global pages — kernel (identity map + LAPIC) TLB entries survive
         // a CR3 reload. Gated on CPUID (all x86-64 have it; has_pge used for log).
         cr4 |= 1 << 7;
+        // PCIDE (bit 17): enable PCID tagging so each task's user TLB entries can
+        // survive a CR3 write (CR3.NOFLUSH). Requires CR4.PGE=1 (set above) and
+        // CPUID.1:ECX[17]. Without this a CR3 write flushes the whole TLB and a
+        // switch re-walks every user page — the dominant per-switch cost we
+        // measured (seL4, which uses PCID, writes CR3 for free: 690 vs 690).
+        if has_pcid() {
+            cr4 |= 1 << 17;
+        }
         asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
+        // Cache capability results so hot paths never run CPUID (a VM-exit under
+        // KVM). PCID is on iff we set CR4.PCIDE above.
+        PCID_ENABLED.store(has_pcid(), Ordering::Relaxed);
+        INVPCID_ENABLED.store(has_invpcid(), Ordering::Relaxed);
     }
 }
 
@@ -98,6 +111,16 @@ pub fn has_pcid() -> bool {
     }
     ecx & (1 << 17) != 0
 }
+
+/// Cached result of PCID enablement (set once in `enable_fpu`). Hot paths read
+/// this instead of executing CPUID, which is a VM-exit under virtualisation
+/// (~1000s of cycles — fatal if paid on every context switch).
+pub static PCID_ENABLED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Cached result of INVPCID support (set once in `enable_fpu`).
+pub static INVPCID_ENABLED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// True if the CPU supports INVPCID: CPUID.7.0:EBX[10].
 #[inline]

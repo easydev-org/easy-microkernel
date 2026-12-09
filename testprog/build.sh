@@ -120,6 +120,14 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/ipcbench_srv.elf" ipcbench.c
 ld -r -b binary -o "$OUT/ipcbench_elf.o" "$OUT/ipcbench.elf"
 ld -r -b binary -o "$OUT/ipcbench_srv_elf.o" "$OUT/ipcbench_srv.elf"
+
+echo "[testprog] building fair seL4-equivalent Call+Reply bench (2 syscalls/rt)"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/callbench.elf" callbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/callbench_srv.elf" callbench.c
+ld -r -b binary -o "$OUT/callbench_elf.o" "$OUT/callbench.elf"
+ld -r -b binary -o "$OUT/callbench_srv_elf.o" "$OUT/callbench_srv.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"

@@ -32,7 +32,10 @@ core::arch::global_asm!(
     .section .text
     .global enter_user_iretq
 enter_user_iretq:
-    mov cr3, rdi
+    // CR3 is already loaded (with its PCID tag) by the scheduler / caller before
+    // this point. Writing it again here would flush the TLB and drop the PCID,
+    // re-introducing the per-switch page-walk cost. rdi (pml4) is kept only for
+    // ABI compatibility; the caller guarantees the address space is active.
     push 0x1b          // user SS (UDATA|3)
     push rdx           // user RSP
     push 0x202         // RFLAGS (IF)

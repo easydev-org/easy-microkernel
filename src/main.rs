@@ -631,6 +631,27 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_str("\n");
         pass(per > 0 && per < 5_000_000, "IPC round-trip latency measured (cycles/op)");
 
+        // Fair seL4-equivalent: Call + Reply = 2 syscalls + 2 direct hand-offs per
+        // round-trip (identical shape to sel4bench's seL4_Call + seL4_ReplyRecv),
+        // versus the 4-syscall SEND/RECV ping-pong above. This is the number to
+        // compare against seL4's measured 690 (Call) + 584 (ReplyRecv) = ~1274.
+        let cs = unsafe { rd(&_binary_build_callbench_srv_elf_start, &_binary_build_callbench_srv_elf_end) };
+        let cc = unsafe { rd(&_binary_build_callbench_elf_start, &_binary_build_callbench_elf_end) };
+        if let Some(s) = sched::spawn(cs) {
+            sched::give_cap(s, ObjKind::Endpoint(6), Rights::RECV, 0);
+            sched::give_cap(s, ObjKind::Endpoint(7), Rights::SEND, 0);
+        }
+        let c2 = sched::spawn(cc);
+        if let Some(c) = c2 {
+            sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
+            sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
+        }
+        sched::run();
+        let cper = if let Some(c) = c2 { sched::task_exit_code(c) as u64 } else { 0 };
+        serial::write_str("[mk]   call+reply round-trip cycles/op=");
+        serial::write_u64(cper);
+        serial::write_str("\n");
+
         // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
         // scheduling). Compare to the round-trip above to see what dominates.
         let sb = unsafe { rd(&_binary_build_sysbench_elf_start, &_binary_build_sysbench_elf_end) };
@@ -2303,6 +2324,10 @@ extern "C" {
     static _binary_build_ipcbench_elf_end: u8;
     static _binary_build_ipcbench_srv_elf_start: u8;
     static _binary_build_ipcbench_srv_elf_end: u8;
+    static _binary_build_callbench_elf_start: u8;
+    static _binary_build_callbench_elf_end: u8;
+    static _binary_build_callbench_srv_elf_start: u8;
+    static _binary_build_callbench_srv_elf_end: u8;
     static _binary_build_sysbench_elf_start: u8;
     static _binary_build_sysbench_elf_end: u8;
     static _binary_build_yieldbench_elf_start: u8;
