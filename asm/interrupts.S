@@ -76,12 +76,9 @@ syscall_entry:
     /* error(128)/cs(144)/ss(168) are NOT stored: the syscall handler never reads
      * them and sysretq builds CS/SS from STAR. Leaves fewer stores on the hot path. */
     movq %rsp, %rdi             /* arg0 = *mut TrapFrame */
-    /* Run the syscall non-preemptible (IF stays 0 from FMASK), like seL4's
-     * fastpath. No sti/cli around the handler -> 2 fewer instructions and no
-     * interrupt-window. Blocking syscalls still work: they switch to the idle
-     * loop (which re-enables IF at its top via sti) until a peer wakes them; the
-     * eventual sysretq restores user IF from R11. */
+    sti                         /* interrupts on now (we were masked by FMASK) */
     call isr_dispatch
+    cli
     /* Restore user-visible caller-saved regs + return value, then sysretq. */
     movq 112(%rsp), %rax        /* return value */
     movq 72(%rsp), %rdi
