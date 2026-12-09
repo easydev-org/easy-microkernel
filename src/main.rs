@@ -728,6 +728,33 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             serial::write_str("\n");
         }
 
+        // Same pair pinned to an AP core (core 1) if an AP is up: proves the IPC
+        // fastpath runs at the same speed off the BSP (uniform per-core path — a
+        // prerequisite for multi-core scaling). A concrete multi-core *throughput*
+        // comparison vs seL4 still needs a concurrent multi-pair harness.
+        {
+            let ap = smp::AP_COUNT.load(core::sync::atomic::Ordering::SeqCst);
+            if ap >= 1 {
+                let rr_srv = unsafe { rd(&_binary_build_replyrecvbench_srv_elf_start, &_binary_build_replyrecvbench_srv_elf_end) };
+                let rr_cli = unsafe { rd(&_binary_build_replyrecvbench_elf_start, &_binary_build_replyrecvbench_elf_end) };
+                if let Some(s) = sched::spawn(rr_srv) {
+                    sched::give_cap(s, ObjKind::Endpoint(6), Rights::RECV, 0);
+                    sched::give_cap(s, ObjKind::Endpoint(7), Rights::SEND, 0);
+                    sched::set_pref_cpu(s, 1);
+                }
+                let cc1 = sched::spawn(rr_cli);
+                if let Some(c) = cc1 {
+                    sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
+                    sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
+                    sched::set_pref_cpu(c, 1);
+                    sched::run();
+                    serial::write_str("[mk]   call+replyrecv@core1 cycles/op=");
+                    serial::write_u64(sched::task_exit_code(c) as u64);
+                    serial::write_str("\n");
+                }
+            }
+        }
+
         // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
         // scheduling). Compare to the round-trip above to see what dominates.
         let sb = unsafe { rd(&_binary_build_sysbench_elf_start, &_binary_build_sysbench_elf_end) };
