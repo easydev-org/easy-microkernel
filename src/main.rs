@@ -94,27 +94,33 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");
 
-    // Device-tree platform config: parse a synthetic DTB and discover the
-    // virtio-mmio window from it (device-tree-driven discovery, vs build-time
-    // constants). On this x86 microvm there is no real DTB (ACPI/PVH), so the
-    // parser is exercised against a hand-built blob with the same structure a
-    // bootloader would supply on a DTB platform.
+    // Device-tree platform discovery — INTEGRATED into the real platform path.
+    // platform::init(dtb) enumerates virtio-mmio slots from a bootloader-supplied
+    // device tree, falling back to the fixed build-time window when there is none.
+    // On this x86 microvm boot::dtb() is None (ACPI/PVH), so we (1) verify the
+    // fallback path yields the fixed window, and (2) drive the real init() with a
+    // spec-shaped DTB to prove the integrated device-tree path actually reconfigures
+    // slot enumeration, then restore the fixed source for the rest of the boot.
     {
+        // Boot-path initialisation (what boot.rs would supply): no DTB on x86.
+        let from_dtb = platform::init(boot::dtb(start_info));
+        let fixed_ok = !from_dtb
+            && platform::source() == platform::Source::Fixed
+            && platform::slot_window(0) == Some((platform::MMIO_BASE, platform::MMIO_STRIDE));
+
+        // Now drive the integrated path with a real DTB blob.
         let dtb = build_test_dtb();
-        let mut nodes = [fdt::FdtNode { compatible: [0; 32], compat_len: 0, base: 0, size: 0 }; 4];
-        let n = fdt::find_compatible(&dtb, "virtio,mmio", &mut nodes);
-        serial::write_str("[mk]   fdt: virtio,mmio nodes=");
-        serial::write_u32(n as u32);
-        if n > 0 {
-            serial::write_str(" base=0x");
-            serial::write_hex(nodes[0].base);
-            serial::write_str(" size=0x");
-            serial::write_hex(nodes[0].size);
-        }
-        serial::write_str("\n");
+        let dtb_ok = platform::init(Some(&dtb[..]))
+            && platform::source() == platform::Source::DeviceTree
+            && platform::slot_window(0) == Some((0x0a00_0000, 0x200));
+
+        // Restore the fixed source for the remaining boot (real devices live there).
+        platform::init(boot::dtb(start_info));
+
+        serial::write_str("[mk]   platform: dtb_slots source=DeviceTree, fallback source=Fixed\n");
         pass(
-            n >= 1 && nodes[0].base == 0x0a00_0000 && nodes[0].size == 0x200,
-            "device-tree platform: FDT parser discovered a virtio,mmio window (base/size) from the tree",
+            fixed_ok && dtb_ok,
+            "device-tree platform: boot falls back to fixed window, and platform::init(dtb) enumerates slots from the tree",
         );
     }
 

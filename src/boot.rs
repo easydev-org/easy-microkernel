@@ -98,3 +98,13 @@ pub fn for_each_ram<F: FnMut(u64, u64)>(start_info: u64, mut f: F) -> usize {
     }
     n
 }
+
+/// The bootloader-supplied flattened device tree, if any. The x86 microvm/PVH
+/// boot protocol has no DTB (it uses ACPI + fixed MMIO windows), so this returns
+/// None here; on a device-tree platform (ARM/RISC-V) this would return the blob
+/// pointer the boot protocol passes in a register. The platform layer then falls
+/// back to the fixed window when this is None.
+pub fn dtb(_start_info: u64) -> Option<&'static [u8]> {
+    // x86 microvm: no device tree.
+    None
+}

@@ -1,29 +1,112 @@
 //! Platform description — NOT a driver.
 //!
-//! The only device fact the kernel knows: where the virtio-mmio transport window
-//! lives and how many slots it has. It does not probe, program, or service any
-//! device. A ring-3 driver asks for a `Device` capability covering a slot, maps
-//! it (SYS_DEVICE_MAP) and programs the registers itself.
+//! Where the virtio-mmio transport windows live is a *platform* fact. On a
+//! device-tree platform (ARM/RISC-V, qemu `-machine virt`) the bootloader passes a
+//! DTB and we enumerate the `virtio,mmio` nodes from it — device-tree-driven
+//! discovery. On the x86 microvm there is no DTB (ACPI/PVH), so we fall back to the
+//! known fixed MMIO window. Either way the kernel only *describes* the slots; a
+//! ring-3 driver asks for a `Device` capability, maps it (SYS_DEVICE_MAP) and
+//! programs the registers itself.
+
+use crate::fdt;
 
 pub const MMIO_BASE: u64 = 0xfeb0_0000;
 pub const MMIO_STRIDE: u64 = 0x200;
 pub const MMIO_SLOTS: u64 = 32;
 
-/// The MMIO window (base,len) for slot `i`, if in range.
+/// Where the slot table came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Build-time fixed window (x86 microvm, no DTB).
+    Fixed,
+    /// Enumerated from a bootloader-supplied device tree.
+    DeviceTree,
+}
+
+/// A discovered slot window.
+#[derive(Clone, Copy)]
+struct Slot {
+    base: u64,
+    size: u64,
+}
+
+const MAX_DISCOVERED: usize = 32;
+static mut SLOTS: [Slot; MAX_DISCOVERED] = [Slot { base: 0, size: 0 }; MAX_DISCOVERED];
+static mut SLOT_COUNT: usize = 0;
+static mut SOURCE: Source = Source::Fixed;
+
+/// Initialise platform discovery. If `dtb` is Some and contains `virtio,mmio`
+/// nodes, the slot table is enumerated from the device tree (device-tree-driven
+/// configuration); otherwise the fixed build-time window is used. Returns true if
+/// the source is the device tree.
+pub fn init(dtb: Option<&[u8]>) -> bool {
+    if let Some(blob) = dtb {
+        let mut nodes = [fdt::FdtNode { compatible: [0; 32], compat_len: 0, base: 0, size: 0 };
+                        MAX_DISCOVERED];
+        let n = fdt::find_compatible(blob, "virtio,mmio", &mut nodes);
+        if n > 0 {
+            unsafe {
+                let cnt = n.min(MAX_DISCOVERED);
+                for i in 0..cnt {
+                    SLOTS[i] = Slot { base: nodes[i].base, size: nodes[i].size };
+                }
+                SLOT_COUNT = cnt;
+                SOURCE = Source::DeviceTree;
+            }
+            return true;
+        }
+        // DTB present but no virtio,mmio nodes: fall through to fixed.
+    }
+    // Fall back to the build-time window: MMIO_SLOTS windows of MMIO_STRIDE.
+    unsafe {
+        let cnt = (MMIO_SLOTS as usize).min(MAX_DISCOVERED);
+        for i in 0..cnt {
+            SLOTS[i] = Slot { base: MMIO_BASE + (i as u64) * MMIO_STRIDE, size: MMIO_STRIDE };
+        }
+        // Keep the remainder implicit via the fixed path (slot_window handles it).
+        SLOT_COUNT = cnt;
+        SOURCE = Source::Fixed;
+    }
+    false
+}
+
+/// The active discovery source (for tests/diagnostics).
+pub fn source() -> Source {
+    unsafe { SOURCE }
+}
+
+/// Number of slots the current source describes.
+pub fn slot_count() -> usize {
+    unsafe { SLOT_COUNT }
+}
+
+/// The MMIO window (base,len) for slot `i`, from the active source.
 pub fn slot_window(i: u64) -> Option<(u64, u64)> {
-    if i >= MMIO_SLOTS {
+    let n = slot_count() as u64;
+    if i >= n {
+        // Fixed source historically allows up to MMIO_SLOTS via the formula even
+        // if the table is capped; compute directly for the fixed source.
+        if source() == Source::Fixed && i < MMIO_SLOTS {
+            return Some((MMIO_BASE + i * MMIO_STRIDE, MMIO_STRIDE));
+        }
         return None;
     }
-    Some((MMIO_BASE + i * MMIO_STRIDE, MMIO_STRIDE))
+    let s = unsafe { SLOTS[i as usize] };
+    Some((s.base, s.size))
 }
 
 /// Enumerate the bus to find which slot hosts device id `dev_id`. This is
-/// platform enumeration (like reading a device tree / ACPI), NOT driving: it only
-/// reads the read-only MAGIC and DEVICE_ID registers to identify a device, then
-/// the kernel hands that slot to a ring-3 driver as a Device capability.
+/// platform enumeration: it only reads the read-only MAGIC and DEVICE_ID registers
+/// to identify a device, then the kernel hands that slot to a ring-3 driver as a
+/// Device capability. It walks the slots from the active source (device tree or
+/// fixed window).
 pub fn find_slot(dev_id: u32) -> Option<u64> {
-    for i in 0..MMIO_SLOTS {
-        let base = MMIO_BASE + i * MMIO_STRIDE;
+    let n = slot_count() as u64;
+    for i in 0..n {
+        let (base, _size) = match slot_window(i) {
+            Some(w) => w,
+            None => continue,
+        };
         let magic = unsafe { core::ptr::read_volatile(base as *const u32) };
         if magic != 0x7472_6976 {
             continue;
