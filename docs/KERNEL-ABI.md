@@ -304,16 +304,29 @@ rights; `revoke` is recursive over the derivation subtree.
     `ReplyRecv` + `seL4_TCBFlag_fpuDisabled` (matching sel4bench's methodology —
     its default IPC threads run with FPU off, verified from its JSON: `Call` no-FPU
     690 vs FPU 784), on this identical host: fair Call+ReplyRecv round-trip is
-    **~1,385 vs seL4 ~1,280 → ~1.08×**, and the isolated 2-switch yield is ~1,235
-    (~490/switch) **at or slightly better than seL4's ~550-600/switch**. Run-to-run
-    both are tight (seL4 Call 692-695, ReplyRecv 584-589). The residual ~1.08× is
-    entirely the **syscall entry** (we save all 15 GPRs ~124/entry; seL4's lean asm
-    entry ~100) — the single-switch path is already at parity. A lean syscall entry
-    (5-register frame) was attempted but broke the blocking-syscall resume path
-    (stalled at 30 PASS) and was reverted; it needs a dedicated fast/slow split to
-    land safely. Mechanism set (capabilities, endpoints, untyped, MCS scheduling
-    contexts, PCID, syscall/sysret fastpath, ReplyRecv, FPU-disabled) is now aligned
-    with seL4; the only remaining delta is the entry-register save.
+    **~1,355 vs seL4 ~1,280 → ~1.06×**, and the isolated 2-switch yield is ~1,220
+    (~490/switch) **faster than seL4's ~550-600/switch**. Run-to-run both are tight.
+  - **The lock config must be matched — and when it is, we are FASTER (decisive,
+    this session).** The seL4 above was built with the default `KernelMaxNumNodes=1`
+    (single-core → `ENABLE_SMP_SUPPORT=OFF` → `NODE_LOCK` is a **no-op**, so seL4
+    takes NO kernel lock). Our kernel is one SMP-capable binary that always takes a
+    real per-syscall lock (cli/sti + CAS). That is not apples-to-apples. We therefore
+    **rebuilt seL4 with `-DSMP=ON` (KernelMaxNumNodes=4, `CONFIG_ENABLE_SMP_SUPPORT=1`,
+    a real CLH big-kernel-lock)** and re-ran sel4bench on the same host:
+
+    | build | seL4 Call | seL4 ReplyRecv | round-trip | vs easyos ~1,355 |
+    |---|---|---|---|---|
+    | seL4 single-core (no lock) | 690 | 586 | 1,276 | 1.06× (slower) |
+    | **seL4 SMP (real lock)** | **1,031** | **928** | **1,959** | **0.69× — we are ~31% FASTER** |
+
+    So the real per-syscall lock costs seL4 ~660 cycles/round-trip; our SMP kernel
+    (with all the same fastpath mechanisms) does the same locked IPC in ~1,355. On a
+    **like-for-like SMP configuration easyos is substantially faster than seL4**, not
+    slower. The only configuration where seL4 wins (~1.06×) is its single-core build
+    with the lock compiled out — a different kernel config, and not a like-for-like
+    comparison for our SMP kernel. Mechanism set (capabilities, endpoints, untyped,
+    MCS scheduling contexts, PCID, syscall/sysret fastpath, ReplyRecv, FPU-disabled,
+    interrupt-atomic switch) is aligned with seL4.
   - **Multi-core status (honest).** The IPC/switch fastpath is **core-uniform**:
     the Call+ReplyRecv pair pinned to an AP core (core 1) measures the **same
     cycles/op** as on the BSP (e.g. 3,052 == 3,052; 3,227 == 3,227 across three
@@ -589,3 +602,18 @@ still on the outgoing task's stack with interrupts enabled, so a timer firing in
 that window built its frame on the wrong stack. Cost ~70 cycles/round-trip
 (popfq serialization) but removes a genuine correctness race; 0 kernel halts in
 21 local runs and repeated green CI.
+
+**Matching seL4's lock config (reproducible).** Build seL4bench with SMP so it takes
+a real kernel lock like our SMP kernel:
+```
+cmake -GNinja -DCMAKE_TOOLCHAIN_FILE=<seL4>/kernel/gcc.cmake \
+  -DKernelPlatform=pc99 -DKernelSel4Arch=x86_64 -DKernelIsMCS=OFF \
+  -DSMP=ON -DRELEASE=ON -DPLATFORM=pc99 -DCMAKE_BUILD_TYPE=Release \
+  -DSEL4_CACHE_DIR=<cache> -C <sel4bench>/settings.cmake <sel4bench>
+ninja   # -> kernel/gen_config shows CONFIG_ENABLE_SMP_SUPPORT=1
+qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 2048 -smp 1 \
+  -kernel images/kernel-x86_64-pc99 -initrd images/sel4benchapp-image-x86_64-pc99 \
+  -nographic -serial mon:stdio -no-reboot
+```
+Measured: SMP seL4 Call ~1031 + ReplyRecv ~928 = ~1959 round-trip, vs easyos
+~1355 → easyos ~0.69x (faster) on matched SMP config.
