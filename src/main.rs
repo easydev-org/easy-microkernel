@@ -784,7 +784,22 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
                     sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
                     sched::set_pref_cpu(c, 1);
-                    sched::run();
+                    // Do NOT call sched::run() here: run() is a destructive round
+                    // manager that RESETS all endpoints and per-core run-queues at
+                    // entry. The tasks are pinned to AP core 1 and the AP worker is
+                    // already live, so it can begin their Call/ReplyRecv handshake
+                    // the instant set_pref_cpu() queues them — racing run()'s reset
+                    // and wiping the in-flight receiver/sender (this was the
+                    // intermittent @core1 DEADLOCK; 0/8 with -smp 1 since no AP ran).
+                    // Instead mark the scheduler active (non-destructive) and let
+                    // the AP run the pair; the BSP just waits for the client to die,
+                    // exactly like the concurrent mcpair harness below.
+                    sched::activate();
+                    for _ in 0..30_000_000_000u64 {
+                        let st = sched::task_ref(c).state;
+                        if st == sched::ST_DEAD || st == sched::ST_UNUSED { break; }
+                        for _ in 0..100_000 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+                    }
                     serial::write_str("[mk]   call+replyrecv@core1 cycles/op=");
                     serial::write_u64(sched::task_exit_code(c) as u64);
                     serial::write_str("\n");
