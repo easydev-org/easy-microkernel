@@ -614,7 +614,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // IPC fastpath: at least some rendezvous were satisfied immediately (peer
     // already waiting) with a direct hand-off, not a block+reschedule.
     {
-        let fp = sched::IPC_FASTPATH.load(core::sync::atomic::Ordering::SeqCst);
+        let fp = sched::ipc_fastpath_count();
         serial::write_str("[mk]   ipc fastpath hits=");
         serial::write_u32(fp as u32);
         serial::write_str("\n");
@@ -887,7 +887,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pmm::report();
 
     // M7: the user-mode random server served the client over capability IPC.
-    let msgs = sched::IPC_MSGS.load(core::sync::atomic::Ordering::SeqCst);
+    let msgs = sched::ipc_msg_count();
     serial::write_str("[mk]   ipc messages=");
     serial::write_u32(msgs as u32);
     serial::write_str("\n");

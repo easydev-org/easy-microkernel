@@ -233,6 +233,32 @@ pub static IPC_MSGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU
 /// IPC fastpath hits: rendezvous satisfied immediately (peer already waiting), so
 /// the kernel switched straight to the peer instead of blocking + rescheduling.
 pub static IPC_FASTPATH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Per-CPU plain IPC counters. The hot IPC path bumps ONLY the local core's slot
+/// (no `lock xadd` / cross-core contention), removing ~20-40 cycles per IPC that
+/// the global atomic's fetch_add cost. Summed on read for reporting/tests.
+static mut IPC_MSGS_PC: [u64; MAX_CORES] = [0; MAX_CORES];
+static mut IPC_FAST_PC: [u64; MAX_CORES] = [0; MAX_CORES];
+#[inline]
+fn bump_ipc_msg() {
+    let c = crate::smp::this_cpu() & (MAX_CORES - 1);
+    unsafe { IPC_MSGS_PC[c] = IPC_MSGS_PC[c].wrapping_add(1); }
+}
+#[inline]
+fn bump_ipc_fast() {
+    let c = crate::smp::this_cpu() & (MAX_CORES - 1);
+    unsafe { IPC_FAST_PC[c] = IPC_FAST_PC[c].wrapping_add(1); }
+}
+pub fn ipc_msg_count() -> u64 {
+    let mut n = IPC_MSGS.load(Ordering::Relaxed);
+    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_MSGS_PC[i]); } }
+    n
+}
+pub fn ipc_fastpath_count() -> u64 {
+    let mut n = IPC_FASTPATH.load(Ordering::Relaxed);
+    for i in 0..MAX_CORES { unsafe { n = n.wrapping_add(IPC_FAST_PC[i]); } }
+    n
+}
 pub static USER_OBJ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TOPO_APPLIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static TOPO_ROLLBACKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -1183,8 +1209,8 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
             // hand the CPU straight to it instead of blocking + rescheduling.
             deliver(tid, rid, &msg);
             task_mut(rid).state = ST_RUNNABLE; // runnable, not enqueued (direct)
-            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
-            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
+            bump_ipc_msg();
+            bump_ipc_fast();
             fastpath_to = Some(rid);
         } else {
             // No receiver waiting: park the sender with its payload in its TCB.
@@ -1201,7 +1227,7 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
         return;
     }
     schedule();
-    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    bump_ipc_msg();
 }
 
 /// recv(ep, nwords) -> first word. Blocks until a sender arrives; the full
@@ -1228,8 +1254,8 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
             let m = task(sid).msg;
             deliver(sid, tid, &m);
             wake(sid);
-            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
-            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
+            bump_ipc_msg();
+            bump_ipc_fast();
             return task(tid).result;
         }
         // No sender waiting: park the receiver, recording how many words it wants.
@@ -1238,7 +1264,7 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
         block_current(idx, 2);
     }
     schedule();
-    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    bump_ipc_msg();
     task(tid).result
 }
 
@@ -1297,7 +1323,7 @@ pub fn reply(tid: usize, word: u64) -> bool {
             rq_enqueue_locked(caller);
         }
     }
-    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    bump_ipc_msg();
     true
 }
 
@@ -1350,7 +1376,7 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
                 let sm = task(sid).msg;
                 deliver(sid, tid, &sm);
                 wake(sid);
-                IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
+                bump_ipc_fast();
                 taken = Some(task(tid).result);
             } else {
                 task_mut(tid).msg_nwords = nwords.min(MSG_WORDS);
@@ -1359,11 +1385,11 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
             }
         }
         if let Some(w) = taken {
-            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+            bump_ipc_msg();
             return w; // got the next request inline; continue without switching
         }
     }
-    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    bump_ipc_msg();
     if let Some(caller) = handoff {
         // We are parked as a receiver on recv_ep and blocked; run the caller so
         // its Call returns. Its next Call finds us in recv_ep and hands back.
@@ -1408,8 +1434,8 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
             // it directly (the reply will fastpath back to us via reply_ep).
             deliver(tid, rid, &msg);
             task_mut(rid).state = ST_RUNNABLE;
-            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
-            IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
+            bump_ipc_msg();
+            bump_ipc_fast();
             fastpath_to = Some(rid);
             // Mark ourselves blocked+call now (we're about to be switched out).
             task_mut(tid).state = ST_BLOCKED;
@@ -1430,7 +1456,7 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
     } else {
         schedule();
     }
-    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    bump_ipc_msg();
     task(tid).result
 }
 
