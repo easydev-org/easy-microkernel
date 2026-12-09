@@ -88,10 +88,11 @@ impl ObjKind {
 }
 
 pub struct CapTable {
-    /// Base CNode: the first MAX_SLOTS capability slots (inline). Slots beyond this
-    /// live in the growable `ovf` region, so the table is NOT capped at MAX_SLOTS —
-    /// it grows on demand like a multi-level CNode.
-    pub slots: [Cap; MAX_SLOTS],
+    /// Base CNode: MAX_SLOTS capability slots, heap-allocated lazily (null until
+    /// first use). Keeping the slots OFF the TCB keeps Task small (the table no
+    /// longer inlines ~8 KiB into every TCB).  Slots beyond MAX_SLOTS live in the
+    /// growable `ovf` region, so the table is not capped at MAX_SLOTS.
+    slots: *mut Cap,
     /// Overflow slots (heap-owned) for indices >= MAX_SLOTS. Grown by mint().
     ovf: *mut Cap,
     ovf_len: usize,
@@ -114,26 +115,47 @@ fn ep_key_of(x: u64) -> Option<usize> {
 impl CapTable {
     pub const fn new() -> Self {
         CapTable {
-            slots: [EMPTY_CAP; MAX_SLOTS],
+            slots: core::ptr::null_mut(),
             ovf: core::ptr::null_mut(),
             ovf_len: 0,
             ep_rights: [0; 256],
         }
     }
 
+    /// Lazily allocate the base slot array (heap). Returns the slots pointer, or null.
+    fn base(&mut self) -> *mut Cap {
+        if self.slots.is_null() {
+            let mut v: alloc::vec::Vec<Cap> = alloc::vec::Vec::with_capacity(MAX_SLOTS);
+            for _ in 0..MAX_SLOTS {
+                v.push(EMPTY_CAP);
+            }
+            self.slots = v.as_mut_ptr();
+            core::mem::forget(v);
+        }
+        self.slots
+    }
+
     /// Number of slots currently addressable (base + overflow).
     #[inline]
     pub fn capacity(&self) -> usize {
-        MAX_SLOTS + self.ovf_len
+        if self.slots.is_null() && self.ovf_len == 0 {
+            0
+        } else {
+            MAX_SLOTS + self.ovf_len
+        }
     }
 
     #[inline]
     fn slot_ref(&self, i: usize) -> Option<&Cap> {
         if i < MAX_SLOTS {
-            Some(&self.slots[i])
+            if self.slots.is_null() {
+                None
+            } else {
+                Some(unsafe { &*self.slots.add(i) })
+            }
         } else {
             let o = i - MAX_SLOTS;
-            if o < self.ovf_len {
+            if o < self.ovf_len && !self.ovf.is_null() {
                 Some(unsafe { &*self.ovf.add(o) })
             } else {
                 None
@@ -144,10 +166,15 @@ impl CapTable {
     #[inline]
     fn slot_mut(&mut self, i: usize) -> Option<&mut Cap> {
         if i < MAX_SLOTS {
-            Some(&mut self.slots[i])
+            let p = self.base();
+            if p.is_null() {
+                None
+            } else {
+                Some(unsafe { &mut *p.add(i) })
+            }
         } else {
             let o = i - MAX_SLOTS;
-            if o < self.ovf_len {
+            if o < self.ovf_len && !self.ovf.is_null() {
                 Some(unsafe { &mut *self.ovf.add(o) })
             } else {
                 None
@@ -212,6 +239,10 @@ impl CapTable {
     /// Mint a capability that records `parent` as the slot it was derived from.
     /// Grows the table (from the kernel heap) if all current slots are occupied.
     pub fn mint_child(&mut self, kind: ObjKind, rights: Rights, badge: u64, parent: i16) -> Option<usize> {
+        // Ensure the base slot array exists so capacity() reflects MAX_SLOTS.
+        if self.base().is_null() {
+            return None;
+        }
         let mut i = 0usize;
         let mut cap = self.capacity();
         loop {
