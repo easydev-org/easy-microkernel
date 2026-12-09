@@ -88,6 +88,7 @@ echo "[build] compiling + linking kernel (no_std, x86_64-unknown-none)"
 rustc \
   --edition 2021 \
   --target x86_64-unknown-none \
+  -C opt-level=3 \
   -C panic=abort \
   -C relocation-model=static \
   -C link-arg=-Tlink.ld \
