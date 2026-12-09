@@ -1041,18 +1041,11 @@ pub fn resolve_ep(idx: u64) -> u64 {
 /// the delivery badge so a receiver can identify the sender of a message on a
 /// shared endpoint (seL4-style).
 fn ep_cap_badge(tid: usize, idx: u64) -> u64 {
-    let t = task(tid);
-    let key = resolve_ep(idx);
-    for slot in 0..t.caps.capacity() {
-        if let Some(c) = t.caps.get(slot) {
-            if let ObjKind::Endpoint(x) = c.kind {
-                if resolve_ep(x) == key {
-                    return c.badge;
-                }
-            }
-        }
-    }
-    0
+    // O(1): the cap table maintains an endpoint-key -> badge index (maintained on
+    // mutation), so the send path reads the delivery badge with a single lookup
+    // instead of scanning the slot table.
+    let key = resolve_ep(idx) as usize;
+    task(tid).caps.ep_badge_of(key)
 }
 
 fn check_ep_cap(tid: usize, idx: u64, need: Rights) -> bool {

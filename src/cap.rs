@@ -102,6 +102,8 @@ pub struct CapTable {
     /// (`check_ep_cap`) is an O(1) lookup rather than a linear slot scan — the seL4
     /// CNode-style fast path. Index is only valid after a `reindex`.
     pub ep_rights: [u8; 256],
+    /// O(1) endpoint-badge index (first cap for each rendezvous key wins).
+    pub ep_badge: [u64; 256],
 }
 
 /// Resolve a cap's endpoint identifier to its rendezvous key (small static ids are
@@ -119,6 +121,7 @@ impl CapTable {
             ovf: core::ptr::null_mut(),
             ovf_len: 0,
             ep_rights: [0; 256],
+            ep_badge: [0; 256],
         }
     }
 
@@ -212,16 +215,27 @@ impl CapTable {
     /// Rebuild the O(1) endpoint-rights index from all slots.
     fn reindex(&mut self) {
         self.ep_rights = [0u8; 256];
+        self.ep_badge = [0u64; 256];
         let cap = self.capacity();
         for s in 0..cap {
-            if let Some(c) = self.slot_ref(s) {
+            let c = self.slot_ref(s).copied();
+            if let Some(c) = c {
                 if let ObjKind::Endpoint(x) = c.kind {
                     if let Some(k) = ep_key_of(x) {
+                        if self.ep_rights[k] == 0 {
+                            self.ep_badge[k] = c.badge;
+                        }
                         self.ep_rights[k] |= c.rights.0;
                     }
                 }
             }
         }
+    }
+
+    /// O(1) delivery badge for endpoint rendezvous key `key` (0 if none).
+    #[inline]
+    pub fn ep_badge_of(&self, key: usize) -> u64 {
+        if key < 256 { self.ep_badge[key] } else { 0 }
     }
 
     /// O(1) check: does this table hold an Endpoint cap on rendezvous key `key` with
@@ -253,6 +267,9 @@ impl CapTable {
                         *c = Cap { kind, rights, badge, parent };
                         if let ObjKind::Endpoint(x) = kind {
                             if let Some(k) = ep_key_of(x) {
+                                if self.ep_rights[k] == 0 {
+                                    self.ep_badge[k] = badge;
+                                }
                                 self.ep_rights[k] |= rights.0;
                             }
                         }
