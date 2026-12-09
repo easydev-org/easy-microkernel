@@ -144,6 +144,19 @@ gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DPEER \
     -Wl,-Ttext-segment=0x8000000000 -o "$OUT/switchbench_peer.elf" switchbench.c
 ld -r -b binary -o "$OUT/switchbench_elf.o" "$OUT/switchbench.elf"
 ld -r -b binary -o "$OUT/switchbench_peer_elf.o" "$OUT/switchbench_peer.elf"
+
+echo "[testprog] building syscall-fastpath entry-only ping bench"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/pingfast.elf" pingfast.c
+ld -r -b binary -o "$OUT/pingfast_elf.o" "$OUT/pingfast.elf"
+
+echo "[testprog] building truest parity bench: Call + ReplyRecv (2 syscalls/rt)"
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/replyrecvbench.elf" replyrecvbench.c
+gcc -ffreestanding -nostdlib -static -no-pie -O2 -mgeneral-regs-only -DSERVER \
+    -Wl,-Ttext-segment=0x8000000000 -o "$OUT/replyrecvbench_srv.elf" replyrecvbench.c
+ld -r -b binary -o "$OUT/replyrecvbench_elf.o" "$OUT/replyrecvbench.elf"
+ld -r -b binary -o "$OUT/replyrecvbench_srv_elf.o" "$OUT/replyrecvbench_srv.elf"
 ld -r -b binary -o "$OUT/sender_elf.o" "$OUT/sender.elf"
 ld -r -b binary -o "$OUT/receiver_elf.o" "$OUT/receiver.elf"
 ld -r -b binary -o "$OUT/spinner_elf.o" "$OUT/spinner.elf"

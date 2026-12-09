@@ -154,6 +154,7 @@ pub const SYS_CAP_OBJID: u64 = 86; // object id behind a cap slot rdi (for endpo
 pub const SYS_MSG_BADGE: u64 = 87; // badge of the most recently received message's sender
 pub const SYS_SET_PRIORITY: u64 = 88; // set task rdi's scheduling priority to rsi (0 = highest)
 pub const SYS_REPLY: u64 = 89; // reply to the caller of the last Call via the one-shot reply binding (rdi = word)
+pub const SYS_REPLY_RECV: u64 = 66; // seL4 ReplyRecv: reply to caller + recv next on ep, atomically (rdi=ep, rsi=word)
 pub const SYS_UNTYPED_CREATE: u64 = 90; // create untyped memory of rdi pages -> cap slot (READ|WRITE|GRANT on the region)
 pub const SYS_UNTYPED_RETYPE: u64 = 91; // rdi = untyped cap slot, rsi = byte offset -> new Frame cap slot
 pub const SYS_MAP_FRAME: u64 = 92; // rdi = Frame cap slot -> map it into caller, return VA
@@ -1032,6 +1033,10 @@ fn syscall(f: &mut TrapFrame) {
             // kernel-installed one-shot binding — no endpoint argument, so the
             // server cannot target an arbitrary endpoint (no confused deputy).
             if sched::reply(tid, f.rdi) { 0 } else { u64::MAX }
+        }
+        SYS_REPLY_RECV => {
+            // seL4 ReplyRecv: reply to caller (rdx=word) + receive next on ep (rdi).
+            sched::reply_recv(tid, f.rdi, f.rdx, 1)
         }
         SYS_UNTYPED_CREATE => {
             // rdi = pages. Create untyped memory; install a cap in the caller.

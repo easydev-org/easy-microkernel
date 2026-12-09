@@ -699,6 +699,34 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             serial::write_u64(sched::task_exit_code(y) as u64);
             serial::write_str("\n");
         }
+        // Syscall-fastpath entry cost (no switch): the floor the switch adds to.
+        let pf = unsafe { rd(&_binary_build_pingfast_elf_start, &_binary_build_pingfast_elf_end) };
+        if let Some(t) = sched::spawn(pf) {
+            sched::run();
+            serial::write_str("[mk]   syscall ping-only cycles/op=");
+            serial::write_u64(sched::task_exit_code(t) as u64);
+            serial::write_str("\n");
+        }
+        // Truest seL4 parity: Call + ReplyRecv (2 syscalls/round-trip, the exact
+        // sel4bench server shape) over the syscall fastpath.
+        {
+            let rs = unsafe { rd(&_binary_build_replyrecvbench_srv_elf_start, &_binary_build_replyrecvbench_srv_elf_end) };
+            let rc = unsafe { rd(&_binary_build_replyrecvbench_elf_start, &_binary_build_replyrecvbench_elf_end) };
+            if let Some(s) = sched::spawn(rs) {
+                sched::give_cap(s, ObjKind::Endpoint(6), Rights::RECV, 0);
+                sched::give_cap(s, ObjKind::Endpoint(7), Rights::SEND, 0);
+            }
+            let cc = sched::spawn(rc);
+            if let Some(c) = cc {
+                sched::give_cap(c, ObjKind::Endpoint(6), Rights::SEND, 0);
+                sched::give_cap(c, ObjKind::Endpoint(7), Rights::RECV, 0);
+            }
+            sched::run();
+            let rper = if let Some(c) = cc { sched::task_exit_code(c) as u64 } else { 0 };
+            serial::write_str("[mk]   call+replyrecv cycles/op=");
+            serial::write_u64(rper);
+            serial::write_str("\n");
+        }
 
         // Decompose: cheap-syscall cost (isolates int 0x80 entry + dispatch, no
         // scheduling). Compare to the round-trip above to see what dominates.
@@ -2384,6 +2412,12 @@ extern "C" {
     static _binary_build_switchbench_elf_end: u8;
     static _binary_build_switchbench_peer_elf_start: u8;
     static _binary_build_switchbench_peer_elf_end: u8;
+    static _binary_build_pingfast_elf_start: u8;
+    static _binary_build_pingfast_elf_end: u8;
+    static _binary_build_replyrecvbench_elf_start: u8;
+    static _binary_build_replyrecvbench_elf_end: u8;
+    static _binary_build_replyrecvbench_srv_elf_start: u8;
+    static _binary_build_replyrecvbench_srv_elf_end: u8;
     static _binary_build_sysbench_elf_start: u8;
     static _binary_build_sysbench_elf_end: u8;
     static _binary_build_yieldbench_elf_start: u8;

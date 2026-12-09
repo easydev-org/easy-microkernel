@@ -1301,6 +1301,79 @@ pub fn reply(tid: usize, word: u64) -> bool {
     true
 }
 
+/// seL4-style `ReplyRecv`: reply to the caller of the last `Call` (consuming the
+/// one-shot binding) AND block waiting for the next message on `recv_ep`, in a
+/// single syscall. This is the exact seL4 server fastpath: a request/reply
+/// ping-pong costs two syscalls total (client Call, server ReplyRecv), not three.
+/// If the caller is still blocked awaiting the reply we hand off to it directly
+/// (no extra scheduling round); if a new sender is already queued on `recv_ep` we
+/// take it inline and continue without blocking. Returns the first word of the
+/// next message (or the reply word only if there is no pending call).
+pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
+    if !check_ep_cap(tid, recv_ep, Rights::RECV) {
+        serial::write_str("[mk]   ReplyRecv denied: no RECV cap for ep ");
+        serial::write_u64(recv_ep);
+        serial::write_str("\n");
+        kill_current();
+    }
+    let mut m = Msg::one(word);
+    let mut handoff: Option<usize> = None;
+    {
+        let _l = crate::sync::SCHED.lock();
+        // 1) Deliver the reply to the caller of the last Call (if any), direct.
+        let t = task_mut(tid);
+        let target = t.pending_reply_to;
+        let rep_ep = t.pending_reply_ep;
+        t.pending_reply_to = -1;
+        t.pending_reply_ep = 0;
+        if target >= 0 {
+            let caller = target as usize;
+            ep(rep_ep).receivers.remove(caller);
+            m.badge = 0;
+            m.reply_to = -1;
+            deliver(tid, caller, &m);
+            let ct = task_mut(caller);
+            if ct.state == ST_BLOCKED && ct.blk_kind == BLK_CALL {
+                // Hand off to the caller so its Call returns immediately.
+                ct.state = ST_RUNNABLE;
+                handoff = Some(caller);
+            }
+        }
+        // 2) Prepare to receive the next request. ALWAYS park ourselves as a
+        // receiver on recv_ep (even when we hand off to the caller): the caller's
+        // next Call will find us queued and hand straight back. If a sender is
+        // already waiting we take it inline and skip the park.
+        let mut taken: Option<u64> = None;
+        {
+            let e = ep(recv_ep);
+            if let Some(sid) = e.senders.pop() {
+                let sm = task(sid).msg;
+                deliver(sid, tid, &sm);
+                wake(sid);
+                IPC_FASTPATH.fetch_add(1, Ordering::Relaxed);
+                taken = Some(task(tid).result);
+            } else {
+                task_mut(tid).msg_nwords = nwords.min(MSG_WORDS);
+                ep(recv_ep).receivers.push(tid);
+                block_current(recv_ep, 2);
+            }
+        }
+        if let Some(w) = taken {
+            IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+            return w; // got the next request inline; continue without switching
+        }
+    }
+    IPC_MSGS.fetch_add(1, Ordering::Relaxed);
+    if let Some(caller) = handoff {
+        // We are parked as a receiver on recv_ep and blocked; run the caller so
+        // its Call returns. Its next Call finds us in recv_ep and hands back.
+        switch_to(caller, false);
+        return task(tid).result;
+    }
+    schedule();
+    task(tid).result
+}
+
 /// Whether the last received message is an unanswered `Call` (has a reply binding).
 pub fn has_pending_reply(tid: usize) -> bool {
     task(tid).pending_reply_to >= 0
@@ -1370,7 +1443,6 @@ pub fn exit_current() -> ! {
 pub fn notify(id: u64) -> bool {
     notify_bits(id, 1)
 }
-
 /// Signal notification `id` with `bits`; wake a waiter if any. Returns true if a
 /// waiter was woken.
 pub fn notify_bits(id: u64, bits: u64) -> bool {
