@@ -283,14 +283,19 @@ the array length stays bounded at `MAX_TASKS=64` exactly as seL4 bounds TCBs via
 boot memory** (the kernel-as-root-task reserves a boot untyped pool and carves its
 internal image regions from it), ✓ **MCS scheduling contexts** (each TCB binds a
 budget/period scheduling context; the budget is charged per tick, replenished each
-period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`), ✓
+period, and enforced at the run-queue pick — `SYS_SET_SCHED_CONTEXT`; a task that
+runs out of budget is skipped live, verified end-to-end: a task under a
+2/20 budget completes ~1/10 the work of an unbudgeted peer in the same wall window,
+and the scheduler waits one tick for replenishment when all runnable tasks are
+budget-blocked rather than spinning), ✓
 **retype-on-demand untyped** (a per-untyped allocation bitmap tracks which pages
 are subdivided; carving an already-used offset is refused, and destroying a carved
 object clears its pages so they can be retyped again — `SYS_UNTYPED_RETYPE`), ✓
-**TCB and SchedContext as first-class objects retyped from untyped** (`SYS_UNTYPED_RETYPE`
-type 1/2 mints `ObjKind::Tcb`/`SchedContext`; `SYS_TCB_CONFIGURE`/`SYS_SC_CONFIGURE`/
-`SYS_TCB_BIND_RUN` configure and bind them to a live task — the seL4 model where the
-root task retypes untyped into TCB/SC objects, not heap structs), ✓ **VSpace as a
+**TCB and SchedContext as first-class objects retyped from untyped that a live task
+actually runs under** (`SYS_UNTYPED_RETYPE` type 1/2 mints `ObjKind::Tcb`/
+`SchedContext`; `spawn_with_tcb` makes a spawned task record the retyped TCB id and
+adopt the retyped SC's budget as its live context, so the executing task is governed
+by the retype-minted objects — not merely bound metadata), ✓ **VSpace as a
 first-class object** (`SYS_UNTYPED_RETYPE` type 3 mints a page-table-root VSpace;
 `SYS_VSPACE_MAP`/`SYS_VSPACE_UNMAP` map/unmap a Frame **through the VSpace cap**),
 ✓ **Frame map + unmap** (`SYS_MAP_FRAME` maps a Frame cap into the caller;
