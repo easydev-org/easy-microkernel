@@ -767,7 +767,7 @@ fn syscall(f: &mut TrapFrame) {
         }
         SYS_CAP_COUNT => {
             let mut n = 0u64;
-            for slot in 0..crate::cap::MAX_SLOTS {
+            for slot in 0..unsafe { sched::task_mut_ref(tid).caps.capacity() } {
                 if unsafe { sched::task_mut_ref(tid).caps.get(slot) }.is_some() {
                     n += 1;
                 }
@@ -922,7 +922,7 @@ fn syscall(f: &mut TrapFrame) {
             let id = f.rsi;
             let any = id == u64::MAX;
             let mut found = u64::MAX;
-            for slot in 0..crate::cap::MAX_SLOTS {
+            for slot in 0..unsafe { sched::task_mut_ref(tid).caps.capacity() } {
                 if let Some(c) = unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     let m = match (tag, c.kind) {
                         (0, crate::cap::ObjKind::Endpoint(x)) => any || x == id,

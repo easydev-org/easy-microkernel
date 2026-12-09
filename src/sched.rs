@@ -1043,7 +1043,7 @@ pub fn resolve_ep(idx: u64) -> u64 {
 fn ep_cap_badge(tid: usize, idx: u64) -> u64 {
     let t = task(tid);
     let key = resolve_ep(idx);
-    for slot in 0..crate::cap::MAX_SLOTS {
+    for slot in 0..t.caps.capacity() {
         if let Some(c) = t.caps.get(slot) {
             if let ObjKind::Endpoint(x) = c.kind {
                 if resolve_ep(x) == key {
@@ -1831,7 +1831,7 @@ pub fn map_shared_with_rights(tid: usize, id: u64, rights: Rights) -> Option<u64
 /// Does `tid` hold any capability referencing object `id` with at least READ?
 pub fn holds_obj_cap(tid: usize, id: u64) -> bool {
     let t = task(tid);
-    for slot in 0..crate::cap::MAX_SLOTS {
+    for slot in 0..t.caps.capacity() {
         if let Some(c) = t.caps.get(slot) {
             if c.kind.references(id) {
                 return true;
@@ -1899,7 +1899,7 @@ pub fn free_stub(tid: usize) {
 
 pub fn cap_count(tid: usize) -> usize {
     let mut n = 0;
-    for slot in 0..crate::cap::MAX_SLOTS {
+    for slot in 0..task(tid).caps.capacity() {
         if task(tid).caps.get(slot).is_some() {
             n += 1;
         }
@@ -1909,7 +1909,7 @@ pub fn cap_count(tid: usize) -> usize {
 
 /// Find a cap slot in `tid` matching an endpoint kind + rights.
 pub fn find_endpoint_cap(tid: usize, idx: u64, need: Rights) -> Option<usize> {
-    for slot in 0..crate::cap::MAX_SLOTS {
+    for slot in 0..task(tid).caps.capacity() {
         if let Some(c) = task(tid).caps.get(slot) {
             if c.kind == ObjKind::Endpoint(idx) && c.rights.contains(need) {
                 return Some(slot);
@@ -1921,7 +1921,7 @@ pub fn find_endpoint_cap(tid: usize, idx: u64, need: Rights) -> Option<usize> {
 
 /// Find the READ-only clock-page capability in `tid`.
 pub fn find_clock_cap(tid: usize) -> Option<usize> {
-    for slot in 0..crate::cap::MAX_SLOTS {
+    for slot in 0..task(tid).caps.capacity() {
         if let Some(c) = task(tid).caps.get(slot) {
             if c.kind == ObjKind::ClockPage && c.rights.contains(Rights::READ) {
                 return Some(slot);

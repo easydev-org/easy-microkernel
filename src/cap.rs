@@ -88,7 +88,13 @@ impl ObjKind {
 }
 
 pub struct CapTable {
+    /// Base CNode: the first MAX_SLOTS capability slots (inline). Slots beyond this
+    /// live in the growable `ovf` region, so the table is NOT capped at MAX_SLOTS —
+    /// it grows on demand like a multi-level CNode.
     pub slots: [Cap; MAX_SLOTS],
+    /// Overflow slots (heap-owned) for indices >= MAX_SLOTS. Grown by mint().
+    ovf: *mut Cap,
+    ovf_len: usize,
     /// O(1) endpoint-rights index: for each endpoint rendezvous key (0..256), the
     /// OR of the rights held via (possibly several) Endpoint caps to that key. It is
     /// rebuilt whenever the table mutates, so the hot IPC authorization path
@@ -107,17 +113,85 @@ fn ep_key_of(x: u64) -> Option<usize> {
 
 impl CapTable {
     pub const fn new() -> Self {
-        CapTable { slots: [EMPTY_CAP; MAX_SLOTS], ep_rights: [0; 256] }
+        CapTable {
+            slots: [EMPTY_CAP; MAX_SLOTS],
+            ovf: core::ptr::null_mut(),
+            ovf_len: 0,
+            ep_rights: [0; 256],
+        }
     }
 
-    /// Rebuild the O(1) endpoint-rights index from the slot array. Called after any
-    /// mutation (mint/derive/revoke/revoke_object).
+    /// Number of slots currently addressable (base + overflow).
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        MAX_SLOTS + self.ovf_len
+    }
+
+    #[inline]
+    fn slot_ref(&self, i: usize) -> Option<&Cap> {
+        if i < MAX_SLOTS {
+            Some(&self.slots[i])
+        } else {
+            let o = i - MAX_SLOTS;
+            if o < self.ovf_len {
+                Some(unsafe { &*self.ovf.add(o) })
+            } else {
+                None
+            }
+        }
+    }
+
+    #[inline]
+    fn slot_mut(&mut self, i: usize) -> Option<&mut Cap> {
+        if i < MAX_SLOTS {
+            Some(&mut self.slots[i])
+        } else {
+            let o = i - MAX_SLOTS;
+            if o < self.ovf_len {
+                Some(unsafe { &mut *self.ovf.add(o) })
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Grow the overflow region by one block of MAX_SLOTS slots (heap-allocated).
+    /// Returns false on allocation failure.
+    fn grow_ovf(&mut self) -> bool {
+        let new_len = self.ovf_len + MAX_SLOTS;
+        let mut v: alloc::vec::Vec<Cap> = alloc::vec::Vec::with_capacity(new_len);
+        // Copy existing overflow slots.
+        for o in 0..self.ovf_len {
+            v.push(unsafe { *self.ovf.add(o) });
+        }
+        // New slots are empty.
+        for _ in self.ovf_len..new_len {
+            v.push(EMPTY_CAP);
+        }
+        let ptr = v.as_mut_ptr();
+        core::mem::forget(v); // table owns the memory now
+        // Free the old overflow region back to the heap.
+        if !self.ovf.is_null() {
+            unsafe {
+                let old = alloc::vec::Vec::from_raw_parts(self.ovf, self.ovf_len, self.ovf_len);
+                drop(old);
+            }
+        }
+        self.ovf = ptr;
+        self.ovf_len = new_len;
+        true
+    }
+
+    /// Rebuild the O(1) endpoint-rights index from all slots.
     fn reindex(&mut self) {
         self.ep_rights = [0u8; 256];
-        for s in 0..MAX_SLOTS {
-            if let ObjKind::Endpoint(x) = self.slots[s].kind {
-                if let Some(k) = ep_key_of(x) {
-                    self.ep_rights[k] |= self.slots[s].rights.0;
+        let cap = self.capacity();
+        for s in 0..cap {
+            if let Some(c) = self.slot_ref(s) {
+                if let ObjKind::Endpoint(x) = c.kind {
+                    if let Some(k) = ep_key_of(x) {
+                        self.ep_rights[k] |= c.rights.0;
+                    }
                 }
             }
         }
@@ -136,26 +210,39 @@ impl CapTable {
     }
 
     /// Mint a capability that records `parent` as the slot it was derived from.
+    /// Grows the table (from the kernel heap) if all current slots are occupied.
     pub fn mint_child(&mut self, kind: ObjKind, rights: Rights, badge: u64, parent: i16) -> Option<usize> {
-        for i in 0..MAX_SLOTS {
-            if let ObjKind::Empty = self.slots[i].kind {
-                self.slots[i] = Cap { kind, rights, badge, parent };
-                if let ObjKind::Endpoint(x) = kind {
-                    if let Some(k) = ep_key_of(x) {
-                        self.ep_rights[k] |= rights.0;
+        let mut i = 0usize;
+        let mut cap = self.capacity();
+        loop {
+            while i < cap {
+                let empty = matches!(self.slot_ref(i).map(|c| c.kind), Some(ObjKind::Empty) | None);
+                if empty {
+                    if let Some(c) = self.slot_mut(i) {
+                        *c = Cap { kind, rights, badge, parent };
+                        if let ObjKind::Endpoint(x) = kind {
+                            if let Some(k) = ep_key_of(x) {
+                                self.ep_rights[k] |= rights.0;
+                            }
+                        }
+                        return Some(i);
                     }
                 }
-                return Some(i);
+                i += 1;
             }
+            // Table full: grow the overflow region and retry.
+            if !self.grow_ovf() {
+                return None;
+            }
+            cap = self.capacity();
         }
-        None
     }
 
     /// Derive a weaker capability from `src`. Fails if `src` lacks GRANT or
     /// the requested rights exceed the source rights (no amplification). The new
     /// cap records `src` as its parent so it can be revoked recursively.
     pub fn derive(&mut self, src: usize, rights: Rights) -> Option<usize> {
-        let c = self.slots.get(src).copied()?;
+        let c = *self.slot_ref(src)?;
         if c.kind != ObjKind::Empty && c.rights.contains(Rights::GRANT) && c.rights.contains(rights) {
             self.mint_child(c.kind, rights, c.badge, src as i16)
         } else {
@@ -166,7 +253,7 @@ impl CapTable {
     /// Revoke a capability and, recursively, every capability derived from it
     /// (seL4 `cteRevoke` semantics). Returns the total number revoked.
     pub fn revoke(&mut self, slot: usize) -> usize {
-        if slot >= MAX_SLOTS || self.slots[slot].kind == ObjKind::Empty {
+        if self.slot_ref(slot).map(|c| c.kind == ObjKind::Empty).unwrap_or(true) {
             return 0;
         }
         let n = self.revoke_subtree(slot as i16);
@@ -175,24 +262,24 @@ impl CapTable {
     }
 
     fn revoke_subtree(&mut self, root: i16) -> usize {
-        // First, collect every slot in the derivation subtree of `root` (root
-        // itself plus all transitive descendants), reading parent links while
-        // everything is still live. This avoids clearing a mid-node and losing
-        // the parent links needed to reach deeper descendants.
-        let mut in_tree = [false; MAX_SLOTS];
+        // Collect every slot in the derivation subtree of `root` (root + transitive
+        // descendants) using a heap-backed visited set sized to the table.
+        let cap = self.capacity();
+        let mut in_tree: alloc::vec::Vec<bool> = alloc::vec::Vec::new();
+        in_tree.resize(cap, false);
         in_tree[root as usize] = true;
-        // Fixed-point expansion: mark any live cap whose parent is in the tree.
         loop {
             let mut changed = false;
-            for i in 0..MAX_SLOTS {
+            for i in 0..cap {
                 if in_tree[i] {
                     continue;
                 }
-                if self.slots[i].kind == ObjKind::Empty {
+                let empty = self.slot_ref(i).map(|c| c.kind == ObjKind::Empty).unwrap_or(true);
+                if empty {
                     continue;
                 }
-                let p = self.slots[i].parent;
-                if p >= 0 && in_tree[p as usize] {
+                let p = self.slot_ref(i).unwrap().parent;
+                if p >= 0 && (p as usize) < cap && in_tree[p as usize] {
                     in_tree[i] = true;
                     changed = true;
                 }
@@ -201,12 +288,13 @@ impl CapTable {
                 break;
             }
         }
-        // Now clear all members.
         let mut n = 0;
-        for i in 0..MAX_SLOTS {
+        for i in 0..cap {
             if in_tree[i] {
-                self.slots[i] = EMPTY_CAP;
-                n += 1;
+                if let Some(c) = self.slot_mut(i) {
+                    *c = EMPTY_CAP;
+                    n += 1;
+                }
             }
         }
         n
@@ -214,7 +302,7 @@ impl CapTable {
 
     #[inline]
     pub fn get(&self, slot: usize) -> Option<Cap> {
-        let c = *self.slots.get(slot)?;
+        let c = *self.slot_ref(slot)?;
         if c.kind == ObjKind::Empty {
             None
         } else {
@@ -226,11 +314,15 @@ impl CapTable {
     /// Returns how many were revoked. This is the per-table half of object
     /// destruction (`object::destroy` calls it across all tasks).
     pub fn revoke_object(&mut self, id: u64) -> usize {
+        let cap = self.capacity();
         let mut n = 0;
-        for i in 0..MAX_SLOTS {
-            if self.slots[i].kind.references(id) {
-                self.slots[i] = EMPTY_CAP;
-                n += 1;
+        for i in 0..cap {
+            let references = self.slot_ref(i).map(|c| c.kind.references(id)).unwrap_or(false);
+            if references {
+                if let Some(c) = self.slot_mut(i) {
+                    *c = EMPTY_CAP;
+                    n += 1;
+                }
             }
         }
         if n > 0 {

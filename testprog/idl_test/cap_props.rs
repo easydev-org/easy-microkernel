@@ -6,6 +6,8 @@
 //  * revoke_object clears every cap referencing an object id
 #![allow(dead_code, unused_imports)]
 
+extern crate alloc;
+
 #[path = "../../src/cap.rs"]
 mod cap;
 use cap::*;

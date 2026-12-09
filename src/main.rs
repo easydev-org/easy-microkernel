@@ -1521,6 +1521,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Dynamic CNode: the cap table grows past the base 256 inline slots on demand
+    // (overflow CNode region), so there is no hard 256-slot limit. Mint 400 caps and
+    // verify all slots are distinct/usable beyond index 255.
+    {
+        let mut t = CapTable::new();
+        let mut ok = true;
+        let mut last = 0usize;
+        for i in 0..400u64 {
+            match t.mint(ObjKind::Endpoint(1000 + i), Rights::SEND, i as u64) {
+                Some(slot) => { last = slot; }
+                None => { ok = false; break; }
+            }
+        }
+        let cap = t.capacity();
+        let beyond = t.get(300).is_some() && t.get(399).is_some();
+        serial::write_str("[mk]   cnode: +minted=400 capacity=");
+        serial::write_u32(cap as u32);
+        serial::write_str(" last_slot=");
+        serial::write_u32(last as u32);
+        serial::write_str("\n");
+        pass(
+            ok && cap > 256 && beyond,
+            "cap table is a dynamic CNode: grows past the 256 inline slots on demand (no hard slot limit)",
+        );
+    }
+
     // Task-table capacity: prove the table holds >32 concurrently-occupied slots
     // (previously the hard limit was 32; seL4 likewise sizes its TCB array at
     // build time via CONFIG_MAX_NUM_TCB). Allocate stubs up to MAX_TASKS-1.
