@@ -544,6 +544,16 @@ fn init_task_kstack(t: &mut Task, phys: u64, top: u64) {
 const RQ_MAX: usize = MAX_TASKS;
 static mut RQ: [[usize; RQ_MAX]; MAX_CORES] = [[usize::MAX; RQ_MAX]; MAX_CORES];
 static mut RQ_LEN: [usize; MAX_CORES] = [0; MAX_CORES];
+/// Per-core run-queue length as an atomic, so an idle AP can poll "is there work
+/// for me?" WITHOUT taking the global SCHED lock every iteration (that poll was a
+/// major source of cross-core lock traffic / cache-line bouncing under load).
+/// Updated under SCHED alongside RQ_LEN.
+static RQ_ATOMIC: [core::sync::atomic::AtomicUsize; MAX_CORES] = [
+    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0), core::sync::atomic::AtomicUsize::new(0),
+];
 
 /// Push `tid` onto `core`'s ready queue if it is RUNNABLE and not already queued.
 /// Caller holds `sync::SCHED`.
@@ -555,6 +565,7 @@ fn rq_push_locked(core: usize, tid: usize) {
         for k in 0..len { if RQ[c][k] == tid { return; } }
         RQ[c][len] = tid;
         RQ_LEN[c] = len + 1;
+        RQ_ATOMIC[c].store(len + 1, Ordering::Release);
     }
 }
 
@@ -568,6 +579,7 @@ fn rq_remove_locked(tid: usize) {
                 if RQ[c][r] != tid { RQ[c][w] = RQ[c][r]; w += 1; }
             }
             RQ_LEN[c] = w;
+            RQ_ATOMIC[c].store(w, Ordering::Release);
         }
     }
 }
@@ -626,6 +638,7 @@ fn rq_pop_locked(core: usize) -> usize {
             // remove index `best` (shift left the tail)
             for k in (best + 1)..len { RQ[c][k - 1] = RQ[c][k]; }
             RQ_LEN[c] = len - 1;
+            RQ_ATOMIC[c].store(len - 1, Ordering::Release);
             if tid < MAX_TASKS && task(tid).state == ST_RUNNABLE { return tid; }
         }
     }
@@ -2116,7 +2129,7 @@ pub fn run() {
         // this is normally empty, but it keeps run() self-consistent).
         {
             let _l = crate::sync::SCHED.lock();
-            for c in 0..MAX_CORES { RQ_LEN[c] = 0; }
+            for c in 0..MAX_CORES { RQ_LEN[c] = 0; RQ_ATOMIC[c].store(0, Ordering::Release); }
             for i in 1..MAX_TASKS {
                 if task(i).state == ST_RUNNABLE { rq_enqueue_locked(i); }
             }
@@ -2342,7 +2355,14 @@ pub fn ap_scheduler_loop(core: usize) -> ! {
     crate::cpu::enable_interrupts();
     loop {
         crate::cpu::enable_interrupts(); // switch leaves IF=0; re-enable each iteration
-        // Run-queue driven: is there anything queued for this core?
+        // Lock-free check: is there queued work for this core? Reading the per-core
+        // atomic avoids taking the global SCHED lock every idle poll (a big source
+        // of cross-core cache-line bouncing under load). We only take the lock when
+        // there is actually work to pick.
+        if RQ_ATOMIC[core].load(Ordering::Acquire) == 0 {
+            for _ in 0..8192 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+            continue;
+        }
         let has_work = {
             let _l = crate::sync::SCHED.lock();
             unsafe { rq_has_runnable_locked(core) }
