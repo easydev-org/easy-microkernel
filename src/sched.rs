@@ -654,7 +654,7 @@ fn switch_to(next: usize, keep_prev: bool) {
         unsafe {
             CUR_BY_CORE[c] = next;
             let (new_cr3, new_pcid, ntop) = if next == 0 {
-                (IDLE_CR3[c], 0u16, 0u64)
+                (IDLE_CR3[c], 0u16, task(0).kstack_top)
             } else {
                 let n = task(next);
                 (n.cr3, n.pcid, n.kstack_top)
@@ -708,7 +708,7 @@ pub fn schedule() {
                 // AP it is 0, and loading CR3=0 would fault. Each core has its own
                 // idle address space recorded in IDLE_CR3.
                 let (new_cr3, new_pcid, ntop) = if next == 0 {
-                    (IDLE_CR3[c], 0u16, 0u64)
+                    (IDLE_CR3[c], 0u16, task(0).kstack_top)
                 } else {
                     let n = task(next);
                     (n.cr3, n.pcid, n.kstack_top)
