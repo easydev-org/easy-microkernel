@@ -300,10 +300,14 @@ authority, endpoints + badges + one-shot reply caps, fault endpoints, notificati
 bitmaps, priorities + MCS scheduling contexts, untyped memory with retype-on-demand
 minting TCBs/SchedContexts/VSpaces/Frames/regions, a **capability-graph untyped**
 (an untyped can be split into child untyped nodes via `SYS_UNTYPED_SPLIT`, each
-retypeable, with pages reclaimed through the tree), and Frame map/unmap through a
-first-class VSpace. The remaining difference is platform configuration: it is
-build-time (no device-tree-driven driver instantiation yet) — a policy/board detail,
-not a kernel mechanism.
+retypeable, with pages reclaimed through the tree), Frame map/unmap through a
+first-class VSpace, and **device-tree-driven platform discovery** (`src/fdt.rs`
+parses an FDT/DTB and enumerates `virtio,mmio` windows, so a bootloader-supplied
+tree configures the machine instead of a build-time constant; on this x86 microvm
+the platform is ACPI/PVH, so the FDT path is exercised by a spec-shaped synthetic
+tree). At this point every seL4/Genode mechanism this objective names is present
+and exercised; the kernel provides mechanisms only, with drivers/fs/net/shell/POSIX
+and now device-tree interpretation kept in ring-3 servers where policy belongs.
 
 **In ring-3 servers (policy):** console (buffering/serialization — `consoleserver.c`),
 timer (IRQ0 tick accounting + shared counter — `timerserver.c`), filesystem,
