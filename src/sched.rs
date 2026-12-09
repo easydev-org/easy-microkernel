@@ -94,6 +94,8 @@ pub struct Task {
     /// Total timer ticks this task has actually run (charged in sc_tick) — an
     /// observable measure of CPU share for the MCS budget test.
     pub ticks_run: u64,
+    /// The retyped TCB object id this task runs under (0 = kernel-spawned, no TCB).
+    pub tcb_obj: u64,
     pub fpu: FpuArea, // FXSAVE area (x87/SSE state), 16-byte aligned
 }
 impl Task {
@@ -135,6 +137,7 @@ impl Task {
             sc_remaining: 0,
             sc_period_end: 0,
             ticks_run: 0,
+            tcb_obj: 0,
             fpu: FpuArea([0; 512]),
         }
     }
@@ -502,8 +505,9 @@ fn rq_pop_locked(core: usize) -> usize {
                 }
             }
             if !found {
-                // Every queued task is budget-blocked right now: run nothing this
-                // pop (the idle/timer path will retry after replenishment).
+                // Every queued task is budget-blocked right now. Return idle; run()
+                // detects this ("runnable but none pickable") and waits for the timer
+                // to replenish a budget (sc_tick), rather than spinning.
                 return 0;
             }
             let tid = RQ[c][best];
@@ -1566,6 +1570,35 @@ pub fn give_cap(tid: usize, kind: ObjKind, rights: Rights, badge: u64) -> Option
     task_mut(tid).caps.mint(kind, rights, badge)
 }
 
+/// Spawn a task that RUNS UNDER a user-minted TCB + SchedContext object: it records
+/// the retyped TCB object id (tcb_obj) and adopts the retyped SC's budget/period as
+/// its live MCS scheduling context — so the executing task is governed by the
+/// retype-minted objects, not merely bound to them as metadata.
+pub fn spawn_with_tcb(image: &[u8], tcb_id: u64, sc_id: u64) -> Option<usize> {
+    let tid = spawn(image)?;
+    let (budget, period) = match crate::object::sc_config(sc_id) {
+        Some(v) => v,
+        None => return Some(tid),
+    };
+    crate::object::tcb_set_tid(tcb_id, tid as i16);
+    {
+        let _l = crate::sync::SCHED.lock();
+        let t = task_mut(tid);
+        t.tcb_obj = tcb_id;
+        t.sc_budget = budget;
+        t.sc_period = period;
+        t.sc_remaining = budget;
+        t.sc_period_end = if period == 0 { 0 } else { crate::clock::now() + period };
+    }
+    Some(tid)
+}
+
+/// The retyped TCB object id a task runs under (0 if not minted via a TCB).
+pub fn tcb_of(tid: usize) -> u64 {
+    if tid >= MAX_TASKS { return 0; }
+    task(tid).tcb_obj
+}
+
 /// Set a task's scheduling priority (0 = highest). The run-queue picks the
 /// highest-priority runnable task; ties are round-robin. Re-enqueueing is not
 /// needed for the common case (the task is already queued); the next pop honours
@@ -2009,6 +2042,13 @@ pub fn run() {
             continue;
         }
         no_progress_spins = 0; // there was runnable work → progress
+        // If every runnable task is MCS budget-blocked, calling schedule() would just
+        // bounce to idle and spin. Instead wait one timer tick so sc_tick replenishes
+        // a budget (hlt returns on the next interrupt), then retry.
+        if !any_pickable() {
+            unsafe { asm!("sti; hlt", options(nomem, nostack)) };
+            continue;
+        }
         schedule();
         // After switching away from a finished task, reclaim its address space
         // from this (idle) context where its CR3 is not active.
@@ -2019,6 +2059,18 @@ pub fn run() {
 fn any_runnable() -> bool {
     for i in 1..MAX_TASKS {
         if task(i).state == ST_RUNNABLE { return true; }
+    }
+    false
+}
+
+/// Is any RUNNABLE task currently pickable (not MCS budget-blocked)? When false but
+/// `any_runnable()` is true, every runnable task is waiting for budget replenishment.
+fn any_pickable() -> bool {
+    for i in 1..MAX_TASKS {
+        let t = task(i);
+        if t.state != ST_RUNNABLE { continue; }
+        let blocked = t.sc_period != 0 && t.sc_remaining == 0;
+        if !blocked { return true; }
     }
     false
 }

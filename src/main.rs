@@ -1569,6 +1569,50 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // End-to-end MCS: a task RUNNING UNDER a retyped TCB+SchedContext (not just
+    // metadata-bound) is throttled live. Both workers count the work steps they
+    // complete in the SAME wall-clock window; the budgeted one runs under a retyped
+    // TCB+SC with a small budget and is skipped when exhausted, so it completes far
+    // fewer steps — live enforcement of the retype-minted SC on a running task.
+    {
+        let img = unsafe {
+            let s = &_binary_build_mcsrun_rs_elf_start as *const u8;
+            let e = &_binary_build_mcsrun_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let ut = object::create_untyped(4).expect("mcs untyped");
+        let tcb = object::untyped_retype_tcb(ut, 0).expect("mcs tcb");
+        let sc = object::untyped_retype_sched_context(ut, 0x1000).expect("mcs sc");
+        object::sc_configure(sc, 2, 20); // budget 2 ticks per 20 -> ~10% CPU
+        let cfgs = [
+            object::create(object::ObjType::SharedPage).expect("mcs cfgA"),
+            object::create(object::ObjType::SharedPage).expect("mcs cfgB"),
+        ];
+        let frames = [
+            object::shared_frame(cfgs[0]).expect("cfgA frame"),
+            object::shared_frame(cfgs[1]).expect("cfgB frame"),
+        ];
+        let ta = sched::spawn_with_tcb(img, tcb, sc).expect("spawn budgeted");
+        let tb = sched::spawn(img).expect("spawn plain");
+        let bound_tcb = sched::tcb_of(ta) == tcb;
+        sched::give_cap(ta, ObjKind::SharedPage(cfgs[0]), Rights::READ | Rights::WRITE, 0);
+        sched::give_cap(tb, ObjKind::SharedPage(cfgs[1]), Rights::READ | Rights::WRITE, 0);
+        sched::run();
+        let steps_a = unsafe { *((frames[0] as *const u64).add(1)) };
+        let steps_b = unsafe { *((frames[1] as *const u64).add(1)) };
+        serial::write_str("[mk]   mcs e2e: steps_budgeted=");
+        serial::write_u64(steps_a);
+        serial::write_str(" steps_plain=");
+        serial::write_u64(steps_b);
+        serial::write_str(" tcb_bound=");
+        serial::write_u32(bound_tcb as u32);
+        serial::write_str("\n");
+        pass(
+            bound_tcb && steps_a > 0 && steps_b > 0 && steps_b >= steps_a.saturating_mul(2),
+            "MCS end-to-end: task under retyped TCB+SC completes >=2x fewer steps in the same window",
+        );
+    }
+
     // P4: user-space capability management (derive / recursive revoke).
     serial::write_str("[mk] P4: user-space cap derive / revoke\n");
     {
@@ -2222,6 +2266,8 @@ extern "C" {
     static _binary_build_replycapcli_rs_elf_end: u8;
     static _binary_build_untypedtest_rs_elf_start: u8;
     static _binary_build_untypedtest_rs_elf_end: u8;
+    static _binary_build_mcsrun_rs_elf_start: u8;
+    static _binary_build_mcsrun_rs_elf_end: u8;
     static _binary_build_tcbtest_rs_elf_start: u8;
     static _binary_build_tcbtest_rs_elf_end: u8;
     static _binary_build_vspacetest_rs_elf_start: u8;
