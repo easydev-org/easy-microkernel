@@ -1,9 +1,13 @@
 name: benchmark
 
 on:
-  push:
-    branches: [ main ]
+  # Full build+boot (QEMU) is expensive, so it no longer runs on every push to
+  # main. Trigger it deliberately: open a PR, push a version tag, or run it by
+  # hand from the Actions tab (workflow_dispatch). Cheap local iteration is done
+  # on the dev pod; CI is the final gate.
   pull_request:
+  push:
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 # Multi-core IPC benchmark: builds easyos, boots it on KVM, and measures the

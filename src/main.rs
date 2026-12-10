@@ -3093,36 +3093,45 @@ fn desktop_boot() -> ! {
     sched::give_cap(gpu_t, ObjKind::Notification(disp_notif), Rights::RECV, 0); // 4
 
     // --- Input driver (persistent, if present): device + qpage + evpage + notif
-    // + cfg + event ring + input notif.
+    // --- Input drivers (persistent, one per input device: keyboard + tablet …):
+    // device + qpage + evpage + cfg + event ring + notifs. Each driver owns ONE
+    // slot of the multi-device input ring (slot index passed via cfg+16), so there
+    // is a single writer per slot and no cross-process race on the ring.
     let mut input_t = 0usize;
-    if let Some(isl) = input_slot {
-        let it = sched::spawn(input).expect("spawn input");
-        input_t = it;
-        let q = object::create(object::ObjType::SharedPage).expect("input qpage");
-        let ev = object::create(object::ObjType::SharedPage).expect("input evpage");
-        let cfg = object::create(object::ObjType::SharedPage).expect("input cfg");
-        let gsi = crate::platform::slot_irq(isl).unwrap_or(0xFFFF_FFFF);
-        if let Some(f) = object::shared_frame(cfg) {
-            unsafe {
-                core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 });
-                // offset 8 = persistence: 1 => run forever as a desktop service.
-                core::ptr::write_unaligned((f as *mut u8).add(8) as *mut u64, 1u64);
+    {
+        let mut nth = 0usize;
+        while let Some(isl) = crate::platform::find_slot_nth(18, nth) {
+            if nth >= 8 { break; }
+            let it = sched::spawn(input).expect("spawn input");
+            if nth == 0 { input_t = it; }
+            let q = object::create(object::ObjType::SharedPage).expect("input qpage");
+            let ev = object::create(object::ObjType::SharedPage).expect("input evpage");
+            let cfg = object::create(object::ObjType::SharedPage).expect("input cfg");
+            let gsi = crate::platform::slot_irq(isl).unwrap_or(0xFFFF_FFFF);
+            if let Some(f) = object::shared_frame(cfg) {
+                unsafe {
+                    core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 });
+                    // offset 8 = persistence: 1 => run forever as a desktop service.
+                    core::ptr::write_unaligned((f as *mut u8).add(8) as *mut u64, 1u64);
+                    // offset 16 = this device's slot index in the shared input ring.
+                    core::ptr::write_unaligned((f as *mut u8).add(16) as *mut u64, nth as u64);
+                }
             }
+            let irq_notif = object::create_notification().expect("input irq notif");
+            // Grant order MUST match the driver's by-kind discovery:
+            //   SharedPage nth0=qpage, nth1=evpage, nth2=cfg, nth3=event ring;
+            //   Notification nth0=irq(RECV), nth1=signal(SEND).
+            sched::give_device_cap(it, isl).expect("input dev");
+            sched::give_cap(it, ObjKind::SharedPage(q), Rights::READ | Rights::WRITE, 0);          // sp#0
+            sched::give_cap(it, ObjKind::SharedPage(ev), Rights::READ | Rights::WRITE, 0);         // sp#1
+            sched::give_cap(it, ObjKind::SharedPage(cfg), Rights::READ, 0);                        // sp#2
+            sched::give_cap(it, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0); // sp#3
+            sched::give_cap(it, ObjKind::Notification(irq_notif), Rights::RECV, 0);                // notif#0
+            sched::give_cap(it, ObjKind::Notification(input_notif), Rights::SEND, 0);              // notif#1
+            nth += 1;
         }
-        // A dedicated notification for the driver's own device IRQ (RECV), separate
-        // from the input-ready notification it SENDs to the compositor.
-        let irq_notif = object::create_notification().expect("input irq notif");
-        // Grant order MUST match the driver's by-kind discovery:
-        //   SharedPage nth0=qpage, nth1=evpage, nth2=cfg, nth3=event ring;
-        //   Notification nth0=irq(RECV), nth1=signal(SEND).
-        sched::give_device_cap(it, isl).expect("input dev");
-        sched::give_cap(it, ObjKind::SharedPage(q), Rights::READ | Rights::WRITE, 0);          // sp#0
-        sched::give_cap(it, ObjKind::SharedPage(ev), Rights::READ | Rights::WRITE, 0);         // sp#1
-        sched::give_cap(it, ObjKind::SharedPage(cfg), Rights::READ, 0);                        // sp#2
-        sched::give_cap(it, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0); // sp#3
-        sched::give_cap(it, ObjKind::Notification(irq_notif), Rights::RECV, 0);                // notif#0
-        sched::give_cap(it, ObjKind::Notification(input_notif), Rights::SEND, 0);              // notif#1
     }
+    let _ = input_t;
 
     // --- Compositor (persistent): fb region + display notif + client ep +
     // input event ring + input notif.
