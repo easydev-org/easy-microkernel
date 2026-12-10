@@ -3103,7 +3103,11 @@ fn desktop_boot() -> ! {
         let cfg = object::create(object::ObjType::SharedPage).expect("input cfg");
         let gsi = crate::platform::slot_irq(isl).unwrap_or(0xFFFF_FFFF);
         if let Some(f) = object::shared_frame(cfg) {
-            unsafe { core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 }); }
+            unsafe {
+                core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 });
+                // offset 8 = persistence: 1 => run forever as a desktop service.
+                core::ptr::write_unaligned((f as *mut u8).add(8) as *mut u64, 1u64);
+            }
         }
         // A dedicated notification for the driver's own device IRQ (RECV), separate
         // from the input-ready notification it SENDs to the compositor.
@@ -3138,6 +3142,7 @@ fn desktop_boot() -> ! {
     sched::give_cap(cli_t, ObjKind::Endpoint(100), Rights::SEND, 0);
 
     serial::write_str("[mk] desktop services up; entering persistent loop\n");
+    sched::set_persistent(); // idle IRQ/notify-waiting services are a live desktop, not a deadlock
     sched::run();
     loop { unsafe { core::arch::asm!("hlt", options(nomem, nostack)) } }
 }

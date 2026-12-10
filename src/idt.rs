@@ -124,6 +124,7 @@ pub const SYS_SEND: u64 = 10;
 pub const SYS_RECV: u64 = 11;
 pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
 pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
+pub const SYS_RECVV_NB: u64 = 103; // NON-BLOCKING recv into a word array: (ep, out, count) -> nwords (0 if none)
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
@@ -767,6 +768,18 @@ fn syscall(f: &mut TrapFrame) {
                 unsafe { *out.add(i) = m.words[i]; }
             }
             ncopy as u64
+        }
+        SYS_RECVV_NB => {
+            // rdi = ep, rsi = out u64 array, rdx = want count. Non-blocking.
+            let ep = f.rdi;
+            let out = f.rsi as *mut u64;
+            let want = (f.rdx as usize).min(sched::MSG_WORDS);
+            let mut m = sched::Msg::empty();
+            let n = sched::try_recv_words(tid, ep, &mut m, want);
+            for i in 0..n {
+                unsafe { *out.add(i) = m.words[i]; }
+            }
+            n as u64
         }
         SYS_CALL => {
             // rdi = send_ep, rsi = reply_ep, rdx = word. Atomic send+recv.

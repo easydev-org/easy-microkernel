@@ -239,6 +239,14 @@ static AP_READY: [Pad64<core::sync::atomic::AtomicBool>; MAX_CORES] = [
 
 static SCHED_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Persistent-system mode: when set, an idle scheduler with only blocked services
+/// (recv/notify/sleep) does NOT conclude "deadlock" or end the round — it idles
+/// waiting for interrupts (device IRQs, timer) and keeps the system alive. This is
+/// what a running desktop (persistent servers + event-driven input) needs.
+static PERSISTENT: AtomicBool = AtomicBool::new(false);
+pub fn set_persistent() { PERSISTENT.store(true, Ordering::Relaxed); }
+pub fn is_persistent() -> bool { PERSISTENT.load(Ordering::Relaxed) }
+
 pub static PREEMPTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Snapshot stats recorded at task death, before its table is reclaimed.
@@ -1383,6 +1391,29 @@ pub fn recv_message(tid: usize, out: &mut Msg) -> usize {
     n
 }
 
+/// Non-blocking multi-word receive attempt (seL4-style "poll"). Returns the number
+/// of words copied (0 if no sender is currently waiting). Never blocks, so a server
+/// can multiplex several endpoints + notifications in one loop.
+pub fn try_recv_words(tid: usize, idx: u64, out: &mut Msg, nwords: usize) -> usize {
+    if !check_ep_cap(tid, idx, Rights::RECV) {
+        return 0;
+    }
+    let _l = crate::sync::sched_lock();
+    let e = ep(idx);
+    if let Some(sid) = e.senders.pop() {
+        let m = task(sid).msg;
+        deliver(sid, tid, &m);
+        wake(sid);
+        bump_ipc_msg();
+        bump_ipc_fast();
+        let n = task(tid).msg.len.min(nwords).min(MSG_WORDS);
+        for i in 0..n { out.words[i] = task(tid).msg.words[i]; }
+        out.len = n;
+        return n;
+    }
+    0
+}
+
 /// seL4-style `Call`: atomically (1) register this task as the sole waiting
 /// receiver on `reply_ep`, (2) send `msg` on `send_ep`, (3) block for the reply
 /// on `reply_ep`. The server answers with a plain `send(reply_ep, ...)`, which —
@@ -2260,6 +2291,16 @@ pub fn run() {
             no_progress_spins += 1;
             if no_progress_spins < 500_000 {
                 for _ in 0..64 { unsafe { core::arch::asm!("pause", options(nomem, nostack)) } }
+                continue;
+            }
+            // Persistent system: idle services waiting for IRQs/notifications or a
+            // timer wake are NOT a deadlock — they are a live, idle desktop. Idle
+            // the core until the next interrupt (device IRQ, timer tick) so they can
+            // run again, and never tear them down. A genuine stalled sender (kind 1,
+            // no matching receiver ever) is still a deadlock and is reported.
+            if is_persistent() && !has_sender {
+                no_progress_spins = 0;
+                unsafe { asm!("sti; hlt", options(nomem, nostack)) };
                 continue;
             }
             if quiescent {
