@@ -603,3 +603,20 @@ uncompress + jump to the 64-bit kernel.
 Progress: VM-entry of the real Linux image + its first instructions + ESI=boot_params
 plumbing all work. Next: fix boot_params (e820/ramdisk/cmdline/header consistency) and
 the decompressor's expected memory layout so it decompresses instead of halting.
+
+## Linux decompressor executes then halts at +0x11 (boot-protocol env incomplete)
+
+With RIP logging per exit: the real Linux 32-bit decompressor started at 0x100000
+(bytes `fc fa 8d a6 e8 01 00 00 ...` = cld; cli; lea esp,[esi+0x1e8]; call/pop ebp;
+sub ebp,13; lea eax,[ebp+...]; ... lgdt ...) and the first (and only) VM-exit is
+reason=HLT at rip=0x100011 — i.e. within the kernel's startup_32, before it emits any
+serial output. So genuine Linux early-boot code is executing in the L3 guest; it stops
+on its early error/halt path because the boot-protocol environment isn't complete:
+likely the position-independent startup's GDT/relocation (lgdt with the computed GDT
+at ebp-relative) or a required boot_params field/memory-map detail.
+
+This is the real Linux image running in our VMM. Remaining: finish the boot protocol
+(exact boot_params fields Linux's startup checks, and memory layout for the
+decompressor's relocation) so it proceeds to print "Decompressing Linux..." and jump
+to the 64-bit kernel. All lower layers (VM-entry of the real image, 32-bit mode,
+ESI=boot_params, EPT 64MB, KVM-forwarded serial) are proven working.
