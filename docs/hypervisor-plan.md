@@ -784,3 +784,16 @@ decompressor does NOT take at runtime (verified by RIP trace: it goes straight t
 relocated decompressor stub ~0x543xxxx). QEMU runs this same kernel successfully at L1
 (single nesting, pod KVM directly) vs our L2 (double-nested via easyos), so this is a
 nested-VT-x behaviour difference in how the in-place decompression executes.
+
+## CORRECTION (later run): verify_cpu state is CORRECT (PG=1), pushf faults under nesting
+A per-exit CR0 trace shows CR0=0x80000021 (PG=1) at every exit; the earlier "PG=0" reading
+was a log-tag collision artifact. Full fault state at verify_cpu (low entry 0x3f26440):
+  RIP=0x139e300, CR0=0x80000021 (PG=1), CS.AR=0xa09b (L=1, 64-bit), RFLAGS=0x46,
+  bytes@0x139e300 = 9c 6a 00 9d (pushf; push 0; popf -- correct instruction, mapped).
+So the state is architecturally valid: 64-bit, paging on, correct code, correct instruction
+-- yet `pushf` raises #UD (vec6, hardware exception). This is a nested-VMX behaviour on the
+RFLAGS-ID probe that verify_cpu uses for early CPU detection. A minimal guest IDT cannot
+help (nothing to handle; it's an #UD from valid code). The real resolution is either (a)
+run easyos at L1 (bare metal / single nesting) where pushf/popf behave normally, or (b)
+avoid verify_cpu by entering at a later, already-verified point with the decompressor's
+handoff state (PG=1 + kernel CR3 + correct load_delta) reproduced exactly.
