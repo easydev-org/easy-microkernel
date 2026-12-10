@@ -1046,11 +1046,14 @@ fn syscall(f: &mut TrapFrame) {
             if s < 0 { u64::MAX } else { s as u64 }
         }
         SYS_CAP_FIND => {
-            // rdi = kind_tag (0=endpoint,1=sharedpage,2=block), rsi = id.
+            // rdi = kind_tag (0=endpoint,1=sharedpage,3=region,4=notif,5=device),
+            // rsi = id (u64::MAX = any object id), rdx = nth match to return (0-based).
             let tag = f.rdi;
             let id = f.rsi;
+            let want_nth = f.rdx as usize;
             let any = id == u64::MAX;
             let mut found = u64::MAX;
+            let mut seen = 0usize;
             for slot in 0..unsafe { sched::task_mut_ref(tid).caps.capacity() } {
                 if let Some(c) = unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                     let m = match (tag, c.kind) {
@@ -1062,8 +1065,11 @@ fn syscall(f: &mut TrapFrame) {
                         _ => false,
                     };
                     if m {
-                        found = slot as u64;
-                        break;
+                        if seen == want_nth {
+                            found = slot as u64;
+                            break;
+                        }
+                        seen += 1;
                     }
                 }
             }

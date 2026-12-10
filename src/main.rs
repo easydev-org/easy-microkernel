@@ -3054,25 +3054,30 @@ fn desktop_boot() -> ! {
         if let Some(f) = object::shared_frame(cfg) {
             unsafe { core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 }); }
         }
-        sched::give_device_cap(it, isl).expect("input dev");            // 1
-        sched::give_cap(it, ObjKind::SharedPage(q), Rights::READ | Rights::WRITE, 0);   // 2
-        sched::give_cap(it, ObjKind::SharedPage(ev), Rights::READ | Rights::WRITE, 0);  // 3
-        sched::give_cap(it, ObjKind::Notification(input_notif), Rights::RECV, 0);       // 4 (NOTIF_SLOT=4)
-        sched::give_cap(it, ObjKind::SharedPage(cfg), Rights::READ, 0);                 // 5 (CFG_SLOT=5)
-        sched::give_cap(it, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0); // 6 (EVENT_SLOT=6)
-        // the same input notification as SEND for the driver to signal the compositor:
-        // (init cannot mint twice; give the input driver a SEND copy of it)
-        sched::give_cap(it, ObjKind::Notification(input_notif), Rights::SEND, 0);        // 7 (IN_NOTIF_SLOT=7)
+        // A dedicated notification for the driver's own device IRQ (RECV), separate
+        // from the input-ready notification it SENDs to the compositor.
+        let irq_notif = object::create_notification().expect("input irq notif");
+        // Grant order MUST match the driver's by-kind discovery:
+        //   SharedPage nth0=qpage, nth1=evpage, nth2=cfg, nth3=event ring;
+        //   Notification nth0=irq(RECV), nth1=signal(SEND).
+        sched::give_device_cap(it, isl).expect("input dev");
+        sched::give_cap(it, ObjKind::SharedPage(q), Rights::READ | Rights::WRITE, 0);          // sp#0
+        sched::give_cap(it, ObjKind::SharedPage(ev), Rights::READ | Rights::WRITE, 0);         // sp#1
+        sched::give_cap(it, ObjKind::SharedPage(cfg), Rights::READ, 0);                        // sp#2
+        sched::give_cap(it, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0); // sp#3
+        sched::give_cap(it, ObjKind::Notification(irq_notif), Rights::RECV, 0);                // notif#0
+        sched::give_cap(it, ObjKind::Notification(input_notif), Rights::SEND, 0);              // notif#1
     }
 
     // --- Compositor (persistent): fb region + display notif + client ep +
     // input event ring + input notif.
     let comp_t = sched::spawn(comp).expect("spawn compositor");
-    sched::give_cap(comp_t, ObjKind::SharedRegion(fb_region), Rights::READ | Rights::WRITE, 0); // 1 FB_SLOT
-    sched::give_cap(comp_t, ObjKind::Notification(disp_notif), Rights::SEND, 0);                // 2 FB_NOTIF_SLOT
-    sched::give_cap(comp_t, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0);  // 3 (unused slot; EP by id)
-    sched::give_cap(comp_t, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0);  // 4 INPUT_EVENT_SLOT
-    sched::give_cap(comp_t, ObjKind::Notification(input_notif), Rights::RECV, 0);               // 5 INPUT_NOTIF_SLOT
+    // Order matters for by-kind discovery: region#0=fb; SharedPage#0=input ring;
+    // Notification#0=RECV(input-ready), #1=SEND(display-ready).
+    sched::give_cap(comp_t, ObjKind::SharedRegion(fb_region), Rights::READ | Rights::WRITE, 0); // region#0
+    sched::give_cap(comp_t, ObjKind::SharedPage(input_ring), Rights::READ | Rights::WRITE, 0);  // sharedpage#0
+    sched::give_cap(comp_t, ObjKind::Notification(input_notif), Rights::RECV, 0);               // notif#0 (RECV)
+    sched::give_cap(comp_t, ObjKind::Notification(disp_notif), Rights::SEND, 0);                // notif#1 (SEND)
     sched::give_cap(comp_t, ObjKind::Endpoint(100), Rights::RECV, 0);
 
     // --- Client (task): create a window; the compositor tiles + shows it. Run it
