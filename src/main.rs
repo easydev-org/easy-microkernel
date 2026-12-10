@@ -2700,7 +2700,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // the in-place zstd stream. Raise the floor to 0x3000000 so output starts
                 // above the input AND above init_size headroom. Instruction is
                 // `c7 c5 00 00 00 01` (mov ebp,0x1000000) at staged-image offset 560.
-                unsafe {
+                const TRY_FLOOR_PATCH: bool = false; // true: floor->0x3000000 (decomp completes but kernel misbased)
+                if TRY_FLOOR_PATCH { unsafe {
                     let pat = [0xc7u8, 0xc5, 0x00, 0x00, 0x00, 0x01];
                     let mut off = 0x200usize;
                     while off + 6 < pm_len && off < 0x2000 {
@@ -2717,7 +2718,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         }
                         off += 1;
                     }
-                }
+                } }
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
                 // minimal e820. Linux reads setup_header from boot_params for several fields.
                 let bp = unsafe { base.add(0x90000) };
