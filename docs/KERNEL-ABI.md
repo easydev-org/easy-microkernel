@@ -382,6 +382,28 @@ rights; `revoke` is recursive over the derivation subtree.
     MCS queue locks (no spin-herding); fastpaths deliver + switch in one critical
     section.
 
+    **Same-host seL4 SMP (big-lock) comparison — the decisive multi-core result.**
+    The checked-in `bench/sel4/` images are a single-core seL4 build, so they cannot
+    measure concurrent multi-core IPC. We therefore built seL4 **with SMP**
+    (`KernelMaxNumNodes=4`, MCS off) from source via the standard `repo` flow, and
+    patched its `smp` benchmark to time with a TSC busy-wait window instead of the
+    PIT/ltimer (which cannot initialise under qemu: `arch_simple_get_IOPort_cap not
+    implemented`). The topology is aligned to easyos's mcbench: the BSP (core 0) is
+    the monitor and each pair is pinned to its own AP core; the benchmark reports
+    **per-pair Call+ReplyRecv cycles/op** (the same quantity as mcbench). See
+    `bench/sel4smp/` (patched sources + prebuilt images + repro).
+
+    | concurrent pinned pairs | easyos (per-core locks) | seL4 SMP (big lock) |
+    |---|---|---|
+    | 1 pair  | ~1,450 | ~2,400 |
+    | 3 pairs | **~2,440** (median of 8) | **~5,155** (median of 3) |
+
+    seL4's per-pair cost rises steeply with concurrency (~2,400 -> ~5,155 from 1 to 3
+    pairs) — the signature of a single big kernel lock serialising independent core
+    work. easyos stays ~1,450 -> ~2,440. So at **3 concurrent pairs easyos is ~2.1x
+    faster per pair than seL4-SMP** (and ~1.65x at a single pair). This is the same
+    host, same `-smp 4`, same metric — a genuine like-for-like multi-core result.
+
     **Environment is not the limit.** A lock-free compute probe (pure integer loop,
     no syscalls/locks) reports **6 cycles/iter on all 3 APs, every boot** — the guest
     vCPUs genuinely run in parallel at stable speed, so these are real kernel numbers,
