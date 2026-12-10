@@ -300,16 +300,26 @@ pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
-    // Do NOT trust the trampoline's vmread under nesting. Re-load the VMCS and
-    // read the exit reason on the normal (proven-working) path.
-    if r != u64::MAX {
-        if load_vmcs(v) {
-            let reason = vmread(VMCS_EXIT_REASON) & 0xffff;
-            v.last_exit_reason = reason;
-            v.last_exit_qual = vmread(VMCS_EXIT_QUAL);
-            return Some(reason);
-        }
+    // GROUND TRUTH via kernel serial (bypass userland/syscall ambiguity):
+    crate::serial::write_str("[vmm] enter ret=");
+    crate::serial::write_hex(r);
+    if load_vmcs(v) {
+        let reason = vmread(VMCS_EXIT_REASON);
+        let ierr = vmread(0x4400);
+        let gpa = vmread(VMCS_EXIT_QUAL);
+        crate::serial::write_str(" exit_reason=");
+        crate::serial::write_hex(reason);
+        crate::serial::write_str(" inst_err=");
+        crate::serial::write_hex(ierr);
+        crate::serial::write_str(" qual=");
+        crate::serial::write_hex(gpa);
+        crate::serial::write_str("\n");
+        let rr = reason & 0xffff;
+        v.last_exit_reason = rr;
+        v.last_exit_qual = gpa;
+        return Some(rr);
     }
+    crate::serial::write_str(" (vmcs reload failed)\n");
     Some(r)
 }
 
