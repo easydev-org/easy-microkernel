@@ -315,3 +315,25 @@ known-good minimal (compare against a working raw-VMLAUNCH L1 example).
 Status: mechanism, EPT build, full VMCS, and field-matching all done and green
 (105 PASS/0 FAIL). VM-entry from easyos is the single remaining item; it is proven
 to be our code (nested KVM works here) but is not yet cracked.
+
+## vmx_enter asm verified; EPT ruled out; failure is KVM-injected at entry
+
+Added a marker in the asm: failure path ([rdi+24]=0xAA) vs exit trampoline (0xBB).
+Observed marker=0xBB => hardware did NOT take the CF/ZF failure path; it went to
+HOST_RIP (our trampoline). Combined with grip=0x8000 (guest never executed) and
+ierr=0, this means the (outer) KVM nested handler **injected** a synthetic
+"VM-entry failure" exit (reason 0x80000021) back to easyos/L2.
+
+Also tested WITHOUT EPT (shadow paging path) -> identical 0x80000021. So EPT/EPTP
+is not the cause. All guest-state fields, controls, and the asm are verified.
+
+Strongest remaining hypothesis: KVM reads vmcs12 (our VMCS) via the guest-physical
+address used in VMPTRLD; a GPA/HPA or vmcs12-visibility mismatch under nesting could
+make KVM see a malformed vmcs12 and reject. Needs KVM-side tracing
+(kvm_nested_vmentry_failure) or a comparison against a known-good raw-VMLAUNCH L1
+example to resolve. Boot green (105 PASS).
+
+Summary of what's proven: nested KVM works on this host (inner-guest test);
+therefore reason 33 is our code path; every observable field/control/asm is correct;
+the reject is injected by KVM's nested entry validation and is not explained by any
+guest-state value we can set/read.

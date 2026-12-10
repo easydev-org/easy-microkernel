@@ -107,6 +107,7 @@ pub struct Vcpu {
     pub last_exit_reason: u64,
     pub last_exit_qual: u64,
     pub launched: u64,
+    pub marker: u64,
     pub vmcs_pa: u64,
     pub host_cr3: u64,
     pub vmcs_rev: u32,
@@ -119,7 +120,7 @@ pub struct Vcpu {
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -238,7 +239,7 @@ pub fn create() -> Option<u64> {
         unsafe {
             if VCPUS[i].live == 0 {
                 VCPUS[i] = Vcpu {
-                    last_exit_reason: 0, last_exit_qual: 0, launched: 0, vmcs_pa,
+                    last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
                     host_stack_pa, live: 1,
@@ -323,6 +324,8 @@ pub fn run(id: u64) -> Option<u64> {
         crate::serial::write_hex(ierr);
         crate::serial::write_str(" eptp=");
         crate::serial::write_hex(vmread(0x201a));
+        crate::serial::write_str(" marker=");
+        crate::serial::write_hex(v.marker);
         crate::serial::write_str("\n");
         v.last_exit_reason = reason & 0xffff;
         v.last_exit_qual = ierr;
@@ -360,6 +363,7 @@ vmx_enter:
     /* If we reach here the launch/resume FAILED (CF or ZF set). Record the VMCS
        instruction-error field so userland can diagnose (mechanism, not policy). */
     mov byte ptr [rdi + 16], 0
+    mov qword ptr [rdi + 24], 0xAA   /* marker: failure path */
     mov rax, 0x4400           /* VMCS_INSTRUCTION_ERROR */
     vmread rcx, rax
     and rcx, 0xffff
@@ -369,6 +373,8 @@ vmx_enter:
 
     .globl vmx_exit_trampoline
 vmx_exit_trampoline:
+    mov rdi, [rip + vmr_vcpu]
+    mov qword ptr [rdi + 24], 0xBB   /* marker: exit trampoline */
     /* Hardware loaded HOST_RSP/HOST_RIP here on VM-exit. Read the reason and
        restore the kernel stack + registers we saved in vmx_enter. */
     mov rax, 0x4402           /* VMCS_EXIT_REASON */
