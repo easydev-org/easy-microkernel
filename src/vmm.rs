@@ -308,6 +308,10 @@ extern "C" { fn vmx_enter(vcpu: *mut Vcpu) -> u64; }
 pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
+    // Force VMLAUNCH (not VMRESUME): a VMCS that has not successfully launched is
+    // in the "clear" state, which is valid for VMLAUNCH. Do NOT vmclear here — that
+    // would wipe the fields userland just wrote.
+    v.launched = 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if load_vmcs(v) {
         let reason = vmread(VMCS_EXIT_REASON);
