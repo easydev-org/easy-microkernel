@@ -336,6 +336,13 @@ fn syscall(f: &mut TrapFrame) {
             if (f.rdi & 0xffff) == 0xB00A && ((f.rdi >> 32) & 0xffff) == 0xFFFF {
                 sched::GPU_OK.store(true, Ordering::SeqCst);
             }
+            // virtio-input driver: INPUT_READY = 0xC0FF tag with got>0 in bits 16+.
+            if (f.rdi & 0xffff) == 0xC0FF && ((f.rdi >> 16) & 0xffff) != 0 {
+                sched::INPUT_OK.store(true, Ordering::SeqCst);
+            }
+            if f.rdi == 0xC0D0 {
+                sched::INPUT_SETUP_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD103 {
                 sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
             }

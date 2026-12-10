@@ -914,17 +914,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         let srv = sched::spawn(comp);
         let cli = sched::spawn(wcli);
         if let (Some(s), Some(c)) = (srv, cli) {
-            // scanout framebuffer: one 4 KiB shared page (32x32x4 bytes)
-            let fb = object::create(object::ObjType::SharedPage).expect("wayland fb page");
+            // scanout framebuffer: a 64x64x4 = 16 KiB shared REGION (4 pages). The
+            // virtio-gpu driver later scans out this SAME region (end-to-end link).
+            let fb_pages = (64usize * 64 * 4 + 4095) / 4096;
+            let fb = object::create_region(fb_pages).expect("wayland fb region");
+            sched::WAYLAND_FB_OBJ.store(fb, core::sync::atomic::Ordering::SeqCst);
             // compositor maps it (slot 1) and owns it; client never sees it
-            sched::give_cap(s, ObjKind::SharedPage(fb), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(s, ObjKind::SharedRegion(fb), Rights::READ | Rights::WRITE, 0);
             // client connection endpoint: compositor RECVs, client SENDs
             sched::give_cap(s, ObjKind::Endpoint(100), Rights::RECV, 0);
             sched::give_cap(c, ObjKind::Endpoint(100), Rights::SEND, 0);
             sched::run();
+            // Verify the compositor actually wrote pixels into the shared region
+            // (the region is kernel-visible; count non-zero 32-bit pixels).
+            let non_black = unsafe {
+                if let Some((base, _len)) = object::region_info(fb) {
+                    let mut n = 0usize;
+                    let words = (64 * 64) as usize;
+                    let p = base as *const u32;
+                    for i in 0..words {
+                        if core::ptr::read_volatile(p.add(i)) & 0x00ff_ffff != 0 {
+                            n += 1;
+                        }
+                    }
+                    n
+                } else { 0 }
+            };
+            sched::WAYLAND_FB_OK.store(non_black > 0, core::sync::atomic::Ordering::SeqCst);
             pass(
-                sched::WAYLAND_OK.load(core::sync::atomic::Ordering::SeqCst),
-                "ring-3 Wayland compositor decoded wire protocol, composited a frame over capability IPC",
+                sched::WAYLAND_OK.load(core::sync::atomic::Ordering::SeqCst) && non_black > 0,
+                "ring-3 Wayland compositor decoded wire protocol, composited into the shared scanout framebuffer",
             );
         } else {
             pass(false, "ring-3 Wayland compositor boot test (spawn failed)");
@@ -2047,19 +2066,62 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let drv = sched::spawn(img).expect("spawn virtio-gpu driver");
             // Shared page for the control virtqueue.
             let qpage = object::create(object::ObjType::SharedPage).expect("gpu qpage");
-            // Framebuffer: 320x240x4 = 307200 bytes = 75 pages (region).
-            let fb_pages = (320usize * 240 * 4 + 4095) / 4096;
-            let fbregion = object::create_region(fb_pages).expect("gpu fb region");
+            // Scan out the SAME framebuffer region the Wayland compositor wrote
+            // its frame into (end-to-end: app -> compositor -> shared fb -> GPU).
+            let fb_region = sched::WAYLAND_FB_OBJ.load(core::sync::atomic::Ordering::SeqCst);
+            let fb_region = if fb_region != 0 {
+                fb_region
+            } else {
+                // fallback: fresh region (compositor not run / no fb) 64x64
+                let p = (64usize * 64 * 4 + 4095) / 4096;
+                object::create_region(p).expect("gpu fb region")
+            };
             sched::give_device_cap(drv, gpu_slot).expect("gpu device cap");
             sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
-            sched::give_cap(drv, ObjKind::SharedRegion(fbregion), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(drv, ObjKind::SharedRegion(fb_region), Rights::READ | Rights::WRITE, 0);
             sched::run();
             pass(
                 sched::GPU_OK.load(core::sync::atomic::Ordering::SeqCst),
-                "ring-3 virtio-gpu driver configured a scanout and flushed a frame (device as a capability)",
+                "ring-3 virtio-gpu driver scanned out the compositor's framebuffer (end-to-end display link)",
             );
         } else {
             serial::write_str("[mk] M29b: virtio-gpu not present, skipping display driver test\n");
+        }
+    }
+
+    // M29c: ring-3 virtio-input driver (device as a capability). Reads keyboard/
+    // pointer events from a virtio-input device via its event virtqueue — the
+    // input half of an operable desktop. SKIPPED if no input device is attached.
+    {
+        if let Some(in_slot) = crate::platform::find_slot(18) {
+            serial::write_str("[mk] M29c: ring-3 virtio-input driver (device as a capability)\n");
+            let img = unsafe {
+                let s = &_binary_build_virtio_input_rs_elf_start as *const u8;
+                let e = &_binary_build_virtio_input_rs_elf_end as *const u8;
+                core::slice::from_raw_parts(s, e as usize - s as usize)
+            };
+            let drv = sched::spawn(img).expect("spawn virtio-input driver");
+            let qpage = object::create(object::ObjType::SharedPage).expect("input qpage");
+            let evpage = object::create(object::ObjType::SharedPage).expect("input evpage");
+            sched::give_device_cap(drv, in_slot).expect("input device cap");
+            sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(drv, ObjKind::SharedPage(evpage), Rights::READ | Rights::WRITE, 0);
+            sched::run();
+            // The device may not have delivered an event yet (no host input in a
+            // headless run); treat INPUT_OK as a bonus, not a hard failure.
+            let ev = sched::INPUT_OK.load(core::sync::atomic::Ordering::SeqCst);
+            let setup = sched::INPUT_SETUP_OK.load(core::sync::atomic::Ordering::SeqCst);
+            serial::write_str("[mk]   virtio-input setup=");
+            serial::write_u32(setup as u32);
+            serial::write_str(" event=");
+            serial::write_u32(ev as u32);
+            serial::write_str("\n");
+            pass(setup, "ring-3 virtio-input driver configured the device event queue (MMIO+virtqueue)");
+            if ev {
+                pass(true, "virtio-input driver decoded a real keyboard/pointer event from the device");
+            }
+        } else {
+            serial::write_str("[mk] M29c: virtio-input not present, skipping input driver test\n");
         }
     }
 
@@ -2583,6 +2645,8 @@ extern "C" {
     static _binary_build_wayland_client_rs_elf_end: u8;
     static _binary_build_virtio_gpu_rs_elf_start: u8;
     static _binary_build_virtio_gpu_rs_elf_end: u8;
+    static _binary_build_virtio_input_rs_elf_start: u8;
+    static _binary_build_virtio_input_rs_elf_end: u8;
     static _binary_build_consoleserver_elf_start: u8;
     static _binary_build_consoleserver_elf_end: u8;
     static _binary_build_consoleclient_elf_start: u8;

@@ -12,6 +12,7 @@ echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
 ./userland/build.sh >/dev/null
 cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
+cp userland/build/virtio_input_rs_elf.o "$OUT/virtio_input_rs_elf.o"
 cp userland/build/virtio_gpu_rs_elf.o "$OUT/virtio_gpu_rs_elf.o"
 cp userland/build/wayland_compositor_rs_elf.o "$OUT/wayland_compositor_rs_elf.o"
 cp userland/build/wayland_client_rs_elf.o "$OUT/wayland_client_rs_elf.o"
@@ -98,6 +99,7 @@ rustc \
   -C link-arg=-nostdlib \
   -C link-arg="-zmax-page-size=0x1000" \
   -C link-arg="$OUT/hello_elf.o" \
+  -C link-arg="$OUT/virtio_input_rs_elf.o" \
   -C link-arg="$OUT/virtio_gpu_rs_elf.o" \
   -C link-arg="$OUT/wayland_compositor_rs_elf.o" \
   -C link-arg="$OUT/wayland_client_rs_elf.o" \

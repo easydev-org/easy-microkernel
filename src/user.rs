@@ -19,7 +19,7 @@ pub const DEVICE_VA_BASE: u64 = 0x84_0000_0000;
 /// User VA base for multi-page shared regions.
 pub const REGION_VA_BASE: u64 = 0x85_0000_0000;/// Spacing between shared-page slots (one 4 KiB page each, page apart).
 pub const SHARED_VA_STRIDE: u64 = 0x1000;
-const USER_STACK_PAGES: u64 = 4;
+const USER_STACK_PAGES: u64 = 32; // 128 KiB: compositors/servers need more than a page
 
 extern "C" {
     /// Enter ring 3 at `entry` with user stack `stack_top`, using the current
