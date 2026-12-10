@@ -2702,23 +2702,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 //   (0x1000000..0x54c3000) -> the in-place zstd stream gets clobbered ->
                 //   'ZSTD corrupt'. Change the constant to 0x8bff8 so the relocated input
                 //   lands at 0x54c3000..0x64c3000, ABOVE the output (fits in 256MB RAM).
-                const TRY_INPUT_RELOC_PATCH: bool = false; // true: sub->0x8bff8 (breaks cr3/page-table chain)
-                if TRY_INPUT_RELOC_PATCH { unsafe {
-                    // staged-image offset of guest 0x100200 is 0x200 (guest base load_gpa).
-                    // instruction at guest 0x10023c = dst + (0x10023c - load_gpa) = dst+0x23c
-                    let off = 0x23cusize;
-                    let want = [0x81u8, 0xeb, 0x00, 0x70, 0x0f, 0x01]; // sub $0x10f7000,%ebx
+                // PATCH ONLY the rep-movsq DESTINATION displacement so the relocated
+                // compressed input lands ABOVE the decompression output window, without
+                // touching the earlier `sub $0x10f7000,%ebx` (which feeds the subsequent
+                // `mov %rbp,%cr3` page-table base and must stay intact).
+                //
+                // In startup_64 (guest 0x100200): 0x10029a `lea 0x108bff8(%rbx),%rdi`
+                // sets the rep-movsq dest = [rdi-0x108c000, rdi], rdi = ebx+0x108bff8,
+                // ebx = init_size - 0x10f7000 + output = 0x43cc000. That dest
+                // (0x4457ff8..0x5457ff8) OVERLAPS output (0x1000000..0x54c3000).
+                // Bump the lea displacement to 0x2186000 -> dest 0x54c6000..0x6552000
+                // (above output, within 256MB). Instruction bytes 48 8d bb <imm32>.
+                const TRY_RDI_PATCH: bool = false; // dest shift moves into stack/other regions
+                if TRY_RDI_PATCH { unsafe {
+                    let off = 0x29ausize; // guest 0x10029a - load_gpa(0x100000)
+                    let want = [0x48u8, 0x8d, 0xbb, 0xf8, 0xbf, 0x08, 0x01]; // lea 0x108bff8(%rbx),%rdi
                     let mut m = true;
-                    for k in 0..6 { if *dst.add(off + k) != want[k] { m = false; break; } }
+                    for k in 0..7 { if *dst.add(off + k) != want[k] { m = false; break; } }
                     if m {
-                        let imm: [u8;4] = 0x8bff8u32.to_le_bytes();
-                        core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 2), 4);
-                        serial::write_str("[mk]   patched startup_64 input-relocation sub -> 0x8bff8 (input above output)\n");
+                        let imm: [u8;4] = 0x2186000u32.to_le_bytes(); // dest above output
+                        core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 3), 4);
+                        serial::write_str("[mk]   patched rep-movsq dest disp -> 0x2186000 (input above output)\n");
                     } else {
-                        let mut got = [0u8;6];
-                        for k in 0..6 { got[k] = *dst.add(off + k); }
-                        serial::write_str("[mk]   WARN input-reloc pattern mismatch: ");
-                        for k in 0..6 { serial::write_u32(got[k] as u32); serial::write_str(" "); }
+                        let mut got = [0u8;7];
+                        for k in 0..7 { got[k] = *dst.add(off + k); }
+                        serial::write_str("[mk]   WARN rep-movsq pattern mismatch: ");
+                        for k in 0..7 { serial::write_u32(got[k] as u32); serial::write_str(" "); }
                         serial::write_str("\n");
                     }
                 } }
