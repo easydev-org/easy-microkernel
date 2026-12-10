@@ -121,3 +121,36 @@ Userland VMM server (all policy):
 
 The kernel contains no notion of "a Linux guest", "which GDT", or "what to do on
 HLT". It sees only `field`/`value` u64s and an exit-reason u64.
+
+## VM-entry (reason 33) — A/B investigation notes
+
+Reason 33 = `EXIT_REASON_INVALID_STATE` (verified against
+`arch/x86/include/uapi/asm/vmx.h`). Under nested KVM the authoritative validator
+is `arch/x86/kvm/vmx/nested.c :: nested_vmx_check_guest_state`. Its full check
+list, and our state:
+
+- guest CR0/CR4 fixed bits: `fixed_bits_valid(val,f0,f1) = ((val&f1)|f0)==val`.
+  We compute `(desired|fixed0)&fixed1` (equivalent). CR0=0x21 (PE|PG),
+  fixed0=0x21, fixed1=0xffff -> valid. CR4=PAE(0x20)+fixed0, VMXE cleared.
+- `(cr0 & (PG|PE)) == PG` alone -> invalid. We have both PE and PG set. OK.
+- ia32e (=1, entry bit9) requires CR4.PAE and CR0.PG. Both set. OK.
+- EFER consistency (`ia32e == EFER.LMA`, and `LME==ia32e` when PG) is checked
+  ONLY when entry control LOAD_IA32_EFER is set. We tried both with and without;
+  guest EFER.LME|LMA set. OK.
+- vmcs_link_pointer == ~0 (INVALID_GPA) -> passes.
+- guest_activity_state in {ACTIVE,HLT,WAIT_SIPI}. We use 0 (ACTIVE). OK.
+
+Even with every field matching the source-verified checks, this **nested-KVM
+host** still returns reason 33. The likely cause is a nested-specific divergence:
+`cr4_guest_rsvd_bits` (used by `__kvm_is_valid_cr4`) can differ from the
+capability MSR (0x488/0x489) on this CPU, so a bit our CR4 carries may be
+guest-reserved here.
+
+Next step is a **host-side A/B harness**: a ~50-line userspace program using
+/dev/kvm directly (KVM_SET_SREGS/REGS + KVM_RUN) with the same guest, to confirm
+L1 KVM itself enters it, then diff the exact VMCS. That isolates whether the
+fault is our VMCS values or the syscall/exit-trampoline plumbing.
+
+Status: kernel VT-x mechanism + userland VMM (EPT build, full VMCS, all as
+cap-protected syscalls) is proven and green (105 PASS/0 FAIL). VM-entry itself is
+the remaining WIP.
