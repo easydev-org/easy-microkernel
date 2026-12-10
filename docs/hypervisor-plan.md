@@ -1,0 +1,99 @@
+# easyos as a Type-1 hypervisor — design & roadmap
+
+Goal: give easyos native virtualization ability comparable to KVM — run unmodified
+guest OSes with easyos as the (micro)hypervisor — while keeping the microkernel
+philosophy: **mechanism in the kernel, policy/devices/VMM in ring-3 servers**, and
+**capabilities as the only authority**.
+
+This document records the design decision and the staged plan, and the hard fact
+that anchors it.
+
+## The one hard fact (verified)
+
+KVM's core (VMXON / VMCS / VM-entry / VM-exit / EPT) is **ring-0-only hardware**;
+it cannot live in userland. So "match KVM from userland alone" is impossible by
+construction. The achievable, microkernel-consistent split is:
+
+> A **thin ring-0 mechanism** (VMX/EPT as capabilities) + **everything else in
+> ring-3** (guest memory layout, ACPI, device models, vCPU scheduling, exit policy).
+
+This is exactly what seL4 (`CONFIG_VTX`) and NOVA do. It is the standard way a
+microkernel becomes a hypervisor.
+
+`src/vmx.rs` is a boot probe that proves the precondition here:
+- on this host (Intel Xeon 8336C, nested KVM): `cpuid_vmx=1`, `VMXON` succeeds,
+  VMCS revision `0x11e57ed0`.
+- with `-cpu host,-vmx`: cleanly detects "no VT-x" and does not touch VMX MSRs.
+
+So: write with `-cpu host,+vmx` in QEMU, and it is testable on this dev box.
+
+## seL4 vs NOVA (both verified from source)
+
+| dimension | seL4 | NOVA |
+|---|---|---|
+| role | general microkernel with a hypervisor mode (`CONFIG_VTX`) | purpose-built microhypervisor |
+| x86 VMX code | `arch/x86/object/vcpu.c` 1653 lines + `arch/x86/kernel/ept.c` 1048 lines (~2700) | `x86_64/vmx.cpp` 236 + `ec_vmx.cpp` 105 (~340) + encoding tables |
+| VMCS handling | per-field `vmwrite` inlined (host/guest/control/bitmaps) | data-driven `Vmcs::Encoding` table + templated `Vmcs::read<F>/write<F>` |
+| VM-exit policy | kernel handles some (external IRQ, NMI); rest via message registers | kernel handles only NMI/#NM/ext-IRQ; **everything else handed to the user VMM** |
+| guest state | cached in kernel `vcpu_t` + VMCS | **kernel stores only host state**; guest lives in the VMCS |
+| object model | VCPU capability | **PD/EC/GST/HST/DMA/PIO/MSR** virtualization objects |
+| isolation | EPT + optional IOMMU | **DMA object + VT-d** as a first-class capability |
+| user VMM | `libsel4vm` (CAmkES) | user VMM driving GST/HST via syscalls |
+
+**Decision: use NOVA's shape as the skeleton** (thinner kernel, exit-policy fully
+offloaded, virtualization-specific capability objects) and reference seL4's EPT
+implementation for the EPT details.
+
+## Staged plan (each stage falsifiable)
+
+### Stage 0 — userland primitives (mostly present)
+- shared/region memory with known HPA (for EPT + DMA): *region phys exists; add a
+  contiguous-physical donation path*.
+- IPC / notifications as interrupt sources: present.
+- per-vCPU task pinned to a core: present (per-core scheduler).
+- Milestone: a ring-3 task holds 1 GiB contiguous physical memory, knows its HPA,
+  and can wake a task on another core.
+
+### Stage 1a — VMX probe (DONE)
+- CPUID / FEATURE_CONTROL / VMX_BASIC / CR4.VMXE / VMXON / VMXOFF.
+- Milestone: `VMXON` succeeds on this host (`src/vmx.rs`).
+
+### Stage 1b — kernel VMX mechanism + vCPU capability
+- `Vcpu` object: 4 KiB VMCS + 8 KiB IO bitmap + 2 KiB MSR bitmap + launched flag.
+- host-state switch only (store host SYS/TSC/XSAVE, like NOVA); guest in VMCS.
+- syscalls: `vcpu_create`, `vcpu_get/set_regs` (GP/seg/CR/EFER/MSR/LAPIC/XSAVE),
+  `vcpu_run` (returns exit_reason + qualification), `vcpu_set_ept`.
+- exit dispatch: absorb only mandatory (ext-IRQ, NMI, #NM); return the rest.
+- Milestone: userland sets up a `HLT` guest; `vcpu_run` returns exit reason HLT.
+
+### Stage 1c — EPT
+- EPT page-table object (GPA→HPA, 4-level, INVEPT).
+- EPT-violation exit returns (GPA, access) to userland; VMM decides (MMIO vs map).
+- Milestone: identity EPT for RAM; MMIO left unmapped → trapped → emulated.
+
+### Stage 2 — userland VMM core (ring-3 server)
+- guest physical memory manager (region → HPA → EPT).
+- kernel loader (ELF / PVH / bzImage).
+- ACPI / MP table synthesis (pure userland).
+- per-vCPU task exit-dispatch loop; exit → notification → device servers.
+- Milestone: boot a tiny protected-mode guest to serial; then a Linux bzImage to
+  serial log.
+
+### Stage 3 — device models (ring-3 servers; reuse easyemu models + our driver protocols)
+- 16550 UART, PIT/PIC/IOAPIC (or APICv), virtio-mmio blk/net/gpu/input, VNC, PCI (q35).
+- Milestone: guest sees virtio-blk/net, VNC shows a frame.
+
+### Stage 3.5 — network stack (needed for VNC/HTTP/TAP; independently useful)
+- ARP → IPv4 → UDP → TCP minimal loop; socket abstraction; DHCP/DNS client.
+
+### Stage 4 — advanced (optional, defer)
+- IOMMU/VT-d (NOVA-style DMA object), APICv/posted interrupts, SMP vCPU bring-up,
+  dirty-log/snapshot, nested virtualization.
+
+## Effort shape (corrected)
+- The kernel VMX/EPT layer is **small but hard** (a bug can triple-fault).
+- The VMM + device models are **large but routine**, and live in ring-3.
+
+## Immediate next step
+Stage 1b: a `Vcpu` capability + `vcpu_run` that launches a `HLT` guest and returns
+the exit reason — the same `src/vmx.rs` probe grows into a real VM-entry.
