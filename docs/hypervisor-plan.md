@@ -178,3 +178,18 @@ Conclusions (hard facts):
 Next: dump our PRIMARY/SECONDARY/PIN controls and compare against
 `vmx->nested.msrs.*_ctls_low/high` (what L0 exposes to L1), or read
 KVM_GET_MSRS for the TRUE_* control MSRs on the host and clamp to exactly those.
+
+## Updated isolation (after controls dump)
+
+- Computed controls are WITHIN the nested-allowed set: primary=0x6172 (may-be-1
+  low16=0x6172, must-be-1 high16=0xfffe, subset), secondary=0x2 (EPT), pin=0x17,
+  exit=0x6ffb, entry=0x93fb (IA-32e + LOAD_EFER). Using TRUE_* MSRs (0x48D-0x490).
+- So controls are legal, guest state matches KVM-accepted values, guest image is
+  valid (host harness). Yet VMLAUNCH → reason 33.
+- Remaining hypothesis: easyos runs at **L3** — pod /dev/kvm lets qemu create a VM
+  (L2 = easyos kernel); easyos's VMLAUNCH then targets **L3**, i.e. nested-inside-
+  nested. The host-side harness only exercises L2 (single nesting) and succeeds.
+  Triple nesting may be rejected/limited by the L1 KVM on this pod.
+- To confirm: build a 2-level harness (L2 guest that itself VMLAUNCHes), or test on
+  bare metal with single-level nesting. If L3 is the limit, easyos VMLAUNCH can
+  only be validated on real hardware (or L1 with unrestricted nested enabled).
