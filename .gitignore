@@ -1,6 +1,7 @@
 # Build outputs
 /build/
 /testprog/build/
+/userland/build/
 
 # Editor / OS cruft
 *.swp
