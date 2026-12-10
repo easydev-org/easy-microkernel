@@ -2143,6 +2143,60 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // M29b-init: init as RESOURCE MANAGER brings up the GPU driver from a manifest.
+    // The kernel gives init capsule caps (gpu device, fb region, display notif, all
+    // with GRANT); init parses the manifest, CREATES the driver's queue page,
+    // grants device+region+notif+page, and spawns it. The GPU driver discovers
+    // everything by kind. Proves declarative resource distribution to a real driver.
+    {
+        if let Some(gpu_slot) = crate::platform::find_slot(16) {
+            serial::write_str("[mk] M29b-init: init (resource manager) brings up the GPU from a manifest\n");
+            let init_img = unsafe { core::slice::from_raw_parts(
+                &_binary_build_init_rs_elf_start as *const u8,
+                &_binary_build_init_rs_elf_end as *const u8 as usize - &_binary_build_init_rs_elf_start as *const u8 as usize) };
+            let gpu_img = unsafe { core::slice::from_raw_parts(
+                &_binary_build_virtio_gpu_rs_elf_start as *const u8,
+                &_binary_build_virtio_gpu_rs_elf_end as *const u8 as usize - &_binary_build_virtio_gpu_rs_elf_start as *const u8 as usize) };
+            // Manifest: one service "gpu", need = DEVICE_GPU|FRAMEBUFFER|PAGE|DISPLAY_NOTIF, not persist.
+            // bits: DEVICE_GPU=0x20, FRAMEBUFFER=0x02, PAGE=0x80, DISPLAY_NOTIF=0x08 -> 0xAA
+            const MAGIC: u64 = 0x4541_5359_4d46_5354;
+            let name = b"gpu"; let npad = (name.len()+7)&!7usize;
+            let epad = (gpu_img.len()+7)&!7usize;
+            let total = 24 + 8+npad+8+8+8+epad;
+            let pages = ((total+4095)/4096).max(16);
+            let rgn = object::create_region(pages).expect("gpu manifest region");
+            let (frame,_) = object::region_info(rgn).expect("info");
+            unsafe {
+                let p = frame as *mut u8;
+                core::ptr::write_unaligned(p as *mut u64, MAGIC);
+                core::ptr::write_unaligned(p.add(8) as *mut u64, 1);
+                core::ptr::write_unaligned(p.add(16) as *mut u64, 1);
+                let mut off=24usize;
+                core::ptr::write_unaligned(p.add(off) as *mut u64, name.len() as u64); off+=8;
+                core::ptr::copy_nonoverlapping(name.as_ptr(), p.add(off), name.len()); off+=npad;
+                core::ptr::write_unaligned(p.add(off) as *mut u64, 0xAAu64); off+=8; // needs
+                core::ptr::write_unaligned(p.add(off) as *mut u64, 0u64); off+=8;   // task
+                core::ptr::write_unaligned(p.add(off) as *mut u64, gpu_img.len() as u64); off+=8;
+                core::ptr::copy_nonoverlapping(gpu_img.as_ptr(), p.add(off), gpu_img.len());
+            }
+            let fb_pages = (1920usize*1080*4+4095)/4096;
+            let fb = object::create_region(fb_pages).expect("gpu fb");
+            let dnotif = object::create_notification().expect("disp notif");
+            let t = sched::spawn(init_img).expect("spawn init(rm)");
+            // Capsule slots for init (match init_rs): 1=manifest, 2=fb region,
+            // 4=display notif, 6=gpu device. All carry GRANT so init can re-grant.
+            sched::give_cap(t, ObjKind::SharedRegion(rgn), Rights::READ|Rights::WRITE|Rights::GRANT, 0);
+            sched::give_cap(t, ObjKind::SharedRegion(fb), Rights::READ|Rights::WRITE|Rights::GRANT, 0); // slot 2
+            sched::give_cap(t, ObjKind::Notification(dnotif), Rights::SEND|Rights::GRANT, 0);           // slot 4
+            sched::give_device_cap_rights(t, gpu_slot, Rights::READ|Rights::WRITE|Rights::GRANT).expect("gpu dev grant");
+            sched::run();
+            pass(
+                sched::GPU_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "init (resource manager) created+granted a GPU driver's resources from a manifest; driver init'd",
+            );
+        }
+    }
+
     // M29c: ring-3 virtio-input driver (device as a capability). Reads keyboard/
     // pointer events from a virtio-input device via its event virtqueue — the
     // input half of an operable desktop. SKIPPED if no input device is attached.

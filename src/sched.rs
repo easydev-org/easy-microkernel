@@ -1990,11 +1990,15 @@ pub fn sc_tick(now: u64) -> bool {
 
 /// Mint a Device capability for virtio-mmio `slot` into `tid`.
 pub fn give_device_cap(tid: usize, slot: u64) -> Option<usize> {
+    give_device_cap_rights(tid, slot, Rights::READ | Rights::WRITE)
+}
+
+/// Like `give_device_cap` but with explicit rights (e.g. include GRANT so an init
+/// can re-distribute the device to a driver).
+pub fn give_device_cap_rights(tid: usize, slot: u64, rights: Rights) -> Option<usize> {
     let (base, len) = crate::platform::slot_window(slot)?;
     let id = crate::object::create_full(crate::object::ObjType::Device, base, len)?;
-    task_mut(tid)
-        .caps
-        .mint(ObjKind::Device(id), Rights::READ | Rights::WRITE, 0)
+    task_mut(tid).caps.mint(ObjKind::Device(id), rights, 0)
 }
 
 /// Map a SharedRegion into `tid`'s space at a deterministic high VA; returns VA.
