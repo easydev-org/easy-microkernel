@@ -429,3 +429,22 @@ Result (full boot 109 PASS / 0 FAIL, RUST-MK-M1-OK reached):
 The guest executes 3 CPUID instructions across 3 VM-exits; the VMM handles each
 exit, advances GUEST_RIP by 2, and VMRESUMEs — the core loop of a real VMM. This is
 the foundation for running a real OS (load kernel, service its exits, resume).
+
+## MILESTONE: guest executes a real program with observable memory effect
+
+Guest code (at GPA 0x8000): `mov dword [0x9000], 42 ; cpuid ; hlt`.
+- The guest really executes the store, writing 42 to GPA 0x9000. Because EPT maps
+  GPA 0x9000 -> region offset 0x9000, the VMM reads it back directly from the region
+  and verifies the value.
+- CPUID then exits (reason 10) so the VMM regains control.
+
+Result (full boot, RUST-MK-M1-OK reached):
+  PASS userland VMM ran a real guest program: guest stored a computed value to
+       memory and the VMM read it back correctly
+
+This is the same path a real OS uses: the guest executes arbitrary instructions,
+their effects land in guest memory (which the VMM owns), and privileged ops
+(CPUID/MSR/IO/HLT) trap back to the VMM. Building blocks now proven end-to-end:
+VM-entry, guest instruction execution, guest memory writes, VM-exit dispatch,
+VMRESUME, and observable guest state. Next: a multi-instruction payload / tiny
+kernel, then ACPI+devices for a Linux '-kernel' guest.

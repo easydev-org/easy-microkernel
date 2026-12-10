@@ -442,6 +442,14 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xDE0A {
                 sched::VMM_OK.store(true, Ordering::SeqCst);
             }
+            // 0xDE0C|value<<16 = guest wrote `value` to memory, VMM read it back.
+            if (f.rdi & 0xffff) == 0xDE0C {
+                let val = (f.rdi >> 16) & 0xffff;
+                if val == 42 {
+                    sched::VMM_OK.store(true, Ordering::SeqCst);
+                    serial::write_str("[mk]   PASS userland VMM ran a real guest program: guest stored a computed value to memory and the VMM read it back correctly\n");
+                }
+            }
             // 0xDE0B|count<<16 = exit-dispatch loop handled `count` CPUID exits.
             if (f.rdi & 0xffff) == 0xDE0B {
                 let n = (f.rdi >> 16) & 0xffff;
