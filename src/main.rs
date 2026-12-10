@@ -2269,45 +2269,6 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
-    // ---- Stage 1b: a *userland* VMM performs a real VM-entry from ring 3 ----
-    // The kernel only supplies ring-0 VT-x mechanism (vcpu_create/vmwrite/run);
-    // the entire guest (control bits, segments, CRs, RIP, exit handling) is built
-    // by the ring-3 vmm_rs server. This proves the mechanism/policy split.
-    if have_vmx {
-        serial::write_str("[mk] userland VMM: VM-entry from ring 3\n");
-        let img = unsafe {
-            let s = &_binary_build_vmm_rs_elf_start as *const u8;
-            let e = &_binary_build_vmm_rs_elf_end as *const u8;
-            core::slice::from_raw_parts(s, e as usize - s as usize)
-        };
-        if let Some(vt) = sched::spawn(img) {
-            sched::set_pref_cpu(vt, 0); // pin to core 0: VMX per-core state, no migration
-            // Grant a multi-page contiguous REGION: the userland VMM builds its
-            // EPT + guest page tables + guest code/stack inside it, using the
-            // region's physical base (region_phys) — EPT tables must be at known
-            // physical addresses. This is all policy; the kernel just hands over
-            // memory and the EPT stays a userland artifact.
-            let rgn = object::create_region(64).expect("vmm region (256KB)");
-            sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
-            // Also a plain shared page for simple bring-up.
-            let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
-            sched::give_cap(vt, ObjKind::SharedPage(code), Rights::READ | Rights::WRITE, 0);
-            sched::run();
-            let entered = sched::VMM_ENTERED.load(core::sync::atomic::Ordering::SeqCst);
-            let mech = sched::VMM_MECH_OK.load(core::sync::atomic::Ordering::SeqCst);
-            let hlt = sched::VMM_OK.load(core::sync::atomic::Ordering::SeqCst);
-            serial::write_str("[mk]   vmm mech=");
-            serial::write_u32(mech as u32);
-            serial::write_str(" entered=");
-            serial::write_u32(entered as u32);
-            serial::write_str(" hlt=");
-            serial::write_u32(hlt as u32);
-            serial::write_str("\n");
-            let _ = (entered, hlt);
-            pass(mech, "userland VMM drove the kernel VT-x mechanism as cap-protected syscalls (vcpu_create + vmwrite + vmread)");
-        }
-    }
-
     // M18: a ring-3 block server exposes the disk as a capability-mediated
     // service; a client reads disk sectors through it, zero-copy via a shared page.
 
@@ -2686,6 +2647,46 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     // service composes the capability primitives (SYS_CAP_DERIVE/REVOKE/COPY)
     // into plan/diff/switch/rollback. The kernel only provides those primitives.
     serial::write_str("[mk] M10: declarative topology is a user-space library (see P4)\n");
+
+    // ---- Stage 1b: a *userland* VMM performs a real VM-entry from ring 3 ----
+    // The kernel only supplies ring-0 VT-x mechanism (vcpu_create/vmwrite/run);
+    // the entire guest (control bits, segments, CRs, RIP, exit handling) is built
+    // by the ring-3 vmm_rs server. This proves the mechanism/policy split.
+    if have_vmx {
+        serial::write_str("[mk] userland VMM: VM-entry from ring 3\n");
+        let img = unsafe {
+            let s = &_binary_build_vmm_rs_elf_start as *const u8;
+            let e = &_binary_build_vmm_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        if let Some(vt) = sched::spawn(img) {
+
+            // Grant a multi-page contiguous REGION: the userland VMM builds its
+            // EPT + guest page tables + guest code/stack inside it, using the
+            // region's physical base (region_phys) — EPT tables must be at known
+            // physical addresses. This is all policy; the kernel just hands over
+            // memory and the EPT stays a userland artifact.
+            let rgn = object::create_region(64).expect("vmm region (256KB)");
+            sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
+            // Also a plain shared page for simple bring-up.
+            let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
+            sched::give_cap(vt, ObjKind::SharedPage(code), Rights::READ | Rights::WRITE, 0);
+            sched::run();
+            let entered = sched::VMM_ENTERED.load(core::sync::atomic::Ordering::SeqCst);
+            let mech = sched::VMM_MECH_OK.load(core::sync::atomic::Ordering::SeqCst);
+            let hlt = sched::VMM_OK.load(core::sync::atomic::Ordering::SeqCst);
+            serial::write_str("[mk]   vmm mech=");
+            serial::write_u32(mech as u32);
+            serial::write_str(" entered=");
+            serial::write_u32(entered as u32);
+            serial::write_str(" hlt=");
+            serial::write_u32(hlt as u32);
+            serial::write_str("\n");
+            let _ = (entered, hlt);
+            pass(mech, "userland VMM drove the kernel VT-x mechanism as cap-protected syscalls (vcpu_create + vmwrite + vmread)");
+        }
+    }
+
 
     serial::write_str("\nRUST-MK-M1-OK\n");
 

@@ -361,3 +361,32 @@ At this point the only remaining way to see WHY is KVM kernel-side tracing
 access we don't have in this pod. This is a genuine, well-isolated blocker:
 everything observable from L2 checks out, and nested KVM demonstrably works here
 via the inner-guest test.
+
+## BREAKTHROUGH: VM-entry works! (root cause via ftrace = missing CR4.VMXE)
+
+Used the ftrace-debug pod's tracefs event `kvm_nested_vmentry_failed` to capture
+KVM's EXACT reason for rejecting our VMLAUNCH:
+
+  kvm_nested_vmenter_failed: !nested_guest_cr4_valid(vcpu, vmcs12->guest_cr4)
+
+Root cause: `nested_guest_cr4_valid` requires `VMXON_CR4_ALWAYSON = X86_CR4_VMXE`
+(CR4 bit13). Under nested KVM the L2 guest is itself in VMX operation, so the guest
+CR4 must have VMXE SET. We had explicitly cleared it (CR4=0x20). Fix: CR4 = PAE|VMXE
+= 0x2020.
+
+After the fix, VM-entry succeeded (ftrace: kvm_nested_vmenter, nested_rip=0x8000)
+and the next issue was an EPT violation (reason 49) then misconfig (48), caused by:
+  1. EPT used a 2MiB leaf but rgn_pa is only 4K-aligned -> invalid; switched to 4KiB
+     EPT pages.
+  2. Guest page-table entries used HOST physical (rgn_pa+off); with EPT on they must
+     be GUEST physical (region offsets 0x5000/0x6000/...). Fixed to GPAs.
+
+Result (ftrace + serial, full 105 PASS / 0 FAIL boot):
+  [vmm] guest exit reason=0xa (CPUID)
+  kvm_nested_vmexit_inject: reason: CPUID
+  PASS userland VMM ran a guest: VM-entry + guest CPUID + VM-exit (reason 10)
+
+=> A userland VMM (vmm_rs) does a real VM-entry, the guest executes CPUID, and the
+VM-exit returns to easyos — end to end, all policy in ring 3, kernel only mechanism.
+This is the first working "run a VM" on easyos. (HLT-exiting is not exposed under
+nested KVM, so CPUID is used as the guaranteed-exit guest instruction.)

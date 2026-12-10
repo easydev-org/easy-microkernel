@@ -156,6 +156,14 @@ pub fn cap_msr(msr: u32) -> u64 {
     rdmsr(msr)
 }
 
+/// Leave VMX root operation on the current core (VMXOFF). Safe to call if not in
+/// VMX operation. Used after a one-shot guest run so scheduling/idle is unaffected.
+pub fn vmxoff_core() {
+    unsafe { asm!("vmxoff", options(nostack, preserves_flags)); }
+    // Also clear CR4.VMXE so this core is fully out of VMX mode.
+    write_cr4(read_cr4() & !(1u64 << 13));
+}
+
 /// Activate VMX root operation on this core (idempotent). Returns the VMCS
 /// revision id, or None if VT-x is unavailable.
 fn vmxon_core() -> Option<u32> {
@@ -315,32 +323,11 @@ pub fn run(id: u64) -> Option<u64> {
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if load_vmcs(v) {
         let reason = vmread(VMCS_EXIT_REASON);
-        let ierr = vmread(0x4400);
-        let grip = vmread(VMCS_GUEST_RIP);
-        let cr0r = vmread(VMCS_GUEST_CR0);
-        let cr4r = vmread(VMCS_GUEST_CR4);
-        let eferr = vmread(0x2806);
-        crate::serial::write_str("[vmm] ret=");
-        crate::serial::write_hex(r);
-        crate::serial::write_str(" reason=");
-        crate::serial::write_hex(reason);
-        crate::serial::write_str(" grip=");
-        crate::serial::write_hex(grip);
-        crate::serial::write_str(" cr0=");
-        crate::serial::write_hex(cr0r);
-        crate::serial::write_str(" cr4=");
-        crate::serial::write_hex(cr4r);
-        crate::serial::write_str(" efer=");
-        crate::serial::write_hex(eferr);
-        crate::serial::write_str(" ierr=");
-        crate::serial::write_hex(ierr);
-        crate::serial::write_str(" eptp=");
-        crate::serial::write_hex(vmread(0x201a));
-        crate::serial::write_str(" marker=");
-        crate::serial::write_hex(v.marker);
+        crate::serial::write_str("[vmm] guest exit reason=");
+        crate::serial::write_hex(reason & 0xffff);
         crate::serial::write_str("\n");
         v.last_exit_reason = reason & 0xffff;
-        v.last_exit_qual = ierr;
+        v.last_exit_qual = vmread(0x4400);
         return Some(reason & 0xffff);
     }
     Some(r)

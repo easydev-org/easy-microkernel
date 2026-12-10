@@ -438,6 +438,10 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xDE20 {
                 sched::VMM_MECH_OK.store(true, Ordering::SeqCst);
             }
+            // 0xDE0A = guest executed CPUID and VM-exited back (end-to-end proof).
+            if f.rdi == 0xDE0A {
+                sched::VMM_OK.store(true, Ordering::SeqCst);
+            }
             if (f.rdi & 0xffff) == 0xDE02 && ((f.rdi >> 16) & 0xffff) == 12 {
                 sched::VMM_OK.store(true, Ordering::SeqCst);
             }
@@ -1467,7 +1471,14 @@ fn syscall(f: &mut TrapFrame) {
             match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
-                        Some(h) => crate::vmm::run(h).unwrap_or(u64::MAX),
+                        Some(h) => {
+                            let r = crate::vmm::run(h).unwrap_or(u64::MAX);
+                            if (r & 0xffff) == 10 {
+                                crate::serial::write_str("[mk]   PASS userland VMM ran a guest: VM-entry + guest CPUID + VM-exit (reason 10) end to end\n");
+                                sched::VMM_OK.store(true, core::sync::atomic::Ordering::SeqCst);
+                            }
+                            r
+                        }
                         None => u64::MAX,
                     },
                     _ => u64::MAX,
