@@ -92,7 +92,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pmm::init(start_info);
     // Carve a boot untyped pool (root-task memory) for kernel-internal image
     // regions, so boot allocation is untyped-backed rather than ad-hoc.
-    object::init_boot_untyped(33792); // 132 MiB pool (guest RAM for decompressed Linux kernel)
+    object::init_boot_untyped(131072); // 512 MiB pool (large enough for 256 MiB contiguous guest RAM)
     pmm::report();
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");
@@ -2666,7 +2666,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // region's physical base (region_phys) — EPT tables must be at known
             // physical addresses. This is all policy; the kernel just hands over
             // memory and the EPT stays a userland artifact.
-            let rgn = object::create_region(32768).expect("vmm region (128MB guest RAM)");
+            let rgn = object::create_region(65536).expect("vmm region (256MB guest RAM)");
             let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
             // Stage a Linux bzImage into guest RAM for the VMM to boot.
             let bz_s = unsafe { &_binary_testprog_bzImage_bin_start as *const u8 };
@@ -2691,8 +2691,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_str(" pm_len=");
                 serial::write_u32(pm_len as u32);
                 serial::write_str("\n");
-                let dst = unsafe { base.add(0x100000) };
-                unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - 0x100000)) };
+                let load_gpa = 0x6000000usize; // 96MiB: input above the 72MiB output region
+                let dst = unsafe { base.add(load_gpa) };
+                unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - load_gpa)) };
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
                 // minimal e820. Linux reads setup_header from boot_params for several fields.
                 let bp = unsafe { base.add(0x90000) };
@@ -2700,6 +2701,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     core::ptr::write_bytes(bp, 0, 4096);
                     // copy setup_header (from bzImage +0x1f1 .. 0x200+) into boot_params+0x1f1
                     core::ptr::copy_nonoverlapping(bz_s.add(0x1f1), bp.add(0x1f1), 0x80);
+                    
                     // e820_entries at boot_params offset 0x1e8 (u8), e820 table at 0x2d0
                     *bp.add(0x1e8) = 2;
                     // entry0: [0, 0x9fc00) usable (type 1)  -> base 0, size 0x9fc00
@@ -2711,7 +2713,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     // occupy the top 0x100000 of the 128MB region, reserved).
                     let e1 = bp.add(0x2d0 + 20);
                     core::ptr::write_unaligned(e1 as *mut u64, 0x100000);
-                    core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x7F00000 - 0x100000);
+                    core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x0FF00000 - 0x100000);
                     core::ptr::write_unaligned(e1.add(16) as *mut u32, 1);
                 }
                 // Write a kernel command line at 0x80000 (below boot_params): force a
