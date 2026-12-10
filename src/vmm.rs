@@ -421,12 +421,27 @@ pub fn run(id: u64) -> Option<u64> {
     let was_launched = v.launched != 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if r == u64::MAX {
-        // VM-entry failed. Re-load the VMCS (it may have left current) and read the
-        // VM-instruction-error field directly so the VMM can see the real cause.
+        // VM-entry failed. Re-load the VMCS and read the VM-instruction-error; also
+        // print it (and key guest state) to the serial console as ground truth.
+        let mut ie = 0u64;
         if load_vmcs(v) {
-            let ie = vmread(0x4400) & 0xffff;
-            if ie != 0 { v.last_exit_qual = ie; }
+            ie = vmread(0x4400) & 0xffff;
+            v.last_exit_qual = ie;
         }
+        crate::serial::write_str("[mk]   VM-entry FAILED instr-error=");
+        crate::serial::write_u32(ie as u32);
+        if load_vmcs(v) {
+            let cr0 = vmread(0x6800);
+            let cr4 = vmread(0x6804);
+            let efer = vmread(0x2806);
+            let rip = vmread(0x681e);
+            crate::serial::write_str(" cr0="); crate::serial::write_u32(cr0 as u32);
+            crate::serial::write_str(" hi="); crate::serial::write_u32((cr0>>32) as u32);
+            crate::serial::write_str(" cr4="); crate::serial::write_u32(cr4 as u32);
+            crate::serial::write_str(" efer="); crate::serial::write_u32(efer as u32);
+            crate::serial::write_str(" rip_lo="); crate::serial::write_u32(rip as u32);
+        }
+        crate::serial::write_str("\n");
         return Some(VMFAIL);
     }
     // Hardware sets launch-state on VMLAUNCH, but under nested KVM the launch is
@@ -506,7 +521,7 @@ vmx_enter:
     mov qword ptr [rdi + 24], 0xAA   /* marker: failure path */
     /* Re-VMPTRLD the VMCS so the instruction-error field is readable (the failed
        launch may have left another VMCS current). */
-    mov rax, [rdi + 40]       /* vmcs_pa */
+    lea rax, [rdi + 40]       /* &vmcs_pa (vmptrld takes a pointer to the physical addr) */
     vmptrld [rax]
     mov rax, 0x4400           /* VMCS_INSTRUCTION_ERROR */
     vmread rcx, rax

@@ -2691,7 +2691,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_str(" pm_len=");
                 serial::write_u32(pm_len as u32);
                 serial::write_str("\n");
-                let load_gpa = 0x6000000usize; // 96MiB: input above the 72MiB output region
+                let load_gpa = 0x6000000usize; // above 72MiB output region: avoids in-place overlap
                 let dst = unsafe { base.add(load_gpa) };
                 unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - load_gpa)) };
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
@@ -2701,6 +2701,11 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     core::ptr::write_bytes(bp, 0, 4096);
                     // copy setup_header (from bzImage +0x1f1 .. 0x200+) into boot_params+0x1f1
                     core::ptr::copy_nonoverlapping(bz_s.add(0x1f1), bp.add(0x1f1), 0x80);
+                    // We loaded the protected-mode payload at load_gpa (not the default
+                    // 0x100000). Tell the decompressor via hdr.code32_start so it
+                    // relocates consistently (otherwise it builds page tables at the
+                    // wrong physical base and hangs).
+                    core::ptr::write_unaligned(bp.add(0x214) as *mut u32, load_gpa as u32);
                     
                     // e820_entries at boot_params offset 0x1e8 (u8), e820 table at 0x2d0
                     *bp.add(0x1e8) = 2;
