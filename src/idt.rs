@@ -1058,6 +1058,7 @@ fn syscall(f: &mut TrapFrame) {
                         (1, crate::cap::ObjKind::SharedPage(x)) => any || x == id,
                         (3, crate::cap::ObjKind::SharedRegion(x)) => any || x == id,
                         (4, crate::cap::ObjKind::Notification(x)) => any || x == id,
+                        (5, crate::cap::ObjKind::Device(x)) => any || x == id,
                         _ => false,
                     };
                     if m {
