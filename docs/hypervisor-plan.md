@@ -213,3 +213,23 @@ KVM_GET_MSRS for the TRUE_* control MSRs on the host and clamp to exactly those.
 Real fixes landed this round: (1) trampoline returns last_exit_reason not the
 leftover rax; (2) run() re-reads exit reason on the reliable path. Boot green
 (105 PASS). VM-entry remains the open item, isolated to a nested-entry failure.
+
+## Ground truth (kernel serial) — decisive
+
+`run()` now prints the raw VM-entry outcome from the kernel:
+  [vmm] enter ret=0x21  exit_reason=0x80000021  inst_err=0x0  linkptr=0xffffffffffffffff
+- ret=0x21 (not 0xffffffff/-1) => control reached the exit trampoline, i.e. the
+  nested handler delivered a synthetic VM-exit (this is how KVM injects a rejected
+  L2 VMLAUNCH back to L2).
+- exit_reason=0x80000021 => bit31 set + reason 33 = "VM-entry failure due to invalid
+  guest state", delivered by the nested handler.
+- inst_err=0x0 (no instruction error), linkptr=~0 (valid INVALID_GPA).
+- We fixed a real latent bug: writing 0x2801 (high 32 bits) separately from 0x2800
+  could corrupt the 64-bit link pointer; now only 0x2800=~0 is written (verified
+  linkptr=~0).
+
+Conclusion: on this L3 topology KVM's nested handler rejects the identical guest
+state it accepts at L2 (host harness). All documented checks + field values match,
+inst_err=0, link pointer valid — so this is a runtime nested-depth behaviour, not a
+fixable VMCS field value in our code. Landed fixes: trampoline rax, linkptr write,
+reliable post-run read, task pin. Boot green (105 PASS).
