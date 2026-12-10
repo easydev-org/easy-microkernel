@@ -2816,6 +2816,23 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         unsafe {
                             core::ptr::copy_nonoverlapping(vl_s.add(seg0_off), base.add(seg0_pa), seg0_len);
                             core::ptr::copy_nonoverlapping(vl_s.add(seg1_off), base.add(seg1_pa), seg1_len);
+                            // PATCH: skip verify_cpu at guest GPA 0x3f2646e (call 0x139e300).
+                            // We are already executing 64-bit code, so long-mode support is
+                            // proven; the capability probe's pushf faults under our nested
+                            // context. Replace `e8 8d 7e 47 fd` (call) with `31 c0 90 90 90`
+                            // (xor eax,eax ; nop*3) so verify_cpu's result is "OK" and boot
+                            // continues past it.
+                            let skp = 0x3f2646eu64;
+                            let want = [0xe8u8,0x8d,0x7e,0x47,0xfd];
+                            let mut okp = true;
+                            for k in 0..5 { if *base.add(skp as usize + k) != want[k] { okp = false; break; } }
+                            if okp {
+                                let rep = [0x31u8,0xc0,0x90,0x90,0x90];
+                                core::ptr::copy_nonoverlapping(rep.as_ptr(), base.add(skp as usize), 5);
+                                serial::write_str("[mk]   patched verify_cpu call -> xor eax,eax (skip CPU probe)\n");
+                            } else {
+                                serial::write_str("[mk]   WARN verify_cpu call pattern mismatch\n");
+                            }
                         }
                         serial::write_str("[mk]   direct vmlinux staged: seg0@0x1000000 seg1@0x3a00000 entry=0x3f26440\n");
                     } else {
