@@ -534,3 +534,21 @@ VM-exit instruction length, but the EXIT_QUALICATION read currently returns 0 in
 userland path (likely a read ordering / VMCS-current issue being chased). Once the
 IO qual (dir/port) parses, the VMM can print a guest's serial console — the path to
 seeing a Linux boot log.
+
+## BREAKTHROUGH: guest serial output reaches the host console (KVM forwards OUT)
+
+Test: guest `out 0x3F8,'H/i/\n'`. With UNCOND_IO_EXITING *enabled*, we trapped the OUT
+but couldn't recover the data byte (nested KVM reflects L2's GPRs, not L3's; guest GPRs
+aren't in the VMCS). With UNCOND_IO_EXITING *disabled*, KVM lets L0 emulate the nested
+guest's `out 0x3f8`, which qemu routes to the **host serial** — the bytes "Hi\n" appear
+directly in the serial log:
+
+  create: done
+  Hi
+  (then the guest HLTs / exits)
+
+This is THE console path for a Linux guest: don't intercept PIO; let KVM forward the
+guest's serial writes to the host. Combined with proven VM-entry + EPT + memory +
+control flow, the remaining work to boot Linux is: build guest page tables + a Linux
+boot-protocol setup (protected->long mode, boot_params), load a bzImage, and provide
+minimal ACPI/CmdLine. Serial visibility is solved.
