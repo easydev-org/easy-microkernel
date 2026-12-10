@@ -2694,6 +2694,30 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 let load_gpa = 0x100000usize; // standard bzImage load address
                 let dst = unsafe { base.add(load_gpa) };
                 unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - load_gpa)) };
+                // PATCH the decompressor: its startup_32 does `mov $0x1000000,%ebp`
+                // (the output-base floor). With the standard load the output at 0x1000000
+                // overlaps the compressed input tail (0x1000000..0x118B988) and corrupts
+                // the in-place zstd stream. Raise the floor to 0x3000000 so output starts
+                // above the input AND above init_size headroom. Instruction is
+                // `c7 c5 00 00 00 01` (mov ebp,0x1000000) at staged-image offset 560.
+                unsafe {
+                    let pat = [0xc7u8, 0xc5, 0x00, 0x00, 0x00, 0x01];
+                    let mut off = 0x200usize;
+                    while off + 6 < pm_len && off < 0x2000 {
+                        let mut m = true;
+                        for k in 0..6 { if *dst.add(off + k) != pat[k] { m = false; break; } }
+                        if m {
+                            // write imm32 = 0x3000000 (output base above input end 0x118b988)
+                            let imm: [u8;4] = [0x00, 0x00, 0x00, 0x03]; // 0x3000000
+                            core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 2), 4);
+                            serial::write_str("[mk]   patched decompressor output floor -> 0x3000000 at off=");
+                            serial::write_u32(off as u32);
+                            serial::write_str("\n");
+                            break;
+                        }
+                        off += 1;
+                    }
+                }
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
                 // minimal e820. Linux reads setup_header from boot_params for several fields.
                 let bp = unsafe { base.add(0x90000) };
