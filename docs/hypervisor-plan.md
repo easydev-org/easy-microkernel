@@ -620,3 +620,33 @@ This is the real Linux image running in our VMM. Remaining: finish the boot prot
 decompressor's relocation) so it proceeds to print "Decompressing Linux..." and jump
 to the 64-bit kernel. All lower layers (VM-entry of the real image, 32-bit mode,
 ESI=boot_params, EPT 64MB, KVM-forwarded serial) are proven working.
+
+## Linux boot attempt under nested KVM: decompresses + runs kernel, blocked at CPUID
+
+Fixed the staging bug (the VMM was overwriting the kernel-staged bzImage with its
+test payload at 0x100000; now it skips if the first byte is 0xFC = Linux CLD). After
+the fix the real decompressor runs and Linux progresses MUCH further:
+- correct bytes at GPA 0x100000 = 0xFC 0xFA 0x8D 0xA6 (Linux startup_32),
+- rip advances from 0x100011 into the **decompressed kernel at 0x11518xx** (16MB+
+  region = the relocated 32-bit kernel),
+- ftrace shows nested vmexit reason=CPUID repeatedly; the guest loops at
+  rip=0x1151849 (a CPUID in early kernel feature detection) for thousands of exits.
+
+Root blocker (hard nested limitation): easyos is L1 under the pod's KVM (L0); the
+Linux guest is L2. When L2 executes CPUID it VM-exits to L1 (easyos) with reason
+10, and L1 must emulate it by reading L2's EAX/ECX and writing back EBX/ECX/EDX.
+But the VMCS has **no general-purpose register fields** — L2's GPRs are not readable
+by a raw-VMX L1. So L1 cannot emulate CPUID, Linux can't complete CPU feature
+detection, and boot stalls at the CPUID loop. (KVM's own nested path normally
+handles L2 CPUID in L0, but here the reflect-to-L1 path is taken / the raw-VMX L1
+cannot service it.)
+
+What is proven: staging + VM-entry of the real 17MB bzImage, 32-bit protected mode,
+ESI=boot_params, EPT 64MB, KVM-forwarded serial, the decompressor running, and the
+guest reaching the decompressed kernel at 0x115xxxx. What blocks full boot: L2 GPR
+inaccessibility for CPUID (and IO/MSR) emulation from a raw-VMX L1 under nested KVM.
+
+To actually run Linux fully: run easyos as L1 on **bare metal** (single-level
+nesting: pod KVM becomes the hardware, easyos's VMLAUNCH gets real guest GPRs in
+registers at exit), OR add a CPUID-fault/synthetic-CPUID mechanism. Under this
+double-nested dev pod, raw-VMX L2 boot is blocked by the CPUID-GPR limitation.
