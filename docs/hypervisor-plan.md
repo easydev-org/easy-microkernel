@@ -154,3 +154,27 @@ fault is our VMCS values or the syscall/exit-trampoline plumbing.
 Status: kernel VT-x mechanism + userland VMM (EPT build, full VMCS, all as
 cap-protected syscalls) is proven and green (105 PASS/0 FAIL). VM-entry itself is
 the remaining WIP.
+
+## A/B result (host-side harness) — tools/kvm_ab_guest.c
+
+Built a standalone /dev/kvm mini-VM (`tools/kvm_ab_guest.c`, no easyos involved)
+that enters the SAME 64-bit long-mode guest via KVM_SET_SREGS/REGS (KVM builds the
+VMCS itself) and runs it:
+
+  ACCEPTED CR0=0x80000001 CR4=0x20 EFER=0x500 CS.type=0xb
+  SUCCESS: 64-bit long-mode guest entered + HLT
+
+Conclusions (hard facts):
+- The 64-bit long-mode guest image / paging / LME / CS.L is VALID on this host:
+  KVM enters it and it executes HLT.
+- Our easyos VMCS readback matches the accepted values field-for-field:
+  CR0=0x80000001 (PG|PE), CR4=0x20 (PAE), EFER=0x500 (LME|LMA), CS_AR=0xa09b (L),
+  CR3=0x4000, TR_AR=0x8b, activity=active.
+- Yet the nested VMLAUNCH path returns reason 33. So the reject is NOT the guest
+  state values and NOT the guest image — it is specific to the (nested) execution-
+  controls validation (`nested_check_vm_execution_controls`) or a field only the
+  nested path enforces, which the non-nested KVM_RUN harness does not exercise.
+
+Next: dump our PRIMARY/SECONDARY/PIN controls and compare against
+`vmx->nested.msrs.*_ctls_low/high` (what L0 exposes to L1), or read
+KVM_GET_MSRS for the TRUE_* control MSRs on the host and clamp to exactly those.
