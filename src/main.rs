@@ -29,6 +29,7 @@ mod serial;
 mod timer;
 mod smp;
 mod user;
+mod vmx;
 use cap::{CapTable, ObjKind, Rights};
 use ipc::{Endpoint, Message};
 
@@ -218,6 +219,26 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         serial::write_str("[mk] SYSCALL=");
         serial::write_u32(sc_ok as u32);
         serial::write_str("\n");
+    }
+    // ---- Stage 1a: Intel VMX probe (falsifiable "can we do VT-x here?") ----
+    serial::write_str("[mk] VMX probe (Stage 1a)\n");
+    {
+        let p = vmx::probe();
+        serial::write_str("[mk]   cpuid_vmx=");
+        serial::write_u32(p.cpuid_vmx as u32);
+        serial::write_str(" feature_locked=");
+        serial::write_u32(p.feature_locked as u32);
+        serial::write_str(" vmxon_enabled=");
+        serial::write_u32(p.vmxon_enabled as u32);
+        serial::write_str(" vmxon_ok=");
+        serial::write_u32(p.vmxon_ok as u32);
+        serial::write_str(" vmcs_rev=");
+        serial::write_hex(p.revision as u64);
+        serial::write_str("\n");
+        pass(p.cpuid_vmx, "CPU reports Intel VMX support (CPUID.1:ECX[5])");
+        if p.cpuid_vmx {
+            pass(p.vmxon_ok, "VMXON succeeded (entered VMX root operation; hardware exposes VT-x to this kernel)");
+        }
     }
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
@@ -2254,8 +2275,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("[mk] M19: disk-backed filesystem server (swappable)\n");
     {
         let fs_img = unsafe {
-            let s = &_binary_build_fsdisk_elf_start as *const u8;
-            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            let s = &_binary_build_easyfs_rs_elf_start as *const u8;
+            let e = &_binary_build_easyfs_rs_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let fc_img = unsafe {
@@ -2294,8 +2315,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("[mk] M21: multiple FS servers coexist (mount by capability)\n");
     {
         let dsk_img = unsafe {
-            let s = &_binary_build_fsdisk_elf_start as *const u8;
-            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            let s = &_binary_build_easyfs_rs_elf_start as *const u8;
+            let e = &_binary_build_easyfs_rs_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let mem_img = unsafe {
@@ -2355,8 +2376,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("[mk] M23: transfer a complete fs handle (multi-cap message)\n");
     {
         let fs_img = unsafe {
-            let s = &_binary_build_fsdisk_elf_start as *const u8;
-            let e = &_binary_build_fsdisk_elf_end as *const u8;
+            let s = &_binary_build_easyfs_rs_elf_start as *const u8;
+            let e = &_binary_build_easyfs_rs_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let ms_img = unsafe {
@@ -2667,6 +2688,8 @@ extern "C" {
     static _binary_build_blockserver_elf_end: u8;
     static _binary_build_blkclient_elf_start: u8;
     static _binary_build_blkclient_elf_end: u8;
+    static _binary_build_easyfs_rs_elf_start: u8;
+    static _binary_build_easyfs_rs_elf_end: u8;
     static _binary_build_fsdisk_elf_start: u8;
     static _binary_build_fsdisk_elf_end: u8;
     static _binary_build_fsdiskclient_elf_start: u8;
