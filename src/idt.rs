@@ -526,7 +526,7 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xEE02 {
                 sched::NOTIF_BITS_OK.store(true, Ordering::SeqCst);
             }
-            if f.rdi == 0xEF03 {
+            if (f.rdi & 0xffff) == 0xEF03 {
                 INIT_RS_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xF102 {

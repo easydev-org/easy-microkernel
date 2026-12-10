@@ -1660,24 +1660,51 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let e = &_binary_build_svc_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
-        // Manifest: [u64 n=2] then 2x ([u64 len][svc bytes padded to 8]).
+        // Structured declarative manifest (see the `manifest` crate): magic, ver,
+        // count, then per service {name, need_mask, flags, elf}. Here we declare
+        // two "svc" tasks (need CLOCK, not persistent). The SAME format is used to
+        // declare the desktop (compositor/gpu/input as persistent services).
+        const MAGIC: u64 = 0x4541_5359_4d46_5354; // "EASYMFST"
+        let name = b"svc";
+        let npad = (name.len() + 7) & !7usize;
         let pad = (svc.len() + 7) & !7usize;
-        let total = 8 + 2 * (8 + pad);
-        let pages = (total + 4095) / 4096;
+        let rec = 8 + npad + 8 + 8 + 8 + pad; // name_len + name + need + flags + elf_len + elf
+        let total = 24 + 2 * rec;
+        let pages = ((total + 4095) / 4096).max(16); // >=64 KiB so init's slice is mapped
         let rgn = object::create_region(pages).expect("init manifest region");
         let (frame, _) = object::region_info(rgn).expect("init manifest info");
         unsafe {
             let p = frame as *mut u8;
-            core::ptr::write_unaligned(p as *mut u64, 2u64);
-            let mut off = 8usize;
+            core::ptr::write_unaligned(p as *mut u64, MAGIC);
+            core::ptr::write_unaligned(p.add(8) as *mut u64, 1u64); // version
+            core::ptr::write_unaligned(p.add(16) as *mut u64, 2u64); // count
+            let mut off = 24usize;
             for _ in 0..2 {
+                core::ptr::write_unaligned(p.add(off) as *mut u64, name.len() as u64);
+                off += 8;
+                core::ptr::copy_nonoverlapping(name.as_ptr(), p.add(off), name.len());
+                off += npad;
+                core::ptr::write_unaligned(p.add(off) as *mut u64, 1u64); // need = CLOCK
+                off += 8;
+                core::ptr::write_unaligned(p.add(off) as *mut u64, 0u64); // flags (task)
+                off += 8;
                 core::ptr::write_unaligned(p.add(off) as *mut u64, svc.len() as u64);
                 off += 8;
                 core::ptr::copy_nonoverlapping(svc.as_ptr(), p.add(off), svc.len());
                 off += pad;
             }
         }
+        unsafe {
+            serial::write_str("[mk]   manifest magic check=");
+            serial::write_hex(core::ptr::read_volatile(frame as *const u64));
+            serial::write_str(" count=");
+            serial::write_hex(core::ptr::read_volatile((frame + 16) as *const u64));
+            serial::write_str("\n");
+        }
         let t = sched::spawn(init).expect("spawn userspace init");
+        // Every task already has a read-only ClockPage cap at slot 0 (minted in
+        // spawn). So init's SLOT_CLOCK=0 is satisfied automatically. Give it the
+        // manifest region at slot 1.
         sched::give_cap(t, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
         sched::run();
         pass(
