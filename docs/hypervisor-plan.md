@@ -552,3 +552,15 @@ guest's serial writes to the host. Combined with proven VM-entry + EPT + memory 
 control flow, the remaining work to boot Linux is: build guest page tables + a Linux
 boot-protocol setup (protected->long mode, boot_params), load a bzImage, and provide
 minimal ACPI/CmdLine. Serial visibility is solved.
+
+## Prerequisite met: 32-bit protected-mode guest runs and prints to serial
+
+Set up a 32-bit protected-mode guest (unrestricted guest: secondary bit7, CR0.PE=1
+PG=0, CR4.VMXE only, 32-bit CS D=1, EFER=0) running `mov dx,0x3f8; out 'P','\n'; hlt`
+at GPA 0x100000 with EPT. With IO-exiting OFF, KVM forwards the OUT to the host
+serial:
+  create: done
+  P
+So 32-bit protected mode (the Linux bzImage entry mode) + guest memory (EPT) + serial
+console (KVM-forwarded OUT) + execution/control-flow are ALL proven. These are the
+prerequisites to load and start a real Linux bzImage.
