@@ -2694,29 +2694,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 let load_gpa = 0x100000usize; // standard bzImage load address
                 let dst = unsafe { base.add(load_gpa) };
                 unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - load_gpa)) };
-                // PATCH the decompressor: its startup_32 does `mov $0x1000000,%ebp`
-                // (the output-base floor). With the standard load the output at 0x1000000
-                // overlaps the compressed input tail (0x1000000..0x118B988) and corrupts
-                // the in-place zstd stream. Raise the floor to 0x3000000 so output starts
-                // above the input AND above init_size headroom. Instruction is
-                // `c7 c5 00 00 00 01` (mov ebp,0x1000000) at staged-image offset 560.
-                const TRY_FLOOR_PATCH: bool = false; // true: floor->0x3000000 (decomp completes but kernel misbased)
-                if TRY_FLOOR_PATCH { unsafe {
-                    let pat = [0xc7u8, 0xc5, 0x00, 0x00, 0x00, 0x01];
-                    let mut off = 0x200usize;
-                    while off + 6 < pm_len && off < 0x2000 {
-                        let mut m = true;
-                        for k in 0..6 { if *dst.add(off + k) != pat[k] { m = false; break; } }
-                        if m {
-                            // write imm32 = 0x3000000 (output base above input end 0x118b988)
-                            let imm: [u8;4] = [0x00, 0x00, 0x00, 0x03]; // 0x3000000
-                            core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 2), 4);
-                            serial::write_str("[mk]   patched decompressor output floor -> 0x3000000 at off=");
-                            serial::write_u32(off as u32);
-                            serial::write_str("\n");
-                            break;
-                        }
-                        off += 1;
+                // PATCH the 64-bit startup_64 input-relocation. In guest 0x10023c it does
+                //   `sub $0x10f7000,%ebx` then relocates the compressed payload (rep movsq)
+                //   to ebx+0x108bff8, where ebx = init_size - 0x10f7000 + output.
+                // With init_size=0x44c3000 that places the relocated input at
+                //   0x4457ff8..0x5457ff8, which OVERLAPS the decompression output window
+                //   (0x1000000..0x54c3000) -> the in-place zstd stream gets clobbered ->
+                //   'ZSTD corrupt'. Change the constant to 0x8bff8 so the relocated input
+                //   lands at 0x54c3000..0x64c3000, ABOVE the output (fits in 256MB RAM).
+                const TRY_INPUT_RELOC_PATCH: bool = false; // true: sub->0x8bff8 (breaks cr3/page-table chain)
+                if TRY_INPUT_RELOC_PATCH { unsafe {
+                    // staged-image offset of guest 0x100200 is 0x200 (guest base load_gpa).
+                    // instruction at guest 0x10023c = dst + (0x10023c - load_gpa) = dst+0x23c
+                    let off = 0x23cusize;
+                    let want = [0x81u8, 0xeb, 0x00, 0x70, 0x0f, 0x01]; // sub $0x10f7000,%ebx
+                    let mut m = true;
+                    for k in 0..6 { if *dst.add(off + k) != want[k] { m = false; break; } }
+                    if m {
+                        let imm: [u8;4] = 0x8bff8u32.to_le_bytes();
+                        core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 2), 4);
+                        serial::write_str("[mk]   patched startup_64 input-relocation sub -> 0x8bff8 (input above output)\n");
+                    } else {
+                        let mut got = [0u8;6];
+                        for k in 0..6 { got[k] = *dst.add(off + k); }
+                        serial::write_str("[mk]   WARN input-reloc pattern mismatch: ");
+                        for k in 0..6 { serial::write_u32(got[k] as u32); serial::write_str(" "); }
+                        serial::write_str("\n");
                     }
                 } }
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
