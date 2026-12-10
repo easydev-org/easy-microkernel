@@ -448,3 +448,18 @@ their effects land in guest memory (which the VMM owns), and privileged ops
 VM-entry, guest instruction execution, guest memory writes, VM-exit dispatch,
 VMRESUME, and observable guest state. Next: a multi-instruction payload / tiny
 kernel, then ACPI+devices for a Linux '-kernel' guest.
+
+## MILESTONE: guest runs a branching loop (control flow)
+
+Guest code: xor eax,eax ; mov ecx,10 ; L: add eax,ecx ; dec ecx ; jnz L ;
+            mov [0x9000],eax ; cpuid ; hlt
+Sums 10+9+...+1 = 55 across a real loop (conditional branch), stores it to guest
+memory, CPUID exits. VMM reads 55 back via the EPT mapping.
+
+  PASS userland VMM ran a real guest program: guest ran a branching loop
+       (sum 1..10) and the VMM read the result (55) back correctly
+
+Proves the guest executes arbitrary control flow (loops/branches), not just
+straight-line instructions — the execution model a real OS/kernel relies on.
+Next: a multi-instruction payload loaded from the VMM (not hardcoded bytes), then
+a minimal 64-bit kernel image + ACPI/devices toward a Linux '-kernel' guest.
