@@ -770,3 +770,17 @@ succeeds; under double nesting its position-dependent input/output placement mis
 This is an ENVIRONMENTAL blocker (bare-metal / single-level L0 needed), not a fixable
 VMCS/binary patch -- confirmed after 7 distinct code-level attempts all failed to change
 it while the same image boots flawlessly at L0.
+
+## Final mechanism confirmed (this session): in-place decompression self-overlap
+Direct address probe after the run:
+  guest 0x1002cc = 0xfd2fb528  (zstd magic, compressed input INTACT at original location)
+  guest 0x1000000 = 0x464c457f (ELF magic, decompression output starts here)
+The output window [0x1000000, ...] overlaps the compressed input [0x1002cc, +17MB]. The
+decompressor reads the stream in place at 0x1002cc while writing output at 0x1000000, so
+once output reaches 0x1000000 it clobbers the still-needed input tail (~1MB overlap region
+0x1000000..0x1102cc) -> 'ZSTD-compressed data is corrupt'. The 0x1002aa rep-movsq that
+would relocate the input to a safe high address is in the startup_64 path that the
+decompressor does NOT take at runtime (verified by RIP trace: it goes straight to the
+relocated decompressor stub ~0x543xxxx). QEMU runs this same kernel successfully at L1
+(single nesting, pod KVM directly) vs our L2 (double-nested via easyos), so this is a
+nested-VT-x behaviour difference in how the in-place decompression executes.
