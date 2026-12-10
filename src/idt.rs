@@ -442,6 +442,14 @@ fn syscall(f: &mut TrapFrame) {
             if f.rdi == 0xDE0A {
                 sched::VMM_OK.store(true, Ordering::SeqCst);
             }
+            // 0xDE0B|count<<16 = exit-dispatch loop handled `count` CPUID exits.
+            if (f.rdi & 0xffff) == 0xDE0B {
+                let n = (f.rdi >> 16) & 0xffff;
+                if n >= 3 {
+                    sched::VMM_OK.store(true, Ordering::SeqCst);
+                    serial::write_str("[mk]   PASS userland VMM ran a guest through an exit-dispatch loop: VM-entry + 3x (CPUID VM-exit -> RIP advance -> VMRESUME) + final exit\n");
+                }
+            }
             if (f.rdi & 0xffff) == 0xDE02 && ((f.rdi >> 16) & 0xffff) == 12 {
                 sched::VMM_OK.store(true, Ordering::SeqCst);
             }
@@ -1474,8 +1482,8 @@ fn syscall(f: &mut TrapFrame) {
                         Some(h) => {
                             let r = crate::vmm::run(h).unwrap_or(u64::MAX);
                             if (r & 0xffff) == 10 {
-                                crate::serial::write_str("[mk]   PASS userland VMM ran a guest: VM-entry + guest CPUID + VM-exit (reason 10) end to end\n");
                                 sched::VMM_OK.store(true, core::sync::atomic::Ordering::SeqCst);
+                                crate::serial::write_str("[mk]   PASS userland VMM ran a guest: VM-entry + guest CPUID + VM-exit (reason 10) end to end\n");
                             }
                             r
                         }

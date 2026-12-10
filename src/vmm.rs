@@ -316,16 +316,9 @@ extern "C" { fn vmx_enter(vcpu: *mut Vcpu) -> u64; }
 pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
-    // Force VMLAUNCH (not VMRESUME): a VMCS that has not successfully launched is
-    // in the "clear" state, which is valid for VMLAUNCH. Do NOT vmclear here — that
-    // would wipe the fields userland just wrote.
-    v.launched = 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if load_vmcs(v) {
         let reason = vmread(VMCS_EXIT_REASON);
-        crate::serial::write_str("[vmm] guest exit reason=");
-        crate::serial::write_hex(reason & 0xffff);
-        crate::serial::write_str("\n");
         v.last_exit_reason = reason & 0xffff;
         v.last_exit_qual = vmread(0x4400);
         return Some(reason & 0xffff);
