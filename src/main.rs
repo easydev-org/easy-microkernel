@@ -921,6 +921,11 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             sched::WAYLAND_FB_OBJ.store(fb, core::sync::atomic::Ordering::SeqCst);
             // compositor maps it (slot 1) and owns it; client never sees it
             sched::give_cap(s, ObjKind::SharedRegion(fb), Rights::READ | Rights::WRITE, 0);
+            // Display-ready notification: compositor SIGNALs (slot 2), GPU driver
+            // WAITs. Event-driven frame presentation (like an OS page flip).
+            let fbnotif = object::create_notification().expect("fb notif");
+            sched::give_cap(s, ObjKind::Notification(fbnotif), Rights::SEND, 0);
+            sched::WAYLAND_FB_NOTIF.store(fbnotif, core::sync::atomic::Ordering::SeqCst);
             // client connection endpoint: compositor RECVs, client SENDs
             sched::give_cap(s, ObjKind::Endpoint(100), Rights::RECV, 0);
             sched::give_cap(c, ObjKind::Endpoint(100), Rights::SEND, 0);
@@ -2079,6 +2084,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             sched::give_device_cap(drv, gpu_slot).expect("gpu device cap");
             sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
             sched::give_cap(drv, ObjKind::SharedRegion(fb_region), Rights::READ | Rights::WRITE, 0);
+            // Same notification the compositor signals; the GPU driver WAITs on it
+            // and presents on each frame (event-driven, not busy-refresh).
+            let fbnotif = sched::WAYLAND_FB_NOTIF.load(core::sync::atomic::Ordering::SeqCst);
+            if fbnotif != 0 {
+                sched::give_cap(drv, ObjKind::Notification(fbnotif), Rights::RECV, 0);
+            }
             sched::run();
             pass(
                 sched::GPU_OK.load(core::sync::atomic::Ordering::SeqCst),
