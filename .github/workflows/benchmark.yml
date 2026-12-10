@@ -17,8 +17,15 @@ on:
 jobs:
   bench:
     runs-on: ubuntu-latest
+    env:
+      USERLAND: ${{ github.workspace }}/easy-userland
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout userland (separate repo, not vendored here)
+        uses: actions/checkout@v4
+        with:
+          repository: easydev-org/easy-userland
+          path: easy-userland
 
       - name: Install Rust bare-metal target
         run: |

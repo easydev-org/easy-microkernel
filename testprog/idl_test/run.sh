@@ -13,7 +13,7 @@ mkdir -p "$WORK"
 cp shim_libeasyrt.rs "$WORK/libeasyrt.rs"
 rustc --edition 2021 --crate-type=rlib --crate-name libeasyrt -o "$WORK/libeasyrt.rlib" "$WORK/libeasyrt.rs"
 
-IDLDIR=../../userland/idl
+IDLDIR="${USERLAND:-$PWD/../../easy-userland}/idl"
 fail=0
 for idl in "$IDLDIR"/*.idl; do
   [ -f "$idl" ] || continue
