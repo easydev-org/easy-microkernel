@@ -17,6 +17,7 @@ mod fdt;
 mod gdt;
 mod heap;
 mod idt;
+mod ioapic;
 mod ipc;
 mod object;
 mod paging;
@@ -474,6 +475,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     timer::init(100);
     clock::init(100);
     serial::write_str("[mk]   PIT @100Hz, IRQ0 -> vector 0x20, interrupts enabled\n");
+
+    // IOAPIC: device-IRQ routing for ring-3 drivers (device as a capability). A
+    // driver binds a GSI to a Notification (irq_bind); we route that GSI to
+    // vector 0x40+gsi so the ISR delivers it. Initialised here, after the IDT/
+    // paging are up.
+    ioapic::init();
 
     // The clock page is now mapped read-only in every task address space.
     let ccimg = unsafe {
@@ -2114,9 +2121,18 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             let drv = sched::spawn(img).expect("spawn virtio-input driver");
             let qpage = object::create(object::ObjType::SharedPage).expect("input qpage");
             let evpage = object::create(object::ObjType::SharedPage).expect("input evpage");
+            let cfgpage = object::create(object::ObjType::SharedPage).expect("input cfg page");
+            // Write the device GSI into the config page so the driver can irq_bind it.
+            let gsi = crate::platform::slot_irq(in_slot).unwrap_or(0xFFFF_FFFF);
+            if let Some(f) = object::shared_frame(cfgpage) {
+                unsafe { core::ptr::write_unaligned(f as *mut u64, if gsi == 0xFFFF_FFFF { 0xff } else { gsi as u64 }); }
+            }
+            let notif = object::create_notification().expect("input notif");
             sched::give_device_cap(drv, in_slot).expect("input device cap");
             sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
             sched::give_cap(drv, ObjKind::SharedPage(evpage), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(drv, ObjKind::Notification(notif), Rights::RECV, 0);
+            sched::give_cap(drv, ObjKind::SharedPage(cfgpage), Rights::READ, 0);
             sched::run();
             // The device may not have delivered an event yet (no host input in a
             // headless run); treat INPUT_OK as a bonus, not a hard failure.
@@ -2127,7 +2143,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             serial::write_str(" event=");
             serial::write_u32(ev as u32);
             serial::write_str("\n");
+            let irq_ok = sched::INPUT_IRQ_OK.load(core::sync::atomic::Ordering::SeqCst);
             pass(setup, "ring-3 virtio-input driver configured the device event queue (MMIO+virtqueue)");
+            pass(irq_ok, "virtio-input driver bound its device GSI to a Notification via the IOAPIC (irq-as-capability)");
             if ev {
                 pass(true, "virtio-input driver decoded a real keyboard/pointer event from the device");
             }

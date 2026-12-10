@@ -100,6 +100,201 @@ isr_timer:
     pushq $0x20         /* vector 32 (IRQ0 remapped) */
     jmp isr_common
 
+/* Device IRQ stubs (vectors 0x40..0x5f): virtio-mmio GSIs routed by the IOAPIC.
+ * GSI = vector - 0x40. isr_dispatch delivers the IRQ to a bound Notification. */
+    .global isr_dev40
+isr_dev40:
+    pushq $0            /* fake error code */
+    pushq $64        /* vector */
+    jmp isr_common
+
+    .global isr_dev41
+isr_dev41:
+    pushq $0            /* fake error code */
+    pushq $65        /* vector */
+    jmp isr_common
+
+    .global isr_dev42
+isr_dev42:
+    pushq $0            /* fake error code */
+    pushq $66        /* vector */
+    jmp isr_common
+
+    .global isr_dev43
+isr_dev43:
+    pushq $0            /* fake error code */
+    pushq $67        /* vector */
+    jmp isr_common
+
+    .global isr_dev44
+isr_dev44:
+    pushq $0            /* fake error code */
+    pushq $68        /* vector */
+    jmp isr_common
+
+    .global isr_dev45
+isr_dev45:
+    pushq $0            /* fake error code */
+    pushq $69        /* vector */
+    jmp isr_common
+
+    .global isr_dev46
+isr_dev46:
+    pushq $0            /* fake error code */
+    pushq $70        /* vector */
+    jmp isr_common
+
+    .global isr_dev47
+isr_dev47:
+    pushq $0            /* fake error code */
+    pushq $71        /* vector */
+    jmp isr_common
+
+    .global isr_dev48
+isr_dev48:
+    pushq $0            /* fake error code */
+    pushq $72        /* vector */
+    jmp isr_common
+
+    .global isr_dev49
+isr_dev49:
+    pushq $0            /* fake error code */
+    pushq $73        /* vector */
+    jmp isr_common
+
+    .global isr_dev4a
+isr_dev4a:
+    pushq $0            /* fake error code */
+    pushq $74        /* vector */
+    jmp isr_common
+
+    .global isr_dev4b
+isr_dev4b:
+    pushq $0            /* fake error code */
+    pushq $75        /* vector */
+    jmp isr_common
+
+    .global isr_dev4c
+isr_dev4c:
+    pushq $0            /* fake error code */
+    pushq $76        /* vector */
+    jmp isr_common
+
+    .global isr_dev4d
+isr_dev4d:
+    pushq $0            /* fake error code */
+    pushq $77        /* vector */
+    jmp isr_common
+
+    .global isr_dev4e
+isr_dev4e:
+    pushq $0            /* fake error code */
+    pushq $78        /* vector */
+    jmp isr_common
+
+    .global isr_dev4f
+isr_dev4f:
+    pushq $0            /* fake error code */
+    pushq $79        /* vector */
+    jmp isr_common
+
+    .global isr_dev50
+isr_dev50:
+    pushq $0            /* fake error code */
+    pushq $80        /* vector */
+    jmp isr_common
+
+    .global isr_dev51
+isr_dev51:
+    pushq $0            /* fake error code */
+    pushq $81        /* vector */
+    jmp isr_common
+
+    .global isr_dev52
+isr_dev52:
+    pushq $0            /* fake error code */
+    pushq $82        /* vector */
+    jmp isr_common
+
+    .global isr_dev53
+isr_dev53:
+    pushq $0            /* fake error code */
+    pushq $83        /* vector */
+    jmp isr_common
+
+    .global isr_dev54
+isr_dev54:
+    pushq $0            /* fake error code */
+    pushq $84        /* vector */
+    jmp isr_common
+
+    .global isr_dev55
+isr_dev55:
+    pushq $0            /* fake error code */
+    pushq $85        /* vector */
+    jmp isr_common
+
+    .global isr_dev56
+isr_dev56:
+    pushq $0            /* fake error code */
+    pushq $86        /* vector */
+    jmp isr_common
+
+    .global isr_dev57
+isr_dev57:
+    pushq $0            /* fake error code */
+    pushq $87        /* vector */
+    jmp isr_common
+
+    .global isr_dev58
+isr_dev58:
+    pushq $0            /* fake error code */
+    pushq $88        /* vector */
+    jmp isr_common
+
+    .global isr_dev59
+isr_dev59:
+    pushq $0            /* fake error code */
+    pushq $89        /* vector */
+    jmp isr_common
+
+    .global isr_dev5a
+isr_dev5a:
+    pushq $0            /* fake error code */
+    pushq $90        /* vector */
+    jmp isr_common
+
+    .global isr_dev5b
+isr_dev5b:
+    pushq $0            /* fake error code */
+    pushq $91        /* vector */
+    jmp isr_common
+
+    .global isr_dev5c
+isr_dev5c:
+    pushq $0            /* fake error code */
+    pushq $92        /* vector */
+    jmp isr_common
+
+    .global isr_dev5d
+isr_dev5d:
+    pushq $0            /* fake error code */
+    pushq $93        /* vector */
+    jmp isr_common
+
+    .global isr_dev5e
+isr_dev5e:
+    pushq $0            /* fake error code */
+    pushq $94        /* vector */
+    jmp isr_common
+
+    .global isr_dev5f
+isr_dev5f:
+    pushq $0            /* fake error code */
+    pushq $95        /* vector */
+    jmp isr_common
+
+
 isr_common:
     pushq %rax
     pushq %rbx

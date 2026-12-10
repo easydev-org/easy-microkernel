@@ -188,6 +188,38 @@ extern "C" {
     fn isr_df();
     fn isr_syscall();
     fn isr_timer();
+    fn isr_dev40();
+    fn isr_dev41();
+    fn isr_dev42();
+    fn isr_dev43();
+    fn isr_dev44();
+    fn isr_dev45();
+    fn isr_dev46();
+    fn isr_dev47();
+    fn isr_dev48();
+    fn isr_dev49();
+    fn isr_dev4a();
+    fn isr_dev4b();
+    fn isr_dev4c();
+    fn isr_dev4d();
+    fn isr_dev4e();
+    fn isr_dev4f();
+    fn isr_dev50();
+    fn isr_dev51();
+    fn isr_dev52();
+    fn isr_dev53();
+    fn isr_dev54();
+    fn isr_dev55();
+    fn isr_dev56();
+    fn isr_dev57();
+    fn isr_dev58();
+    fn isr_dev59();
+    fn isr_dev5a();
+    fn isr_dev5b();
+    fn isr_dev5c();
+    fn isr_dev5d();
+    fn isr_dev5e();
+    fn isr_dev5f();
 }
 
 pub fn init() {
@@ -201,6 +233,38 @@ pub fn init() {
         // so kernel syscall code is still never preempted.
         IDT.0[0x80].set(isr_syscall as u64, crate::gdt::KCODE, 0xEF, 0);
         IDT.0[0x20].set(isr_timer as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x40].set(isr_dev40 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x41].set(isr_dev41 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x42].set(isr_dev42 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x43].set(isr_dev43 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x44].set(isr_dev44 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x45].set(isr_dev45 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x46].set(isr_dev46 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x47].set(isr_dev47 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x48].set(isr_dev48 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x49].set(isr_dev49 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4a].set(isr_dev4a as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4b].set(isr_dev4b as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4c].set(isr_dev4c as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4d].set(isr_dev4d as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4e].set(isr_dev4e as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x4f].set(isr_dev4f as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x50].set(isr_dev50 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x51].set(isr_dev51 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x52].set(isr_dev52 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x53].set(isr_dev53 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x54].set(isr_dev54 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x55].set(isr_dev55 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x56].set(isr_dev56 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x57].set(isr_dev57 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x58].set(isr_dev58 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x59].set(isr_dev59 as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5a].set(isr_dev5a as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5b].set(isr_dev5b as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5c].set(isr_dev5c as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5d].set(isr_dev5d as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5e].set(isr_dev5e as u64, crate::gdt::KCODE, 0x8E, 0);
+        IDT.0[0x5f].set(isr_dev5f as u64, crate::gdt::KCODE, 0x8E, 0);
 
         let ist_top = (&raw const IST1 as u64) + 16384;
         core::ptr::write_unaligned((crate::gdt::tss_base() + 36) as *mut u64, ist_top);
@@ -253,6 +317,15 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             // kernel-context preemption here.
             let _ = sched::sc_tick(crate::clock::now());
             sched::preempt(f.cs & 3 == 3);
+        }
+        0x40..=0x5f => {
+            // Device IRQ: GSI = vector - 0x40. Deliver to the Notification a
+            // ring-3 driver bound to this GSI (irq_bind), then EOI the LAPIC.
+            let gsi = (f.vector - 0x40) as u8;
+            if let Some(nid) = crate::object::notification_for_irq(gsi) {
+                sched::notify(nid);
+            }
+            unsafe { crate::smp::lapic_eoi() };
         }
         14 => page_fault(f),
         13 => {
@@ -342,6 +415,10 @@ fn syscall(f: &mut TrapFrame) {
             }
             if f.rdi == 0xC0D0 {
                 sched::INPUT_SETUP_OK.store(true, Ordering::SeqCst);
+            }
+            // virtio-input bound its device IRQ to a Notification via the IOAPIC.
+            if f.rdi == 0xC0D1 {
+                sched::INPUT_IRQ_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD103 {
                 sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
@@ -509,7 +586,15 @@ fn syscall(f: &mut TrapFrame) {
             match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Notification(id) => {
-                        if crate::object::bind_irq(id, irq) { 0 } else { u64::MAX }
+                        if crate::object::bind_irq(id, irq) {
+                            // Route the device GSI to vector 0x40+gsi via the IOAPIC
+                            // so the ISR delivers it to this Notification. GSIs above
+                            // 0x1f don't fit our stub range; ignore those.
+                            if (irq as u32) < 0x20 {
+                                crate::ioapic::route(irq as u32, 0x40u8.wrapping_add(irq));
+                            }
+                            0
+                        } else { u64::MAX }
                     }
                     _ => u64::MAX,
                 },

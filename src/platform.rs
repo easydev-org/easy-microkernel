@@ -28,10 +28,11 @@ pub enum Source {
 struct Slot {
     base: u64,
     size: u64,
+    irq: u32,
 }
 
 const MAX_DISCOVERED: usize = 32;
-static mut SLOTS: [Slot; MAX_DISCOVERED] = [Slot { base: 0, size: 0 }; MAX_DISCOVERED];
+static mut SLOTS: [Slot; MAX_DISCOVERED] = [Slot { base: 0, size: 0, irq: 0xFFFF_FFFF }; MAX_DISCOVERED];
 static mut SLOT_COUNT: usize = 0;
 static mut SOURCE: Source = Source::Fixed;
 
@@ -41,14 +42,14 @@ static mut SOURCE: Source = Source::Fixed;
 /// the source is the device tree.
 pub fn init(dtb: Option<&[u8]>) -> bool {
     if let Some(blob) = dtb {
-        let mut nodes = [fdt::FdtNode { compatible: [0; 32], compat_len: 0, base: 0, size: 0 };
+        let mut nodes = [fdt::FdtNode { compatible: [0; 32], compat_len: 0, base: 0, size: 0, irq: 0xFFFF_FFFF };
                         MAX_DISCOVERED];
         let n = fdt::find_compatible(blob, "virtio,mmio", &mut nodes);
         if n > 0 {
             unsafe {
                 let cnt = n.min(MAX_DISCOVERED);
                 for i in 0..cnt {
-                    SLOTS[i] = Slot { base: nodes[i].base, size: nodes[i].size };
+                    SLOTS[i] = Slot { base: nodes[i].base, size: nodes[i].size, irq: nodes[i].irq };
                 }
                 SLOT_COUNT = cnt;
                 SOURCE = Source::DeviceTree;
@@ -61,7 +62,7 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
     unsafe {
         let cnt = (MMIO_SLOTS as usize).min(MAX_DISCOVERED);
         for i in 0..cnt {
-            SLOTS[i] = Slot { base: MMIO_BASE + (i as u64) * MMIO_STRIDE, size: MMIO_STRIDE };
+            SLOTS[i] = Slot { base: MMIO_BASE + (i as u64) * MMIO_STRIDE, size: MMIO_STRIDE, irq: 0xFFFF_FFFF };
         }
         // Keep the remainder implicit via the fixed path (slot_window handles it).
         SLOT_COUNT = cnt;
@@ -93,6 +94,26 @@ pub fn slot_window(i: u64) -> Option<(u64, u64)> {
     }
     let s = unsafe { SLOTS[i as usize] };
     Some((s.base, s.size))
+}
+
+/// The interrupt line (GSI) for slot `i`, if the platform describes one (device
+/// tree `interrupts` property). Returns None on the fixed x86 fallback.
+pub fn slot_irq(i: u64) -> Option<u32> {
+    let n = slot_count() as u64;
+    if i >= n {
+        return None;
+    }
+    let s = unsafe { SLOTS[i as usize] };
+    if s.irq != 0xFFFF_FFFF {
+        return Some(s.irq);
+    }
+    // Fixed (x86 microvm) source: qemu wires virtio-mmio slot i to GSI == i
+    // (verified: 0xfeb02c00->GSI 22, 0xfeb02e00->GSI 23, and slot i is at
+    // 0xfeb00000 + i*0x200). So the device IRQ line for slot i is i.
+    if source() == Source::Fixed {
+        return Some(i as u32);
+    }
+    None
 }
 
 /// Enumerate the bus to find which slot hosts device id `dev_id`. This is

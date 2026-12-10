@@ -286,6 +286,7 @@ pub static WAYLAND_OK: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 pub static GPU_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static INPUT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static INPUT_SETUP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static INPUT_IRQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Region object id of the Wayland compositor framebuffer, so the GPU driver can
 /// scan out the SAME pixels the compositor composed (end-to-end display link).
 pub static WAYLAND_FB_OBJ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);

@@ -22,6 +22,9 @@ pub struct FdtNode {
     pub base: u64,
     /// reg[0]: size.
     pub size: u64,
+    /// interrupt number (GSI / irq line) from the `interrupts` property, or
+    /// 0xFFFF_FFFF if the node has none.
+    pub irq: u32,
 }
 
 impl FdtNode {
@@ -71,6 +74,7 @@ pub fn find_compatible(dtb: &[u8], want: &str, out: &mut [FdtNode]) -> usize {
     let mut base = 0u64;
     let mut size = 0u64;
     let mut have_reg = false;
+    let mut irq: u32 = 0xFFFF_FFFF;
 
     let mut p = off_struct;
     let end = off_struct + (total - off_struct).min(dtb.len() - off_struct);
@@ -84,6 +88,7 @@ pub fn find_compatible(dtb: &[u8], want: &str, out: &mut [FdtNode]) -> usize {
                 have_reg = false;
                 base = 0;
                 size = 0;
+                irq = 0xFFFF_FFFF;
                 // skip name
                 let mut q = p;
                 while q < end && dtb[q] != 0 {
@@ -108,6 +113,9 @@ pub fn find_compatible(dtb: &[u8], want: &str, out: &mut [FdtNode]) -> usize {
                     let n = plen.min(32);
                     compat[..n].copy_from_slice(&dtb[val..val + n]);
                     compat_len = n;
+                } else if name == b"interrupts" && plen >= 4 {
+                    // virtio-mmio: interrupts = <gsi flags> (be32 cells)
+                    irq = be32(dtb, val);
                 } else if name == b"reg" && plen >= 16 {
                     // 2 cells base + 2 cells size (assume #address-cells=2/#size-cells=2)
                     base = ((be32(dtb, val) as u64) << 32) | be32(dtb, val + 4) as u64;
@@ -119,7 +127,7 @@ pub fn find_compatible(dtb: &[u8], want: &str, out: &mut [FdtNode]) -> usize {
             0x0000_0002 => {
                 // FDT_END_NODE: if this node matched `want` and has a reg, record it.
                 if have_reg && compat_len > 0 {
-                    let mut tmp = FdtNode { compatible: [0; 32], compat_len, base, size };
+                    let mut tmp = FdtNode { compatible: [0; 32], compat_len, base, size, irq };
                     tmp.compatible[..compat_len].copy_from_slice(&compat[..compat_len]);
                     if tmp.compatible_is(want) {
                         out[found] = tmp;

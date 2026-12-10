@@ -78,6 +78,9 @@ pub fn new_kernel_space() -> u64 {
     // The local APIC page lives above 1 GiB; map it supervisor-only so that
     // `this_cpu()` (LAPIC ID read) works under ANY task's CR3 on every core.
     map_page(pml4, 0xfee0_0000, 0xfee0_0000, PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_GLOBAL);
+    // The IOAPIC page (0xfec00000) is likewise accessed from kernel context under
+    // any task's CR3 (e.g. SYS_IRQ_BIND -> ioapic::route). Map it supervisor-only.
+    map_page(pml4, 0xfec0_0000, 0xfec0_0000, PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_GLOBAL);
     pml4
 }
 
