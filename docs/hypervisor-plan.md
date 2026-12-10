@@ -406,3 +406,26 @@ this nested KVM does not reach KVM (no second kvm_nested_vmenter trace) — like
 VMCS-current/launch-state under nesting needs revisiting. Single VM-entry + guest
 execution + exit is proven; a real long-running guest with an exit-dispatch loop is
 the next step.
+
+## MILESTONE: real VMM exit-dispatch loop works (VMRESUME, multi-exit)
+
+Two more root-cause fixes unlocked a true VMM loop:
+
+1. HOST_GS_BASE = 0 bug. On VM-exit hardware loads HOST_GS_BASE. easyos keeps
+   per-CPU state (this_cpu / cur_tid) in the GS base. We had set HOST_GS_BASE=0, so
+   every VM-exit zeroed GS -> the VMM task became "task 0" -> subsequent syscalls
+   miscounted and VMRESUME never fired. Fix: write HOST_GS_BASE/FS_BASE from
+   IA32_GS_BASE/FS_BASE. Now the task context survives VM-exit.
+
+2. VMCS launch_state (offset 8). Under nested KVM the launch is emulated; when we
+   re-VMPTRLD the VMCS, KVM reads launch_state from memory. After a successful
+   VMLAUNCH we write 1 to VMCS offset 8 so the following VMRESUME passes
+   nested_vmx_run's `launch_state == launch` check.
+
+Result (full boot 109 PASS / 0 FAIL, RUST-MK-M1-OK reached):
+  PASS userland VMM ran a guest through an exit-dispatch loop:
+       VM-entry + 3x (CPUID VM-exit -> RIP advance -> VMRESUME) + final exit
+
+The guest executes 3 CPUID instructions across 3 VM-exits; the VMM handles each
+exit, advances GUEST_RIP by 2, and VMRESUMEs — the core loop of a real VMM. This is
+the foundation for running a real OS (load kernel, service its exits, resume).

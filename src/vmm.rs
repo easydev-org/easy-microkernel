@@ -228,8 +228,14 @@ pub fn create() -> Option<u64> {
     vmwrite(VMCS_HOST_CR4, read_cr4());
     // HOST_EFER is required when exit controls "load host IA32_EFER" is set.
     vmwrite(VMCS_HOST_EFER, rdmsr(IA32_EFER));
-    vmwrite(VMCS_HOST_FS_BASE, 0);
-    vmwrite(VMCS_HOST_GS_BASE, 0);
+    // HOST_FS/GS_BASE: on VM-exit hardware loads these. easyos keeps per-CPU state
+    // (this_cpu/cur_tid) in the GS base, so HOST_GS_BASE MUST be the current core's
+    // GS base — setting it to 0 corrupts per-CPU state after every VM-exit (which
+    // manifested as the VMM task becoming 'task 0' and the scheduler stalling).
+    const IA32_GS_BASE: u32 = 0xc000_0101;
+    const IA32_FS_BASE: u32 = 0xc000_0100;
+    vmwrite(VMCS_HOST_GS_BASE, rdmsr(IA32_GS_BASE));
+    vmwrite(VMCS_HOST_FS_BASE, rdmsr(IA32_FS_BASE));
     let (tr_base, tr_sel) = crate::gdt::tss_base_sel();
     vmwrite(VMCS_HOST_TR_BASE, tr_base);
     vmwrite(VMCS_HOST_TR_SEL, tr_sel as u64);
@@ -316,7 +322,16 @@ extern "C" { fn vmx_enter(vcpu: *mut Vcpu) -> u64; }
 pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
+    let was_launched = v.launched != 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    // On a successful entry that VM-exited (r != -1), the VMCS launch-state must
+    // be recorded as "launched" in the VMCS memory (offset 8). Real hardware sets
+    // it on VMLAUNCH, but under nested KVM the launch is emulated — so when we
+    // later VMPTRLD the VMCS again, KVM reads launch_state from memory. Write 1 so a
+    // subsequent VMRESUME passes nested_vmx_run's launch_state check.
+    if r != u64::MAX && !was_launched {
+        unsafe { core::ptr::write_unaligned((v.vmcs_pa + 8) as *mut u32, 1); }
+    }
     if load_vmcs(v) {
         let reason = vmread(VMCS_EXIT_REASON);
         v.last_exit_reason = reason & 0xffff;
