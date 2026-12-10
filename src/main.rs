@@ -923,7 +923,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         if let (Some(s), Some(c)) = (srv, cli) {
             // scanout framebuffer: a 64x64x4 = 16 KiB shared REGION (4 pages). The
             // virtio-gpu driver later scans out this SAME region (end-to-end link).
-            let fb_pages = (64usize * 64 * 4 + 4095) / 4096;
+            let fb_pages = (512usize * 512 * 4 + 4095) / 4096;
             let fb = object::create_region(fb_pages).expect("wayland fb region");
             sched::WAYLAND_FB_OBJ.store(fb, core::sync::atomic::Ordering::SeqCst);
             // compositor maps it (slot 1) and owns it; client never sees it
