@@ -41,6 +41,9 @@ pub enum ObjType {
     /// untyped. First-class: frames are mapped into / unmapped from it through its
     /// capability (SYS_VSPACE_MAP / SYS_VSPACE_UNMAP).
     VSpace,
+    /// A virtualization CPU object (VMX): VMCS + VMXON + bitmaps + host stack.
+    /// The capability is the only authority to run/vmwrite this vCPU.
+    Vcpu,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +167,39 @@ const OBJ_ID_BASE: u64 = 0x1000_0000;
 /// A SharedPage allocates and owns one physical frame here.
 pub fn create(ty: ObjType) -> Option<u64> {
     create_full(ty, 0, 0)
+}
+
+/// Create a Vcpu object (VMX). The kernel-side Vcpu handle is stored in the
+/// object Entry's `mmio_base` (unused for Vcpu); `vcpu_handle(id)` retrieves it.
+pub fn create_vcpu() -> Option<u64> {
+    let h = crate::vmm::create()?;
+    let _bkl = crate::sync::BKL.lock();
+    unsafe {
+        reserve_one_obj();
+        for i in 0..objs().len() {
+            if !(*objs())[i].live {
+                (*objs())[i] = Entry {
+                    live: true, ty: ObjType::Vcpu, frame: 0, mmio_base: h, mmio_len: 0,
+                    pending: 0, waiter: -1, irq: 255, ep_slot: 0, from_untyped: false,
+                    tcb_tid: -1, tcb_entry: 0, tcb_stack: 0, sc_budget: 0, sc_period: 0,
+                };
+                return Some(OBJ_ID_BASE + (i as u64) + 1);
+            }
+        }
+    }
+    None
+}
+
+/// The kernel Vcpu handle behind a Vcpu object id.
+pub fn vcpu_handle(id: u64) -> Option<u64> {
+    match idx(id) {
+        Some(i) => unsafe {
+            if (*objs())[i].live && (*objs())[i].ty == ObjType::Vcpu {
+                Some((*objs())[i].mmio_base)
+            } else { None }
+        },
+        None => None,
+    }
 }
 
 /// Create a notification object; returns its id.

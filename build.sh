@@ -30,6 +30,7 @@ cp "$UL/virtio_gpu_rs_elf.o" "$OUT/virtio_gpu_rs_elf.o"
 cp "$UL/wayland_compositor_rs_elf.o" "$OUT/wayland_compositor_rs_elf.o"
 cp "$UL/wayland_client_rs_elf.o" "$OUT/wayland_client_rs_elf.o"
 cp "$UL/easyfs_rs_elf.o" "$OUT/easyfs_rs_elf.o"
+cp "$UL/vmm_rs_elf.o" "$OUT/vmm_rs_elf.o"
 cp "$UL/hello_rs_elf.o" "$OUT/hello_rs_elf.o"
 cp "$UL/consoleserver_rs_elf.o" "$OUT/consoleserver_rs_elf.o"
 cp "$UL/timerserver_rs_elf.o" "$OUT/timerserver_rs_elf.o"
@@ -163,6 +164,7 @@ rustc \
   -C link-arg="$OUT/fsclient_elf.o" \
   -C link-arg="$OUT/shell_elf.o" \
   -C link-arg="$OUT/blkclient_elf.o" \
+  -C link-arg="$OUT/vmm_rs_elf.o" \
   -C link-arg="$OUT/easyfs_rs_elf.o" \
   -C link-arg="$OUT/fsdisk_elf.o" \
   -C link-arg="$OUT/fsdiskclient_elf.o" \

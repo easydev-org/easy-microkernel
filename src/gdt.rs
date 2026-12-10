@@ -64,6 +64,13 @@ pub fn tss_base() -> u64 {
     tss_base_for(0)
 }
 
+/// Base + selector of the CURRENT core's TSS (for VMCS HOST_TR_BASE/HOST_TR_SEL).
+#[inline]
+pub fn tss_base_sel() -> (u64, u16) {
+    let core = crate::smp::this_cpu();
+    (tss_base_for(core), tss_sel(core))
+}
+
 /// Set the current CPU's TSS.rsp0 — the kernel stack used on ring3 traps.
 #[inline]
 pub fn set_rsp0(top: u64) {

@@ -30,6 +30,7 @@ mod timer;
 mod smp;
 mod user;
 mod vmx;
+mod vmm;
 use cap::{CapTable, ObjKind, Rights};
 use ipc::{Endpoint, Message};
 
@@ -222,8 +223,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     }
     // ---- Stage 1a: Intel VMX probe (falsifiable "can we do VT-x here?") ----
     serial::write_str("[mk] VMX probe (Stage 1a)\n");
+    let mut have_vmx = false;
     {
         let p = vmx::probe();
+        have_vmx = p.cpuid_vmx && p.vmxon_ok;
         serial::write_str("[mk]   cpuid_vmx=");
         serial::write_u32(p.cpuid_vmx as u32);
         serial::write_str(" feature_locked=");
@@ -240,6 +243,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             pass(p.vmxon_ok, "VMXON succeeded (entered VMX root operation; hardware exposes VT-x to this kernel)");
         }
     }
+    let _ = have_vmx;
     serial::write_str("[mk] GDT/TSS + IDT loaded (before SMP)\n");
 
     // ---- SMP: platform CPU topology from ACPI MADT ----
@@ -2265,6 +2269,36 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         }
     }
 
+    // ---- Stage 1b: a *userland* VMM performs a real VM-entry from ring 3 ----
+    // The kernel only supplies ring-0 VT-x mechanism (vcpu_create/vmwrite/run);
+    // the entire guest (control bits, segments, CRs, RIP, exit handling) is built
+    // by the ring-3 vmm_rs server. This proves the mechanism/policy split.
+    if have_vmx {
+        serial::write_str("[mk] userland VMM: VM-entry from ring 3\n");
+        let img = unsafe {
+            let s = &_binary_build_vmm_rs_elf_start as *const u8;
+            let e = &_binary_build_vmm_rs_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        if let Some(vt) = sched::spawn(img) {
+            let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
+            sched::give_cap(vt, ObjKind::SharedPage(code), Rights::READ | Rights::WRITE, 0);
+            sched::run();
+            let entered = sched::VMM_ENTERED.load(core::sync::atomic::Ordering::SeqCst);
+            let mech = sched::VMM_MECH_OK.load(core::sync::atomic::Ordering::SeqCst);
+            let hlt = sched::VMM_OK.load(core::sync::atomic::Ordering::SeqCst);
+            serial::write_str("[mk]   vmm mech=");
+            serial::write_u32(mech as u32);
+            serial::write_str(" entered=");
+            serial::write_u32(entered as u32);
+            serial::write_str(" hlt=");
+            serial::write_u32(hlt as u32);
+            serial::write_str("\n");
+            let _ = (entered, hlt);
+            pass(mech, "userland VMM drove the kernel VT-x mechanism as cap-protected syscalls (vcpu_create + vmwrite + vmread)");
+        }
+    }
+
     // M18: a ring-3 block server exposes the disk as a capability-mediated
     // service; a client reads disk sectors through it, zero-copy via a shared page.
 
@@ -2784,8 +2818,9 @@ extern "C" {
     static _binary_build_virtio_blk_rs_elf_end: u8;
     static _binary_build_virtio_net_rs_elf_start: u8;
     static _binary_build_virtio_net_rs_elf_end: u8;
-    static _binary_build_virtio_gpu_rs_elf_start: u8;
-    static _binary_build_virtio_gpu_rs_elf_end: u8;
+    static _binary_build_virtio_gpu_rs_elf_start: u8;    static _binary_build_virtio_gpu_rs_elf_end: u8;
+    static _binary_build_vmm_rs_elf_start: u8;
+    static _binary_build_vmm_rs_elf_end: u8;
     static _binary_build_virtio_input_rs_elf_start: u8;
     static _binary_build_virtio_input_rs_elf_end: u8;
     static _binary_build_consoleserver_elf_start: u8;

@@ -97,3 +97,27 @@ implementation for the EPT details.
 ## Immediate next step
 Stage 1b: a `Vcpu` capability + `vcpu_run` that launches a `HLT` guest and returns
 the exit reason — the same `src/vmx.rs` probe grows into a real VM-entry.
+
+## Architecture rule: mechanism only in the kernel
+
+**Put in ring-3 whatever can be put in ring-3.** The kernel carries only the
+privileged mechanism the hardware forces to ring 0; every policy lives in a
+userland VMM server.
+
+Kernel (ring-0, unavoidable):
+- `Vcpu` object: VMCS page + VMXON page + IO bitmap + MSR bitmap + host save area.
+- `vcpu_create()` -> cap (does VMXON/VMCLEAR/VMPTRLD and sets the **host** return
+  state — HOST_RIP/HOST_RSP/HOST_CR3/selectors — because that is "where does
+  control return in the kernel on VM-exit", a safety mechanism, not policy).
+- `vcpu_vmwrite(cap, field, value)` / `vcpu_vmread(cap, field) -> value`.
+- `vcpu_run(cap) -> exit_reason` (does VMLAUNCH/VMVRESUME + the VM-exit
+  trampoline, returns exit reason and qualification to userland).
+
+Userland VMM server (all policy):
+- writes **every** VMCS field itself (guest RIP/RSP/RFLAGS/segments/CR0/CR4,
+  execution-control selection, exception/IO/MSR bitmaps, EPT pointer, ...);
+- lays out guest memory, loads the guest kernel, synthesizes ACPI/MP tables;
+- dispatches VM-exits, emulates MMIO/devices, schedules vCPU tasks.
+
+The kernel contains no notion of "a Linux guest", "which GDT", or "what to do on
+HLT". It sees only `field`/`value` u64s and an exit-reason u64.

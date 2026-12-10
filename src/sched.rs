@@ -293,7 +293,11 @@ pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::A
 pub static WAYLAND_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static GPU_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static INPUT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-pub static INPUT_SETUP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// A userland VMM performed a real VM-entry from ring 3 (VM-exit HLT observed).
+pub static VMM_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The userland VMM at least performed a VM-entry attempt (didn't fail to launch).
+pub static VMM_ENTERED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static VMM_MECH_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);pub static INPUT_SETUP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static INPUT_IRQ_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Region object id of the Wayland compositor framebuffer, so the GPU driver can
 /// scan out the SAME pixels the compositor composed (end-to-end display link).

@@ -57,6 +57,8 @@ pub enum ObjKind {
     SchedContext(u64),
     /// A virtual address space (seL4 VSpace) — a page-table root.
     VSpace(u64),
+    /// A VMX vCPU object (VMCS + supporting pages); capability = authority to run.
+    Vcpu(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +84,7 @@ impl ObjKind {
             ObjKind::Tcb(x) => x == id,
             ObjKind::SchedContext(x) => x == id,
             ObjKind::VSpace(x) => x == id,
+            ObjKind::Vcpu(x) => x == id,
             ObjKind::Frame(_) | ObjKind::ClockPage | ObjKind::Empty => false,
         }
     }

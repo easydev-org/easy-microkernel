@@ -125,6 +125,13 @@ pub const SYS_RECV: u64 = 11;
 pub const SYS_SENDV: u64 = 55; // send a word array: (ep, u64* words, count) -> 0
 pub const SYS_RECVV: u64 = 56; // recv into a word array: (ep, u64* out, count) -> nwords
 pub const SYS_RECVV_NB: u64 = 103; // NON-BLOCKING recv into a word array: (ep, out, count) -> nwords (0 if none)
+// ---- Virtualization mechanism (ring-0 VT-x primitives; policy lives in userland) ----
+pub const SYS_VCPU_CREATE: u64 = 104; // create a Vcpu object -> cap slot (u64::MAX on fail)
+pub const SYS_VCPU_VMWRITE: u64 = 105; // (cap slot, field, value) -> 0 / u64::MAX
+pub const SYS_VCPU_VMREAD: u64 = 106;  // (cap slot, field) -> value / u64::MAX
+pub const SYS_VCPU_RUN: u64 = 107;     // (cap slot) -> exit reason / u64::MAX
+pub const SYS_VCPU_EXITINFO: u64 = 108; // (cap slot, which) -> exit qual(0) or reason(1)
+pub const SYS_VCPU_CAPMSR: u64 = 109;   // (cap slot, msr) -> value (read-only VMX capability MSR)
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
@@ -420,6 +427,19 @@ fn syscall(f: &mut TrapFrame) {
             // virtio-input bound its device IRQ to a Notification via the IOAPIC.
             if f.rdi == 0xC0D1 {
                 sched::INPUT_IRQ_OK.store(true, Ordering::SeqCst);
+            }
+            // Userland VMM: 0xDE01 = VM-entry happened, 0xDE02|reason<<16 = the
+            // observed VM-exit reason (low 16 bits). HLT exit reason == 12.
+            if f.rdi == 0xDE01 {
+                sched::VMM_ENTERED.store(true, Ordering::SeqCst);
+            }
+            // 0xDE20 = userland VMM wrote all VMCS fields through the kernel
+            // mechanism (vcpu_create + vmwrite) — the mechanism/policy split works.
+            if f.rdi == 0xDE20 {
+                sched::VMM_MECH_OK.store(true, Ordering::SeqCst);
+            }
+            if (f.rdi & 0xffff) == 0xDE02 && ((f.rdi >> 16) & 0xffff) == 12 {
+                sched::VMM_OK.store(true, Ordering::SeqCst);
             }
             if f.rdi == 0xD103 {
                 sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
@@ -881,6 +901,7 @@ fn syscall(f: &mut TrapFrame) {
                         crate::object::ObjType::Tcb => crate::cap::ObjKind::Tcb(id),
                         crate::object::ObjType::SchedContext => crate::cap::ObjKind::SchedContext(id),
                         crate::object::ObjType::VSpace => crate::cap::ObjKind::VSpace(id),
+                        crate::object::ObjType::Vcpu => crate::cap::ObjKind::Vcpu(id),
                     };
                     match unsafe { sched::task_mut_ref(tid).caps.mint(kind, rights, 0) } {
                         Some(slot) => {
@@ -1101,7 +1122,8 @@ fn syscall(f: &mut TrapFrame) {
                     | crate::cap::ObjKind::Frame(x)
                     | crate::cap::ObjKind::Tcb(x)
                     | crate::cap::ObjKind::SchedContext(x)
-                    | crate::cap::ObjKind::VSpace(x) => x,
+                    | crate::cap::ObjKind::VSpace(x)
+                    | crate::cap::ObjKind::Vcpu(x) => x,
                     _ => u64::MAX,
                 },
                 None => u64::MAX,
@@ -1396,13 +1418,102 @@ fn syscall(f: &mut TrapFrame) {
                 }
             }
         }
+        SYS_VCPU_CREATE => {
+            // Pure mechanism: build a Vcpu object (VMXON/VMPTRLD + host return
+            // state). All guest policy is the caller's job via vmwrite below.
+            match crate::object::create_vcpu() {
+                Some(id) => {
+                    match unsafe { sched::task_mut_ref(tid).caps.mint(
+                        crate::cap::ObjKind::Vcpu(id),
+                        crate::cap::Rights::READ | crate::cap::Rights::WRITE, 0) } {
+                        Some(slot) => slot as u64,
+                        None => u64::MAX,
+                    }
+                }
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_VMWRITE => {
+            let slot = f.rdi as usize;
+            let field = f.rsi as u32;
+            let val = f.rdx;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) if crate::vmm::vmwrite_field(h, field, val) => 0,
+                        _ => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_VMREAD => {
+            let slot = f.rdi as usize;
+            let field = f.rsi as u32;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => crate::vmm::vmread_field(h, field).unwrap_or(u64::MAX),
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_RUN => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => crate::vmm::run(h).unwrap_or(u64::MAX),
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_EXITINFO => {
+            let slot = f.rdi as usize;
+            let which = f.rsi;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => if which == 1 {
+                            crate::vmm::exit_reason(h).unwrap_or(u64::MAX)
+                        } else {
+                            crate::vmm::exit_qual(h).unwrap_or(u64::MAX)
+                        },
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_CAPMSR => {
+            // Read-only VMX capability MSRs (IA32_VMX_*). These encode which
+            // control bits the CPU supports; the userland VMM needs them to pick
+            // valid execution controls. Pure read mechanism — no policy.
+            let slot = f.rdi as usize;
+            let msr = f.rsi as u32;
+            let is_cap = matches!(msr, 0x480..=0x48d | 0x48e | 0x48f | 0x490 | 0x485 | 0x486 | 0x487 | 0x488 | 0x489 | 0x48b);
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) if is_cap => match c.kind {
+                    crate::cap::ObjKind::Vcpu(_) => crate::vmm::cap_msr(msr),
+                    _ => u64::MAX,
+                },
+                _ => u64::MAX,
+            }
+        }
         n => {
             serial::write_str("[mk]   unknown syscall ");
             serial::write_u32(n as u32);
             serial::write_str("\n");
             u64::MAX
-        }
-    };
+        }    };
     f.rax = ret;
 }
 
