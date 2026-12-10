@@ -294,6 +294,9 @@ pub fn create() -> Option<u64> {
     let (tr_base, tr_sel) = crate::gdt::tss_base_sel();
     vmwrite(VMCS_HOST_TR_BASE, tr_base);
     vmwrite(VMCS_HOST_TR_SEL, tr_sel as u64);
+    // Host LDTR: no LDT (selector 0, base 0) — must be a valid/consistent host state.
+    vmwrite(0x0c08, 0); // VMCS_HOST_LDTR_SEL
+    vmwrite(0x6c06, 0); // VMCS_HOST_LDTR_BASE
     vmwrite(VMCS_HOST_CS_SEL, crate::gdt::KCODE as u64);
     vmwrite(VMCS_HOST_SS_SEL, crate::gdt::KDATA as u64);
     vmwrite(VMCS_HOST_DS_SEL, crate::gdt::KDATA as u64);
