@@ -92,7 +92,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pmm::init(start_info);
     // Carve a boot untyped pool (root-task memory) for kernel-internal image
     // regions, so boot allocation is untyped-backed rather than ad-hoc.
-    object::init_boot_untyped(4096); // 16 MiB (room for a 1080p scanout region)
+    object::init_boot_untyped(24576); // 96 MiB pool (guest RAM for a Linux bzImage + scanout)
     pmm::report();
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");
@@ -2666,7 +2666,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // region's physical base (region_phys) — EPT tables must be at known
             // physical addresses. This is all policy; the kernel just hands over
             // memory and the EPT stays a userland artifact.
-            let rgn = object::create_region(4096).expect("vmm region (16MB)");
+            let rgn = object::create_region(16384).expect("vmm region (64MB guest RAM)");
             sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
             // Also a plain shared page for simple bring-up.
             let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
