@@ -733,3 +733,21 @@ pref_address/relocatable_kernel/e820 experiments did not move it; loading the st
 at 0x6000000 makes the decompressor produce nothing). Next: relocate the compressed
 input above the output region (e.g. patch the 32-bit decompressor's input pointer,
 or provide a valid bounce buffer) so output no longer overwrites the input.
+
+## Correction: the 0x1151800 code IS the real 64-bit decompressor stub
+The bzImage layout is: setup (0..pm) | startup_32 32-bit stub (pm..pm+0x2cc) |
+zstd-compressed kernel (pm+0x2cc .. file tail-237960) | 64-bit decompressor stub
+(last 237960 bytes, uncompressed real code). startup_32 does `lea 0x1051800(%ebx),%eax;
+jmp *%eax` with ebx=0x100000 -> lands exactly at the 64-bit stub (guest 0x1151800,
+file 0x1056800). So this kernel decompresses via a 64-bit self-decompressor:
+  xor eax,eax; lea bss; rep stos; call __decompress(0x1172310);
+  call parse_elf(0x116f0f0); mov ebp,esi; jmp *eax
+My earlier claim that this was "compressed-data noise" was WRONG; it is real code.
+The decompressed OUTPUT is the flat vmlinux binary (starts 66 90 0f ae e8 ... =
+startup_64), NOT an ELF file (7f454c46) -- so an ELF-magic scan is the wrong check.
+The floor-patch experiment (output->0x3000000) did not place the image at 0x3000000
+(sample read zeros there), and RIP 0x7420d18 executing was the 32-bit stage's own
+relocated scratch (s->ebx+0x1051800 region), so it was not the real kernel.
+Conclusion: reliably booting requires correctly relocating the compressed input
+relative to this 64-bit self-decompressor's output base -- which needs the exact
+misc.c/extract_kernel behavior for this kernel version, not blind patching.
