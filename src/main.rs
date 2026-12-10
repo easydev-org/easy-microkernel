@@ -2713,6 +2713,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // (0x4457ff8..0x5457ff8) OVERLAPS output (0x1000000..0x54c3000).
                 // Bump the lea displacement to 0x2186000 -> dest 0x54c6000..0x6552000
                 // (above output, within 256MB). Instruction bytes 48 8d bb <imm32>.
+                const TRY_SUB_PATCH: bool = false; // sub -8: ebx=out_end+8 so copy starts at out_end
+                if TRY_SUB_PATCH { unsafe {
+                    let off = 0x23cusize; // guest 0x10023c: 81 eb <imm32>  (sub imm,%ebx)
+                    let want = [0x81u8, 0xeb, 0x00, 0x70, 0x0f, 0x01];
+                    let mut m = true;
+                    for k in 0..6 { if *dst.add(off + k) != want[k] { m = false; break; } }
+                    if m {
+                        let imm: [u8;4] = 0xfffffff8u32.to_le_bytes(); // sub -8
+                        core::ptr::copy_nonoverlapping(imm.as_ptr(), dst.add(off + 2), 4);
+                        serial::write_str("[mk]   patched startup_64 sub -> -8 (ebx=out_end+8)\n");
+                    } else {
+                        serial::write_str("[mk]   WARN sub pattern mismatch\n");
+                    }
+                } }
                 const TRY_RDI_PATCH: bool = false; // dest shift moves into stack/other regions
                 if TRY_RDI_PATCH { unsafe {
                     let off = 0x29ausize; // guest 0x10029a - load_gpa(0x100000)
