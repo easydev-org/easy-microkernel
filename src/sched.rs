@@ -2009,7 +2009,7 @@ pub fn map_region_with_rights(tid: usize, id: u64, rights: Rights) -> Option<u64
     if cr3 == 0 {
         return None;
     }
-    let va = crate::user::REGION_VA_BASE + (id & 0xffff) * 0x1_0000;
+    let va = crate::user::REGION_VA_BASE + (id & 0xffff) * 0x100_0000; // 16 MiB stride per region (fits a 1080p fb)
     let pages = (len as usize + crate::paging::PAGE as usize - 1) / crate::paging::PAGE as usize;
     let mut flags = crate::paging::PTE_PRESENT | crate::paging::PTE_USER;
     if rights.contains(Rights::WRITE) {

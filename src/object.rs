@@ -277,7 +277,7 @@ pub fn notification_for_irq(irq: u8) -> Option<u64> {
 /// Create an untyped memory region of `pages` frames (seL4-style); returns its id.
 /// The holder can carve frames out of it with `untyped_retype_frame`.
 pub fn create_untyped(pages: usize) -> Option<u64> {
-    if pages == 0 || pages > 256 {
+    if pages == 0 || pages > 4096 {
         return None;
     }
     let base = pmm::alloc_contiguous(pages)?;
@@ -751,7 +751,7 @@ fn clear_untyped_bits_for(frame: u64, pages: usize) {
 
 /// Create a contiguous shared region of `pages` frames; returns its id.
 pub fn create_region(pages: usize) -> Option<u64> {
-    if pages == 0 || pages > 256 {
+    if pages == 0 || pages > 4096 {
         return None;
     }
     // Prefer carving from the boot untyped pool (root-task style). If it is
