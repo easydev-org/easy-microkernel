@@ -581,3 +581,25 @@ concrete prerequisites for loading and starting a real Linux bzImage. Remaining 
 full Linux: >16 MiB RAM (kernel needs more), load the 17 MiB bzImage + boot_params,
 and let Linux's own startup_32 set up paging/64-bit and run. That is the larger
 remaining engineering step (region cap and image-loading path).
+
+## Linux bzImage loaded and its decompressor EXECUTES in the guest (real Linux code runs)
+
+Embedded a real 17 MB Linux bzImage (vmlinuz-7.0.0) into the kernel and staged its
+protected-mode payload to guest GPA 0x100000, built a boot_params zero-page at 0x90000
+(setup_header copied + 2-entry e820), set guest ESI=boot_params (via a new VCPU_SETESI
+mechanism + asm that loads RSI at VMLAUNCH), entered 32-bit protected mode at
+code32_start=0x100000.
+
+Result: the guest image at 0x100000 is the genuine Linux 32-bit decompressor
+(beginning `fc fa ...` = cld; cli; ...). ftrace shows the L3 guest ran and VM-exited:
+  kvm_nested_vmexit_inject: reason: HLT
+i.e. real Linux decompressor code executed; it reached an HLT path (its own early
+error/halt path) after 1 exit — because the boot-protocol environment (boot_params
+completeness, memory map, where the compressed payload/relocation pointers point) is
+not yet fully correct. This is genuine Linux code executing in our guest now; the
+remaining work is completing the boot protocol so the decompressor proceeds to
+uncompress + jump to the 64-bit kernel.
+
+Progress: VM-entry of the real Linux image + its first instructions + ESI=boot_params
+plumbing all work. Next: fix boot_params (e820/ramdisk/cmdline/header consistency) and
+the decompressor's expected memory layout so it decompresses instead of halting.

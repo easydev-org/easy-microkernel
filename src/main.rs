@@ -2667,9 +2667,66 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // physical addresses. This is all policy; the kernel just hands over
             // memory and the EPT stays a userland artifact.
             let rgn = object::create_region(16384).expect("vmm region (64MB guest RAM)");
+            let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
+            // Stage a Linux bzImage into guest RAM for the VMM to boot.
+            let bz_s = unsafe { &_binary_testprog_bzImage_bin_start as *const u8 };
+            let bz_e = unsafe { &_binary_testprog_bzImage_bin_end as *const u8 };
+            let bz_len = bz_e as usize - bz_s as usize;
+            if let Some(frame) = object::region_info(rgn).map(|(f, _)| f) {
+                let base = frame as *mut u8; // region is identity-mapped low memory
+                // bzImage protected-mode payload lives at file offset (setup_sects+1)*512;
+                // place the whole file at 0x100000 (kernel lives at 0x100000 after the stub,
+                // and the boot protocol copies setup zones itself). Simplest correct: copy
+                // bytes [512*(setup_sects+1) .. ] (the vmlinux+stub at code32_start) to 0x100000.
+                let mut setup_sects = 0usize;
+                if bz_len > 0x1f2 { setup_sects = unsafe { *bz_s.add(0x1f1) } as usize; }
+                let pm_off = (setup_sects + 1) * 512;
+                let pm_len = bz_len.saturating_sub(pm_off);
+                serial::write_str("[mk]   staging bzImage: len=");
+                serial::write_u32(bz_len as u32);
+                serial::write_str(" setup_sects=");
+                serial::write_u32(setup_sects as u32);
+                serial::write_str(" pm_off=");
+                serial::write_u32(pm_off as u32);
+                serial::write_str(" pm_len=");
+                serial::write_u32(pm_len as u32);
+                serial::write_str("\n");
+                let dst = unsafe { base.add(0x100000) };
+                unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x3F00000 - 0x100000)) };
+                // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
+                // minimal e820. Linux reads setup_header from boot_params for several fields.
+                let bp = unsafe { base.add(0x90000) };
+                unsafe {
+                    core::ptr::write_bytes(bp, 0, 4096);
+                    // copy setup_header (from bzImage +0x1f1 .. 0x200+) into boot_params+0x1f1
+                    core::ptr::copy_nonoverlapping(bz_s.add(0x1f1), bp.add(0x1f1), 0x80);
+                    // e820_entries at boot_params offset 0x1e8 (u8), e820 table at 0x2d0
+                    *bp.add(0x1e8) = 2;
+                    // entry0: [0, 0x9fc00) usable (type 1)  -> base 0, size 0x9fc00
+                    let e0 = bp.add(0x2d0);
+                    core::ptr::write_unaligned(e0 as *mut u64, 0);
+                    core::ptr::write_unaligned(e0.add(8) as *mut u64, 0x9fc00);
+                    core::ptr::write_unaligned(e0.add(16) as *mut u32, 1);
+                    // entry1: [0x100000, 64MB) usable
+                    let e1 = bp.add(0x2d0 + 20);
+                    core::ptr::write_unaligned(e1 as *mut u64, 0x100000);
+                    core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x3F00000 - 0x100000);
+                    core::ptr::write_unaligned(e1.add(16) as *mut u32, 1);
+                }
+                // Signal the VMM to boot Linux: mark via the code page (first byte 'L').
+                if let Some(cf) = object::shared_frame(code) {
+                    unsafe { core::ptr::write_volatile(cf as *mut u8, b'L'); }
+                }
+                // stash boot_params address + image entry in the code page header
+                if let Some(cf) = object::shared_frame(code) {
+                    unsafe {
+                        core::ptr::write_unaligned((cf as *mut u8).add(8) as *mut u64, 0x90000); // boot_params
+                        core::ptr::write_unaligned((cf as *mut u8).add(16) as *mut u64, 0x100000); // entry
+                    }
+                }
+            }
             sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
             // Also a plain shared page for simple bring-up.
-            let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
             sched::give_cap(vt, ObjKind::SharedPage(code), Rights::READ | Rights::WRITE, 0);
             sched::run();
             let entered = sched::VMM_ENTERED.load(core::sync::atomic::Ordering::SeqCst);
@@ -2696,6 +2753,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 }
 
 extern "C" {
+    static _binary_testprog_bzImage_bin_start: u8;
+    static _binary_testprog_bzImage_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
     static _binary_build_hello_elf_end: u8;
     static _binary_build_dynprog_elf_start: u8;

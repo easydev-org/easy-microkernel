@@ -117,11 +117,12 @@ pub struct Vcpu {
     pub msr_bitmap_pa: u64,
     pub host_stack_pa: u64,
     pub live: u64,
+    pub guest_esi: u64, // value loaded into guest RSI at VMLAUNCH (Linux boot_params ptr)
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -265,7 +266,7 @@ pub fn create() -> Option<u64> {
                     last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
-                    host_stack_pa, live: 1,
+                    host_stack_pa, live: 1, guest_esi: 0,
                 };
                 return Some(i as u64);
             }
@@ -323,6 +324,10 @@ pub fn io_qual(id: u64) -> Option<u64> {
 pub fn set_launched(id: u64, launched: bool) {
     if let Some(v) = vcpu(id) { v.launched = launched as u64; }
 }
+/// Set the value loaded into the guest RSI at VMLAUNCH (for Linux boot_params ptr).
+pub fn set_guest_esi(id: u64, esi: u64) {
+    if let Some(v) = vcpu(id) { v.guest_esi = esi; }
+}
 
 extern "C" { fn vmx_enter(vcpu: *mut Vcpu) -> u64; }
 
@@ -367,6 +372,7 @@ vmx_enter:
     test eax, eax
     jnz 1f
     mov byte ptr [rdi + 16], 1
+    mov rsi, [rdi + 96]       /* guest RSI = boot_params ptr (Linux boot protocol) */
     vmlaunch
     jmp 2f
 1:

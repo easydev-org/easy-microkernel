@@ -132,6 +132,7 @@ pub const SYS_VCPU_VMREAD: u64 = 106;  // (cap slot, field) -> value / u64::MAX
 pub const SYS_VCPU_RUN: u64 = 107;     // (cap slot) -> exit reason / u64::MAX
 pub const SYS_VCPU_EXITINFO: u64 = 108; // (cap slot, which) -> exit qual(0) or reason(1)
 pub const SYS_VCPU_CAPMSR: u64 = 109;   // (cap slot, msr) -> value (read-only VMX capability MSR)
+pub const SYS_VCPU_SETESI: u64 = 110;  // (cap slot, value) -> 0; sets guest RSI loaded at VMLAUNCH
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
@@ -1522,8 +1523,7 @@ fn syscall(f: &mut TrapFrame) {
                 None => u64::MAX,
             }
         }
-        SYS_VCPU_CAPMSR => {
-            // Read-only VMX capability MSRs (IA32_VMX_*). These encode which
+        SYS_VCPU_CAPMSR => {            // Read-only VMX capability MSRs (IA32_VMX_*). These encode which
             // control bits the CPU supports; the userland VMM needs them to pick
             // valid execution controls. Pure read mechanism — no policy.
             let slot = f.rdi as usize;
@@ -1535,6 +1535,19 @@ fn syscall(f: &mut TrapFrame) {
                     _ => u64::MAX,
                 },
                 _ => u64::MAX,
+            }
+        }
+        SYS_VCPU_SETESI => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => { crate::vmm::set_guest_esi(h, f.rsi); 0 }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
             }
         }
         n => {
