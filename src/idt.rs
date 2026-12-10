@@ -1496,6 +1496,7 @@ fn syscall(f: &mut TrapFrame) {
                             let opt = crate::vmm::run(h);
                             if opt.is_none() { crate::serial::write_str("[mk]   RUN: run()=None\n"); }
                             let r = opt.unwrap_or(u64::MAX);
+
                             if (r & 0xffff) == 10 && !sched::VMM_OK.load(core::sync::atomic::Ordering::Relaxed) {
                                 sched::VMM_OK.store(true, core::sync::atomic::Ordering::SeqCst);
                                 crate::serial::write_str("[mk]   PASS userland VMM ran a guest: VM-entry + guest CPUID + VM-exit (reason 10) end to end\n");
