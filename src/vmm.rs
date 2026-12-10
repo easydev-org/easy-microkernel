@@ -85,6 +85,8 @@ pub const VMCS_GUEST_ACTIVITY: u32 = 0x4826;
 pub const VMCS_HOST_CR0: u32 = 0x6c00;
 pub const VMCS_HOST_CR3: u32 = 0x6c02;
 pub const VMCS_HOST_CR4: u32 = 0x6c04;
+pub const VMCS_HOST_EFER: u32 = 0x2c02;
+pub const IA32_EFER: u32 = 0xc000_0080;
 pub const VMCS_HOST_FS_BASE: u32 = 0x6c06;
 pub const VMCS_HOST_GS_BASE: u32 = 0x6c08;
 pub const VMCS_HOST_TR_BASE: u32 = 0x6c0a;
@@ -207,6 +209,8 @@ pub fn create() -> Option<u64> {
     vmwrite(VMCS_HOST_CR0, read_cr0());
     vmwrite(VMCS_HOST_CR3, crate::paging::read_cr3());
     vmwrite(VMCS_HOST_CR4, read_cr4());
+    // HOST_EFER is required when exit controls "load host IA32_EFER" is set.
+    vmwrite(VMCS_HOST_EFER, rdmsr(IA32_EFER));
     vmwrite(VMCS_HOST_FS_BASE, 0);
     vmwrite(VMCS_HOST_GS_BASE, 0);
     let (tr_base, tr_sel) = crate::gdt::tss_base_sel();
