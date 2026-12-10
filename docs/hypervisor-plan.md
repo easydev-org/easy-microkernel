@@ -248,3 +248,26 @@ runs a nested (L2) VM. If it SUCCEEDS, single-level nested KVM works on this hos
 => our easyos VM-entry failure is OUR bug (missing VMCS fields), not an environment
 limit — continue hunting fields. If it FAILS, the host disallows nested VMX => the
 roadblock is environmental.
+
+## DECISIVE A/B: nested KVM in a guest WORKS here -> our bug (not environment)
+
+Built an inner-guest test: boot a minimal Linux (kernel 7.0.0 + initramfs with the
+kvm/kvm-intel/irqbypass modules loaded via finit_module) under the pod's qemu
+-enable-kvm -cpu host,+vmx. Inside that L1 guest, run the standalone KVM harness
+(KVM_SET_CPUID2 + KVM_SET_SREGS + KVM_RUN) to start an L2 64-bit HLT guest.
+
+RESULT: **SUCCESS — nested (L2) 64-bit guest entered + HLT**.
+=> Single-level nested KVM (guest-in-guest, exactly easyos's topology) WORKS on this
+   bare-metal host. Therefore easyos's reason 33 is OUR bug (a VMCS field), NOT an
+   environment limit. (Earlier "environment ceiling" notes are superseded.)
+
+Working inner-KVM sregs dump (ground truth to match):
+  CR0=0x80000021 (PE|NE|PG — note bit5 NE, required by VMX)
+  CR4=0x20 (PAE)  EFER=0x500 (LME|LMA)
+  TR base=0 limit=0x67 AR=0x8b sel=0x18
+  CS ar=0xa09b  DS/ES/SS ar=0xc093  FS/GS sel=0x10 ar=0xc093 present
+
+Landed field fixes toward matching it: CR0=0x80000021 (added NE), GUEST_TR_BASE=0,
+FS/GS selector=0x10 + present AR, GUEST_IA32_PAT default. reason 33 persists, so
+one more guest-state field still mismatches — next: exhaustive field diff against
+the inner KVM's successful setup.
