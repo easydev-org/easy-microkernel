@@ -2706,16 +2706,24 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     // relocates consistently (otherwise it builds page tables at the
                     // wrong physical base and hangs).
                     core::ptr::write_unaligned(bp.add(0x214) as *mut u32, load_gpa as u32);
+                    // Provide a valid heap for the decompressor's malloc (used to relocate
+                    // the compressed input out of the way of the output). heap_end_ptr is
+                    // an offset from the protected-mode kernel base (load_gpa). Put the
+                    // heap top at load_gpa+init_size so it's above the 72MiB output area.
+                    let init_size = {
+                        let b = |i: usize| unsafe { *bz_s.add(i) } as u32;
+                        b(0x260) | (b(0x261)<<8) | (b(0x262)<<16) | (b(0x263)<<24)
+                    };
+                    core::ptr::write_unaligned(bp.add(0x224) as *mut u32, init_size);
                     
-                    // e820_entries at boot_params offset 0x1e8 (u8), e820 table at 0x2d0
+                    // e820: [1MiB, 255MiB) usable. (The decompressor places its
+                    // output at ~0x1000000 regardless of e820; see notes on the
+                    // input/output overlap frontier.)
                     *bp.add(0x1e8) = 2;
-                    // entry0: [0, 0x9fc00) usable (type 1)  -> base 0, size 0x9fc00
                     let e0 = bp.add(0x2d0);
                     core::ptr::write_unaligned(e0 as *mut u64, 0);
-                    core::ptr::write_unaligned(e0.add(8) as *mut u64, 0x9fc00);
+                    core::ptr::write_unaligned(e0.add(8) as *mut u64, 0x9f000);
                     core::ptr::write_unaligned(e0.add(16) as *mut u32, 1);
-                    // entry1: [0x100000, 0x7F00000) usable (~127MB; EPT tables
-                    // occupy the top 0x100000 of the 128MB region, reserved).
                     let e1 = bp.add(0x2d0 + 20);
                     core::ptr::write_unaligned(e1 as *mut u64, 0x100000);
                     core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x0FF00000 - 0x100000);

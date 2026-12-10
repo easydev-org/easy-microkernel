@@ -716,3 +716,20 @@ This is decisive progress and proves full Linux boot is reachable under this nes
 (the blocker was our unhandled CPUID/MSR, now emulated; not an environment limit).
 Next: exception/interrupt injection so the fault at 0x1172608 is delivered instead of
 triple-faulting.
+
+
+## Linux decompression frontier (precise): output/input overlap at 0x1000000
+Guest memory dump after the halt proves decompression PARTIALLY works: output at
+GPA 0x1000000 starts with the ELF magic 7f454c46 and the first ~16 MiB match the
+offline vmlinux. But 16..48 MiB are zero and 56..64 MiB are garbage, whereas the
+real vmlinux has data there. Root cause (confirmed by memory comparison): the
+decompressor writes its output at LOAD_PHYSICAL_ADDR 0x1000000, which OVERLAPS the
+compressed input tail (input sits at 0x100000..0x1151A22). As zstd writes the low
+16..17 MiB of output it clobbers the still-needed tail of the compressed stream, so
+the last part decompresses from corrupt data -> 'ZSTD-compressed data is corrupt'
+-> 'System halted'. This is the in-place overlap Linux normally avoids via
+choose_random_location, but here output is pinned at 0x1000000 (relocatable kernel;
+pref_address/relocatable_kernel/e820 experiments did not move it; loading the stub
+at 0x6000000 makes the decompressor produce nothing). Next: relocate the compressed
+input above the output region (e.g. patch the 32-bit decompressor's input pointer,
+or provide a valid bounce buffer) so output no longer overwrites the input.
