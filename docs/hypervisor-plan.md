@@ -463,3 +463,19 @@ Proves the guest executes arbitrary control flow (loops/branches), not just
 straight-line instructions — the execution model a real OS/kernel relies on.
 Next: a multi-instruction payload loaded from the VMM (not hardcoded bytes), then
 a minimal 64-bit kernel image + ACPI/devices toward a Linux '-kernel' guest.
+
+## MILESTONE: VM<->VMM data channel (guest consumes VMM-provided input)
+
+VMM places input in guest memory (count=10 at GPA 0xA000, ints 10,20,...,100 at
+0xA008..). Guest code loops over that data, summing it (=550), stores the result at
+0x9000, and CPUID-exits. VMM reads 550 back and verifies.
+
+  PASS userland VMM ran a real guest program: guest consumed VMM-provided input
+       (sum of 10,20,...,100=550) via a loop and the VMM verified the result —
+       a real VM<->VMM data channel
+
+This is the bidirectional data flow a real driver/OS uses: the VMM populates guest
+memory, the guest reads and processes it, and the VMM observes the result. Combined
+with the earlier milestones (entry/exec/control-flow/memory/exit/resume), the VMM can
+now load a payload into guest memory and drive a guest that reads it and acts —
+the shape needed to load and run a real kernel image.
