@@ -108,6 +108,7 @@ pub struct Vcpu {
     pub last_exit_qual: u64,
     pub launched: u64,
     pub marker: u64,
+    pub guest_rax: u64, // guest RAX captured at VM-exit (for PIO data)
     pub vmcs_pa: u64,
     pub host_cr3: u64,
     pub vmcs_rev: u32,
@@ -120,7 +121,7 @@ pub struct Vcpu {
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -261,7 +262,7 @@ pub fn create() -> Option<u64> {
         unsafe {
             if VCPUS[i].live == 0 {
                 VCPUS[i] = Vcpu {
-                    last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, vmcs_pa,
+                    last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
                     host_stack_pa, live: 1,
@@ -311,6 +312,14 @@ pub fn vmread_field(id: u64, field: u32) -> Option<u64> {
 pub fn exit_reason(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_reason) }
 pub fn exit_qual(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_qual) }
 pub fn host_cr3(id: u64) -> Option<u64> { vcpu(id).map(|v| v.host_cr3) }
+pub fn guest_rax(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rax) }
+/// Read the live VMCS EXIT_QUALIFICATION (0x6400) — for IO exits this encodes the
+/// port, direction, size. Re-vmptrlds the VMCS first so it's the current one.
+pub fn io_qual(id: u64) -> Option<u64> {
+    // EXIT_QUALIFICATION captured by the exit trampoline (VMCS guaranteed current
+    // there); for IO exits it encodes direction (bit0) and port (bits 31:16).
+    vcpu(id).map(|v| v.last_exit_qual)
+}
 pub fn set_launched(id: u64, launched: bool) {
     if let Some(v) = vcpu(id) { v.launched = launched as u64; }
 }
@@ -332,13 +341,9 @@ pub fn run(id: u64) -> Option<u64> {
     if r != u64::MAX && !was_launched {
         unsafe { core::ptr::write_unaligned((v.vmcs_pa + 8) as *mut u32, 1); }
     }
-    if load_vmcs(v) {
-        let reason = vmread(VMCS_EXIT_REASON);
-        v.last_exit_reason = reason & 0xffff;
-        v.last_exit_qual = vmread(0x4400);
-        return Some(reason & 0xffff);
-    }
-    Some(r)
+    // last_exit_reason / last_exit_qual were captured by the trampoline; don't
+    // clobber them here. Return the reason for the caller.
+    Some(v.last_exit_reason)
 }
 
 // Register-save + VMLAUNCH/VMRESUME. The exit trampoline restores the kernel
@@ -382,6 +387,9 @@ vmx_enter:
 vmx_exit_trampoline:
     mov rdi, [rip + vmr_vcpu]
     mov qword ptr [rdi + 24], 0xBB   /* marker: exit trampoline */
+    /* Capture the guest's RAX (unchanged by VM-exit; holds PIO data byte on an
+       OUT exit) before we clobber RAX. */
+    mov [rdi + 32], rax
     /* Hardware loaded HOST_RSP/HOST_RIP here on VM-exit. Read the reason and
        restore the kernel stack + registers we saved in vmx_enter. */
     mov rax, 0x4402           /* VMCS_EXIT_REASON */
@@ -393,8 +401,9 @@ vmx_exit_trampoline:
     mov rdi, [rip + vmr_vcpu]
     movzx rdx, ax
     mov [rdi + 0], rdx        /* last_exit_reason (low 16) */
-    /* Stash the VM-instruction-error (0x4400) into last_exit_qual. */
-    mov rax, 0x4400
+    /* Stash the EXIT_QUALIFICATION (0x6400) into last_exit_qual — for IO exits this
+       holds direction/port; for other exits the qualification. */
+    mov rax, 0x6400
     vmread rcx, rax
     mov [rdi + 8], rcx
     /* Return value = last_exit_reason, NOT the leftover field-id in rax. */

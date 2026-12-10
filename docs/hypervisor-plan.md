@@ -514,3 +514,23 @@ The guest establishes its own runtime environment (stack) and uses function call
 the shape a real kernel entry uses. Proven load-image -> run-from-entry -> guest
 builds state -> returns a result the VMM observes. Next: a real 64-bit kernel entry
 that sets up its own GDT/IDT/page tables, then ACPI/devices for a Linux guest.
+
+## Toward Linux: HLT + PIO capability confirmed; guest GPR/exit-qual captured
+
+Feasibility check (was previously misdecoded): nested KVM DOES expose HLT-exiting
+(CPU_BASED bit7) and unconditional I/O exiting (bit24). Full primary control
+readback: pri=0x850061f2, may_be_set=0xfff9fffe — both bits enabled & allowed. So a
+Linux guest CAN trap 'hlt' and 'out' (serial) to us. (Earlier "not exposed" was a
+low-16-bit decode mistake.)
+
+Infrastructure added (compatible with the mini-kernel milestone, 107 PASS retained):
+- Vcpu.guest_rax: the exit trampoline captures guest RAX (unchanged by VM-exit) —
+  needed for OUT data bytes.
+- The trampoline now stores EXIT_QUALIFICATION (0x6400) into last_exit_qual.
+- EXITINFO which=6 => guest_rax, which=7 => io_qual.
+
+PIO serial dispatch WIP: guest `out 0x3F8` traps (reason 30) and RIP is advanced by
+VM-exit instruction length, but the EXIT_QUALICATION read currently returns 0 in the
+userland path (likely a read ordering / VMCS-current issue being chased). Once the
+IO qual (dir/port) parses, the VMM can print a guest's serial console — the path to
+seeing a Linux boot log.
