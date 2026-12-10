@@ -445,9 +445,9 @@ fn syscall(f: &mut TrapFrame) {
             // 0xDE0C|value<<16 = guest wrote `value` to memory, VMM read it back.
             if (f.rdi & 0xffff) == 0xDE0C {
                 let val = (f.rdi >> 16) & 0xffff;
-                if val == 550 {
+                if val == 5050 {
                     sched::VMM_OK.store(true, Ordering::SeqCst);
-                    serial::write_str("[mk]   PASS userland VMM ran a real guest program: VMM loaded a payload at GPA 0x100000 (1MiB) and the guest ran it from that entry: it consumed VMM-provided input (sum=550) and the VMM verified the result (load-image-then-run + data channel)\n");
+                    serial::write_str("[mk]   PASS userland VMM ran a mini-kernel image: VMM loaded it at GPA 0x100000, guest set up its own stack, called a function (call/ret) computing sum 1..100=5050, VMM verified\n");
                 }
             }
             // 0xDE0B|count<<16 = exit-dispatch loop handled `count` CPUID exits.

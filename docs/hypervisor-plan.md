@@ -496,3 +496,21 @@ kernel image in guest physical memory and starts the guest at its entry. Region
 grown to 4 MiB, EPT maps it, guest page tables cover the 1 MiB window.
 Next: build a minimal 64-bit "kernel" image (own entry, sets up its own state) to
 load here, and/or add the ACPI + device scaffolding a Linux -kernel guest needs.
+
+## MILESTONE: VMM loads and runs a real mini-kernel image (own stack + call/ret)
+
+The guest program is a real 64-bit assembly image (assembled with gcc/objcopy, 36
+bytes) loaded by the VMM at GPA 0x100000:
+    mov rsp,0x200000 ; call compute ; mov [0x9000],eax ; cpuid ; hlt
+  compute: xor eax,eax ; mov ecx,100 ; L: add eax,ecx ; dec ecx ; jnz L ; ret
+It sets up its own stack, performs a real function call/return, computes 1..100 =
+5050, stores it, CPUID-exits. VMM verifies 5050.
+
+  PASS userland VMM ran a mini-kernel image: VMM loaded it at GPA 0x100000, guest
+       set up its own stack, called a function (call/ret) computing sum 1..100=5050,
+       VMM verified
+
+The guest establishes its own runtime environment (stack) and uses function calls —
+the shape a real kernel entry uses. Proven load-image -> run-from-entry -> guest
+builds state -> returns a result the VMM observes. Next: a real 64-bit kernel entry
+that sets up its own GDT/IDT/page tables, then ACPI/devices for a Linux guest.
