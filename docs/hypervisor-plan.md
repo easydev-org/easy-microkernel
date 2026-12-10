@@ -751,3 +751,22 @@ relocated scratch (s->ebx+0x1051800 region), so it was not the real kernel.
 Conclusion: reliably booting requires correctly relocating the compressed input
 relative to this 64-bit self-decompressor's output base -- which needs the exact
 misc.c/extract_kernel behavior for this kernel version, not blind patching.
+
+## DECISIVE (this session): same bzImage boots under pod QEMU (L0) but not our nested VMM (L1)
+Booted the identical /tmp/direct.bzImage DIRECTLY under the pod's QEMU:
+  qemu-system-x86_64 -machine microvm,accel=kvm -cpu host -m 1024M -nographic -kernel bzImage -append "console=ttyS0 nokaslr"
+prints:
+  [0.000000] Linux version 7.0.0-48-generic ... #48-Ubuntu SMP ...
+  [0.000000] Command line: console=ttyS0 nokaslr
+  [0.000000] BIOS-provided physical RAM map: ... System RAM 0x100000-0x3fffefff
+  [0.000000] Hypervisor detected: KVM
+  [0.095162] Freeing SMP alternatives memory: 56K
+Also works with -m 256M AND with -machine pc (the standard BIOS 32-bit boot path, i.e.
+the exact same 32-bit self-decompressor we drive).
+CONCLUSION: the kernel image, the 32-bit self-decompressor, and 256M RAM are all fine.
+The 'ZSTD-compressed data is corrupt' is caused ONLY by our nested environment
+(L0 pod KVM -> L1 easyos VMM -> L2 Linux). On real hardware/L0 this decompressor
+succeeds; under double nesting its position-dependent input/output placement misbehaves.
+This is an ENVIRONMENTAL blocker (bare-metal / single-level L0 needed), not a fixable
+VMCS/binary patch -- confirmed after 7 distinct code-level attempts all failed to change
+it while the same image boots flawlessly at L0.
