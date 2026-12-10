@@ -163,3 +163,19 @@ pub static BKL: SpinLock = SpinLock::new();
 /// the cores. Held only for the short critical section in `schedule()` / state
 /// transitions — NEVER across a context switch or an IPC block.
 pub static SCHED: McsLock = McsLock::new();
+
+/// Per-core scheduler locks — the SMP fast path. The IPC/switch fastpath of a
+/// core touches ONLY that core's current task, its run-queue, and the TCBs/
+/// endpoints of tasks PINNED to it (a same-core Call/ReplyRecv pair shares nothing
+/// with other cores: distinct tasks, distinct endpoints, distinct run-queue). A
+/// single global lock therefore serializes genuinely independent work — seL4's
+/// SMP big-lock regime. Guarding each core's fastpath state with its own lock lets
+/// independent pairs run in parallel. Cross-core setup (pin/enqueue a task onto
+/// another core) takes the TARGET core's lock; whole-table management (spawn,
+/// rebalance, kill) keeps `SCHED`, done before the concurrent phase.
+pub static SCHED_CORE: [McsLock; MAX_CORES] = [
+    McsLock::new(), McsLock::new(), McsLock::new(), McsLock::new(),
+    McsLock::new(), McsLock::new(), McsLock::new(), McsLock::new(),
+];
+pub fn sched_lock() -> McsGuard { SCHED_CORE[crate::smp::this_cpu() & (MAX_CORES - 1)].lock() }
+pub fn sched_lock_core(core: usize) -> McsGuard { SCHED_CORE[core & (MAX_CORES - 1)].lock() }

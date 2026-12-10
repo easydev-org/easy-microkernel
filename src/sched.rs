@@ -442,12 +442,35 @@ pub fn cur_tid() -> usize {
 /// `cpu == 0xFF` means "pooled": leave it off any core queue; the BSP's
 /// balancing (`rebalance`) will place it on an idle AP.
 pub fn set_pref_cpu(tid: usize, cpu: u8) {
-    let _l = crate::sync::SCHED.lock();
-    rq_remove_locked(tid);
-    let t = task_mut(tid);
-    t.pref_cpu = cpu;
-    if cpu != 0xFF && t.state == ST_RUNNABLE {
-        rq_push_locked(cpu as usize, tid);
+    // Move the task between per-core run-queues using each queue's OWN lock (a
+    // running/pinned task lives on exactly one core's queue; each queue is guarded
+    // by its core's lock now, not the global SCHED). Removals/pushes are sequential
+    // (never nested) so no two-lock ordering is needed.
+    let old = task(tid).pref_cpu;
+    if old != 0xFF {
+        let oc = old as usize;
+        let _l = crate::sync::sched_lock_core(oc);
+        rq_remove_from_locked(oc, tid);
+    }
+    task_mut(tid).pref_cpu = cpu;
+    if cpu != 0xFF && task(tid).state == ST_RUNNABLE {
+        let nc = cpu as usize;
+        let _l = crate::sync::sched_lock_core(nc);
+        rq_push_locked(nc, tid);
+    }
+}
+
+/// Remove `tid` from ONE core's ready queue. Caller holds that core's lock.
+fn rq_remove_from_locked(core: usize, tid: usize) {
+    let c = core & (MAX_CORES - 1);
+    unsafe {
+        let mut w = 0usize;
+        let len = RQ_LEN[c].0;
+        for r in 0..len {
+            if RQ[c][r] != tid { RQ[c][w] = RQ[c][r]; w += 1; }
+        }
+        RQ_LEN[c].0 = w;
+        RQ_ATOMIC[c].0.store(w, Ordering::Release);
     }
 }
 
@@ -728,7 +751,7 @@ fn switch_prep_locked(next: usize, keep_prev: bool) -> Option<SwitchSet> {
 /// Returns after `next` later yields/blocks/exits and this task is rescheduled.
 fn switch_to(next: usize, keep_prev: bool) {
     let switch = {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         switch_prep_locked(next, keep_prev)
     };
     if let Some((old_slot, new_rsp, old_fpu, new_fpu, meta)) = switch {
@@ -746,7 +769,7 @@ pub fn schedule() {
     let c = me & (MAX_CORES - 1);
     let mut switch: Option<(*mut u64, u64, *mut u8, *const u8, SwitchMeta)> = None;
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         let prev = cur();
         // The running task was popped when it was last chosen. If it is still
         // RUNNABLE — a voluntary yield, or a timer preemption (state untouched) —
@@ -822,11 +845,13 @@ fn dequeue_from_eps_locked(tid: usize) {
 
 pub fn kill_current() -> ! {
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         let c = cur();
         if c != 0 {
             TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
-            dequeue_from_eps_locked(c);
+            // `c` is RUNNING (we are it), so it is on NO endpoint queue — a blocked
+            // task is the only kind enqueued. Skipping the all-endpoints scan avoids
+            // mutating other cores' endpoint queues under this core's lock.
             task_mut(c).state = ST_DEAD;
         }
     }
@@ -1270,7 +1295,7 @@ pub fn send_words(tid: usize, idx: u64, msg: Msg) {
     msg.badge = ep_cap_badge(tid, idx);
     let mut switch = None;
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         let e = ep(idx);
         if let Some(rid) = e.receivers.pop() {
             // FASTPATH: a receiver is already blocked. Deliver the message and
@@ -1317,7 +1342,7 @@ pub fn recv_words(tid: usize, idx: u64, nwords: usize) -> u64 {
         kill_current();
     }
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         let e = ep(idx);
         if let Some(sid) = e.senders.pop() {
             // FASTPATH: a sender is already queued; take its message inline (no
@@ -1369,7 +1394,7 @@ pub fn reply(tid: usize, word: u64) -> bool {
     let mut target: i16 = -1;
     let mut rep_ep: u64 = 0;
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         let t = task_mut(tid);
         target = t.pending_reply_to;
         rep_ep = t.pending_reply_ep;
@@ -1416,7 +1441,7 @@ pub fn reply_recv(tid: usize, recv_ep: u64, word: u64, nwords: usize) -> u64 {
     let mut m = Msg::one(word);
     let mut switch = None;
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         // 1) Deliver the reply to the caller of the last Call (if any), direct.
         let t = task_mut(tid);
         let target = t.pending_reply_to;
@@ -1497,7 +1522,7 @@ pub fn call_expect(tid: usize, send_ep: u64, reply_ep: u64, msg: Msg, reply_word
     msg.reply_ep = reply_ep;
     let mut fastpath_to: Option<usize> = None;
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         // Pre-register as the reply receiver before sending, so the server's
         // reply (which may happen immediately) finds us queued and can hand off
         // to us directly without blocking. `reply_words` bounds the reply length.
@@ -1602,10 +1627,12 @@ pub fn exit_with(code: i64) -> ! {
         AP_USER_OK.store(true, Ordering::SeqCst);
     }
     {
-        let _l = crate::sync::SCHED.lock();
+        let _l = crate::sync::sched_lock();
         if c != 0 {
             TASKS_EXITED.fetch_add(1, Ordering::SeqCst);
-            dequeue_from_eps_locked(c);
+            // `c` is RUNNING (we are it): on no endpoint queue, so skip the
+            // all-endpoints scan (it would mutate other cores' endpoint queues
+            // under this core's lock).
             task_mut(c).exit_code = code;
             task_mut(c).state = ST_DEAD;
             let p = task(c).parent;
