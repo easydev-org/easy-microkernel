@@ -52,6 +52,7 @@ jobs:
           sleep 0.7
           timeout 600 qemu-system-x86_64 \
             -machine microvm,accel=$ACCEL -cpu host -smp 4 -m 256M -nographic -no-reboot \
+            -global virtio-mmio.force-legacy=false \
             -serial mon:stdio -kernel build/kernel.elf \
             -drive id=hd0,file=disk.img,if=none,format=raw \
             -device virtio-blk-device,drive=hd0 \

@@ -13,6 +13,8 @@ echo "[build] building embedded test server ELF"
 ./userland/build.sh >/dev/null
 cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
 cp userland/build/virtio_input_rs_elf.o "$OUT/virtio_input_rs_elf.o"
+cp userland/build/virtio_blk_rs_elf.o "$OUT/virtio_blk_rs_elf.o"
+cp userland/build/virtio_net_rs_elf.o "$OUT/virtio_net_rs_elf.o"
 cp userland/build/virtio_gpu_rs_elf.o "$OUT/virtio_gpu_rs_elf.o"
 cp userland/build/wayland_compositor_rs_elf.o "$OUT/wayland_compositor_rs_elf.o"
 cp userland/build/wayland_client_rs_elf.o "$OUT/wayland_client_rs_elf.o"
@@ -73,7 +75,6 @@ cp testprog/build/fswrite_elf.o "$OUT/fswrite_elf.o"
 cp testprog/build/fswriteclient_elf.o "$OUT/fswriteclient_elf.o"
 cp testprog/build/shell2_elf.o "$OUT/shell2_elf.o"
 cp testprog/build/netclient_elf.o "$OUT/netclient_elf.o"
-cp testprog/build/netdriver_elf.o "$OUT/netdriver_elf.o"
 cp testprog/build/p1child_elf.o "$OUT/p1child_elf.o"
 cp testprog/build/p1init_elf.o "$OUT/p1init_elf.o"
 cp testprog/build/p2notif_elf.o "$OUT/p2notif_elf.o"
@@ -83,7 +84,6 @@ cp testprog/build/p3child_elf.o "$OUT/p3child_elf.o"
 cp testprog/build/apworker_elf.o "$OUT/apworker_elf.o"
 cp testprog/build/fputest_elf.o "$OUT/fputest_elf.o"
 for x in ipcsendA ipcsendB ipcsendC ipcqueue ipcbench ipcbench_srv callbench callbench_srv syscallbench syscallbench_srv switchbench switchbench_peer pingfast replyrecvbench replyrecvbench_srv mcbench sysbench yieldbench yieldbench_peer membench posixserver posixbench consoleserver consoleclient timerserver timerclient soakinit badtask init svc; do cp testprog/build/${x}_elf.o "$OUT/${x}_elf.o"; done
-cp testprog/build/blkdriver_elf.o "$OUT/blkdriver_elf.o"
 cp testprog/build/blkdrvclient_elf.o "$OUT/blkdrvclient_elf.o"
 
 echo "[build] assembling (embedded via global_asm!)"
@@ -100,6 +100,8 @@ rustc \
   -C link-arg="-zmax-page-size=0x1000" \
   -C link-arg="$OUT/hello_elf.o" \
   -C link-arg="$OUT/virtio_input_rs_elf.o" \
+  -C link-arg="$OUT/virtio_blk_rs_elf.o" \
+  -C link-arg="$OUT/virtio_net_rs_elf.o" \
   -C link-arg="$OUT/virtio_gpu_rs_elf.o" \
   -C link-arg="$OUT/wayland_compositor_rs_elf.o" \
   -C link-arg="$OUT/wayland_client_rs_elf.o" \
@@ -160,7 +162,6 @@ rustc \
   -C link-arg="$OUT/fswriteclient_elf.o" \
   -C link-arg="$OUT/shell2_elf.o" \
   -C link-arg="$OUT/netclient_elf.o" \
-  -C link-arg="$OUT/netdriver_elf.o" \
   -C link-arg="$OUT/p1child_elf.o" \
   -C link-arg="$OUT/p1init_elf.o" \
   -C link-arg="$OUT/p2notif_elf.o" \
@@ -199,7 +200,6 @@ rustc \
   -C link-arg="$OUT/badtask_elf.o" \
   -C link-arg="$OUT/init_elf.o" \
   -C link-arg="$OUT/svc_elf.o" \
-  -C link-arg="$OUT/blkdriver_elf.o" \
   -C link-arg="$OUT/blkdrvclient_elf.o" \
   -o "$OUT/kernel.elf" \
   src/main.rs

@@ -22,6 +22,7 @@ run_one() {
   sleep 0.5
   timeout 150 qemu-system-x86_64 \
     -machine microvm,accel=kvm -cpu host -smp 4 \
+    -global virtio-mmio.force-legacy=false \
     -m 256M -nographic -no-reboot \
     -drive id=hd0,file="$disk",if=none,format=raw \
     -device virtio-blk-device,drive=hd0 \

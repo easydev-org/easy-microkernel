@@ -96,6 +96,7 @@ pub extern "C" fn _start() -> ! {
         Some(b) => b,
         None => { e::log(0xC0FF | (1 << 16)); e::exit(1); }
     };
+    e::log(0xC0ED | ((rd(base, 0x008) as u64 & 0xff) << 16) | (((base as u64 >> 9) & 0x7ff) << 24)); // devid + base>>9
     let qphys = e::shared_phys(qslot);
     let qva = match e::map_shared(qslot) {
         Some(v) => v,

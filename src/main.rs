@@ -2058,8 +2058,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("[mk] M29: ring-3 virtio-blk driver (device as a capability)\n");
     {
         let drv_img = unsafe {
-            let s = &_binary_build_blkdriver_elf_start as *const u8;
-            let e = &_binary_build_blkdriver_elf_end as *const u8;
+            let s = &_binary_build_virtio_blk_rs_elf_start as *const u8;
+            let e = &_binary_build_virtio_blk_rs_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let cli_img = unsafe {
@@ -2504,8 +2504,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     serial::write_str("[mk] M27/M28: ring-3 virtio-net driver (device as a capability)\n");
     {
         let drv_img = unsafe {
-            let s = &_binary_build_netdriver_elf_start as *const u8;
-            let e = &_binary_build_netdriver_elf_end as *const u8;
+            let s = &_binary_build_virtio_net_rs_elf_start as *const u8;
+            let e = &_binary_build_virtio_net_rs_elf_end as *const u8;
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         let nc_img = unsafe {
@@ -2525,11 +2525,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         sched::give_cap(drv, ObjKind::SharedPage(rxq), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(drv, ObjKind::SharedPage(txq), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(drv, ObjKind::SharedPage(rxbuf), Rights::READ | Rights::WRITE, 0);
-        // slots 5,6,7 unused (pads so data lands at slot 8)
-        sched::give_cap(drv, ObjKind::Endpoint(0), Rights::READ, 0); // pad 5
-        sched::give_cap(drv, ObjKind::Endpoint(1), Rights::READ, 0); // pad 6
-        sched::give_cap(drv, ObjKind::Endpoint(2), Rights::READ, 0); // pad 7
-        sched::give_cap(drv, ObjKind::SharedPage(data), Rights::READ | Rights::WRITE, 0); // 8
+        // Rust driver discovers SharedPage by kind+order (rxq,txq,rxbuf,data).
+        sched::give_cap(drv, ObjKind::SharedPage(data), Rights::READ | Rights::WRITE, 0);
         sched::give_cap(drv, ObjKind::Endpoint(80), Rights::RECV, 0); // 9
         sched::give_cap(drv, ObjKind::Endpoint(81), Rights::SEND, 0); // 10
         // client: slot1=data page, slot2=ep80 SEND, slot3=ep81 RECV.
@@ -2694,8 +2691,6 @@ extern "C" {
     static _binary_build_netserver_elf_end: u8;
     static _binary_build_netclient_elf_start: u8;
     static _binary_build_netclient_elf_end: u8;
-    static _binary_build_netdriver_elf_start: u8;
-    static _binary_build_netdriver_elf_end: u8;
     static _binary_build_p1child_elf_start: u8;
     static _binary_build_p1child_elf_end: u8;
     static _binary_build_p1init_elf_start: u8;
@@ -2762,6 +2757,10 @@ extern "C" {
     static _binary_build_wayland_compositor_rs_elf_end: u8;
     static _binary_build_wayland_client_rs_elf_start: u8;
     static _binary_build_wayland_client_rs_elf_end: u8;
+    static _binary_build_virtio_blk_rs_elf_start: u8;
+    static _binary_build_virtio_blk_rs_elf_end: u8;
+    static _binary_build_virtio_net_rs_elf_start: u8;
+    static _binary_build_virtio_net_rs_elf_end: u8;
     static _binary_build_virtio_gpu_rs_elf_start: u8;
     static _binary_build_virtio_gpu_rs_elf_end: u8;
     static _binary_build_virtio_input_rs_elf_start: u8;
@@ -2840,8 +2839,6 @@ extern "C" {
     static _binary_build_vspacetest_rs_elf_end: u8;
     static _binary_build_svc_elf_start: u8;
     static _binary_build_svc_elf_end: u8;
-    static _binary_build_blkdriver_elf_start: u8;
-    static _binary_build_blkdriver_elf_end: u8;
     static _binary_build_blkdrvclient_elf_start: u8;
     static _binary_build_blkdrvclient_elf_end: u8;
 }
@@ -2913,8 +2910,8 @@ fn build_test_dtb() -> [u8; 512] {
 
 fn spawn_blkdriver() -> Option<u64> {
     let drv_img = unsafe {
-        let s = &_binary_build_blkdriver_elf_start as *const u8;
-        let e = &_binary_build_blkdriver_elf_end as *const u8;
+        let s = &_binary_build_virtio_blk_rs_elf_start as *const u8;
+        let e = &_binary_build_virtio_blk_rs_elf_end as *const u8;
         core::slice::from_raw_parts(s, e as usize - s as usize)
     };
     let drv = sched::spawn(drv_img)?;
