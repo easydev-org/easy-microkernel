@@ -175,6 +175,22 @@ pub fn cap_msr(msr: u32) -> u64 {
 /// Generic MSR read (mechanism): host rdmsr. The userland VMM uses this to emulate
 /// guest RDMSR policy. Ring-0 only, so it lives in the kernel; it is a pure
 /// primitive with no policy attached.
+/// Mark an I/O port as trapped (bit=1) or passed (bit=0) in the VMCS I/O bitmap.
+/// Bitmap A covers ports 0..0x7FFF, B covers 0x8000..0xFFFF; one bit per byte-port.
+pub fn trap_io(id: u64, port: u16, trap: bool) {
+    if let Some(v) = vcpu(id) {
+        let (base, off) = if port < 0x8000 {
+            (v.io_bitmap_pa, (port as u64) / 8)
+        } else {
+            (v.io_bitmap_pa + 4096, ((port as u64) - 0x8000) / 8)
+        };
+        let bit = 1u8 << ((port as u64) & 7);
+        unsafe {
+            let p = (base + off) as *mut u8;
+            if trap { *p |= bit; } else { *p &= !bit; }
+        }
+    }
+}
 pub fn msr_read(msr: u32) -> u64 { rdmsr(msr) }
 /// Generic MSR write (mechanism): host wrmsr.
 pub fn msr_write(msr: u32, val: u64) { wrmsr(msr, val) }
@@ -224,7 +240,10 @@ pub fn create() -> Option<u64> {
     let msr_pa = crate::pmm::alloc_frame()?;
     let host_stack_pa = crate::pmm::alloc_contiguous(HOST_STACK_SIZE / 4096)?;
     unsafe {
-        core::ptr::write_bytes(io_pa as *mut u8, 0xff, 8192);
+        // I/O bitmap: 0 = pass-through (no exit), 1 = trap. Start all-pass so serial
+        // (0x3f8) and other ports are forwarded by KVM to the host. The VMM sets specific
+        // trap bits (e.g. RTC 0x70/0x71) via vcpu_trap_io.
+        core::ptr::write_bytes(io_pa as *mut u8, 0x00, 8192);
         core::ptr::write_bytes(msr_pa as *mut u8, 0xff, 4096);
     }
     crate::serial::write_str("[vmm] create: vmclear\n");

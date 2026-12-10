@@ -136,6 +136,7 @@ pub const SYS_VCPU_SETESI: u64 = 110;  // (cap slot, value) -> 0; sets guest RSI
 pub const SYS_VCPU_GETGPR: u64 = 111;  // (cap slot, gpr_idx) -> guest GPR value captured at exit
 pub const SYS_VCPU_SETGPR: u64 = 112;  // (cap slot, gpr_idx, value) -> 0; sets guest GPR loaded at next entry
 pub const SYS_MSR: u64 = 113;           // (write?, msr, value) -> old/0; generic host MSR rd/wr mechanism
+pub const SYS_VCPU_TRAPIO: u64 = 114;   // (cap slot, port, trap?) -> 0; set I/O-port intercept bit
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
@@ -1569,6 +1570,21 @@ fn syscall(f: &mut TrapFrame) {
                     _ => u64::MAX,
                 },
                 _ => u64::MAX,
+            }
+        }
+        SYS_VCPU_TRAPIO => {
+            let slot = f.rdi as usize;
+            let port = f.rsi as u16;
+            let trap = f.rdx != 0;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => { crate::vmm::trap_io(h, port, trap); 0 }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
             }
         }
         SYS_MSR => {
