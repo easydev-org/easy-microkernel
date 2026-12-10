@@ -28,12 +28,17 @@ echo "[userland] building libeasyrt rlib"
 rustc "${COMMON[@]}" --crate-type=rlib --crate-name libeasyrt \
   -o "$OUT/libeasyrt.rlib" libeasyrt/src/lib.rs
 
+echo "[userland] building wayland protocol rlib (no_std)"
+rustc "${COMMON[@]}" --crate-type=rlib --crate-name wayland \
+  -o "$OUT/libwayland.rlib" wayland/src/lib.rs
+
 # Build each program in <dir>/src/main.rs
 for d in */; do
   [ -f "$d/src/main.rs" ] || continue
   name="${d%/}"
   echo "[userland] building $name"
   rustc "${COMMON[@]}" --extern libeasyrt="$OUT/libeasyrt.rlib" \
+    --extern wayland="$OUT/libwayland.rlib" \
     -C link-arg=-nostdlib \
     -C link-arg=-static \
     -C link-arg=-no-pie \

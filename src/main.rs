@@ -899,6 +899,37 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             pass(true, "ring-3 *Rust* console server printed a client string over capability IPC");
         }
     }
+    // Ring-3 Wayland compositor: a real compositor server speaks the standard
+    // Wayland wire protocol (get_registry/bind/create_surface/create_pool/
+    // create_buffer/attach/damage/commit), composites the committed surface into a
+    // shared scanout framebuffer, and reports a frame. Client + compositor over
+    // capability IPC; no libwayland, no POSIX.
+    {
+        let comp = unsafe { core::slice::from_raw_parts(
+            &_binary_build_wayland_compositor_rs_elf_start as *const u8,
+            &_binary_build_wayland_compositor_rs_elf_end as *const u8 as usize - &_binary_build_wayland_compositor_rs_elf_start as *const u8 as usize) };
+        let wcli = unsafe { core::slice::from_raw_parts(
+            &_binary_build_wayland_client_rs_elf_start as *const u8,
+            &_binary_build_wayland_client_rs_elf_end as *const u8 as usize - &_binary_build_wayland_client_rs_elf_start as *const u8 as usize) };
+        let srv = sched::spawn(comp);
+        let cli = sched::spawn(wcli);
+        if let (Some(s), Some(c)) = (srv, cli) {
+            // scanout framebuffer: one 4 KiB shared page (32x32x4 bytes)
+            let fb = object::create(object::ObjType::SharedPage).expect("wayland fb page");
+            // compositor maps it (slot 1) and owns it; client never sees it
+            sched::give_cap(s, ObjKind::SharedPage(fb), Rights::READ | Rights::WRITE, 0);
+            // client connection endpoint: compositor RECVs, client SENDs
+            sched::give_cap(s, ObjKind::Endpoint(100), Rights::RECV, 0);
+            sched::give_cap(c, ObjKind::Endpoint(100), Rights::SEND, 0);
+            sched::run();
+            pass(
+                sched::WAYLAND_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "ring-3 Wayland compositor decoded wire protocol, composited a frame over capability IPC",
+            );
+        } else {
+            pass(false, "ring-3 Wayland compositor boot test (spawn failed)");
+        }
+    }
     // Ring-3 timer server: IRQ0 bound to a Notification, tick accounting in user
     // space; client reads a zero-copy shared counter and confirms via IPC.
     {
@@ -2513,6 +2544,10 @@ extern "C" {
     static _binary_build_posixbench_elf_end: u8;
     static _binary_build_consoleserver_rs_elf_start: u8;
     static _binary_build_consoleserver_rs_elf_end: u8;
+    static _binary_build_wayland_compositor_rs_elf_start: u8;
+    static _binary_build_wayland_compositor_rs_elf_end: u8;
+    static _binary_build_wayland_client_rs_elf_start: u8;
+    static _binary_build_wayland_client_rs_elf_end: u8;
     static _binary_build_consoleserver_elf_start: u8;
     static _binary_build_consoleserver_elf_end: u8;
     static _binary_build_consoleclient_elf_start: u8;
