@@ -352,8 +352,12 @@ vmx_exit_trampoline:
     mov rdi, [rip + vmr_vcpu]
     movzx rdx, ax
     mov [rdi + 0], rdx        /* last_exit_reason (low 16) */
-    /* Also stash full reason (with bit31) in last_exit_qual slot temporarily. */
-    mov [rdi + 8], rax
+    /* Stash the VM-instruction-error (0x4400) into last_exit_qual. */
+    mov rax, 0x4400
+    vmread rcx, rax
+    mov [rdi + 8], rcx
+    /* Return value = last_exit_reason, NOT the leftover field-id in rax. */
+    movzx rax, dx
     mov rsp, [rip + vmr_save_rsp]
 3:
     pop r15
