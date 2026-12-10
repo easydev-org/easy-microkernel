@@ -2713,7 +2713,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // (0x4457ff8..0x5457ff8) OVERLAPS output (0x1000000..0x54c3000).
                 // Bump the lea displacement to 0x2186000 -> dest 0x54c6000..0x6552000
                 // (above output, within 256MB). Instruction bytes 48 8d bb <imm32>.
-                const TRY_SUB_PATCH: bool = true; // sub -0x1000: ebx=out_end+0x1000; dest above output, cr3 aligned
+                const TRY_SUB_PATCH: bool = false; // sub -0x1000: ebx=out_end+0x1000; dest above output, cr3 aligned
                 if TRY_SUB_PATCH { unsafe {
                     let off = 0x23cusize; // guest 0x10023c: 81 eb <imm32>  (sub imm,%ebx)
                     let want = [0x81u8, 0xeb, 0x00, 0x70, 0x0f, 0x01];
@@ -2796,6 +2796,32 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     // Also clear KASLR flag in loadflags (bit 2 = KASLR_FLAG)
                     *bp.add(0x211) &= !0x04;
                 }
+                // ---- DIRECT vmlinux load (bypass the self-decompressor) ----
+                // The extracted vmlinux ELF has:
+                //   seg0 file 0x200000 -> paddr 0x1000000 len 0x2855444
+                //   seg1 file 0x2c00000 -> paddr 0x3a00000 len 0x1600000
+                //   e_entry (physical) = 0x3f26440  (real 64-bit startup_64, in seg1)
+                // Copy both PT_LOAD segments to their paddrs, then tell the VMM to enter
+                // at 0x3f26440 in 64-bit long mode with rsi=boot_params.
+                const TRY_DIRECT_VMLINUX: bool = false; // true: direct 64-bit entry (needs long-mode VMCS fix)
+                if TRY_DIRECT_VMLINUX {
+                    let vl_s = unsafe { &_binary_testprog_vmlinux_bin_start as *const u8 };
+                    let vl_e = unsafe { &_binary_testprog_vmlinux_bin_end as *const u8 };
+                    let vl_len = vl_e as usize - vl_s as usize;
+                    if vl_len > 0x3000000 {
+                        // seg0
+                        let seg0_off = 0x200000usize; let seg0_pa = 0x1000000usize; let seg0_len = 0x2855444usize;
+                        // seg1
+                        let seg1_off = 0x2c00000usize; let seg1_pa = 0x3a00000usize; let seg1_len = 0x1600000usize;
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(vl_s.add(seg0_off), base.add(seg0_pa), seg0_len);
+                            core::ptr::copy_nonoverlapping(vl_s.add(seg1_off), base.add(seg1_pa), seg1_len);
+                        }
+                        serial::write_str("[mk]   direct vmlinux staged: seg0@0x1000000 seg1@0x3a00000 entry=0x3f26440\n");
+                    } else {
+                        serial::write_str("[mk]   WARN vmlinux not embedded\n");
+                    }
+                }
                 // Signal the VMM to boot Linux: mark via the code page (first byte 'L').
                 if let Some(cf) = object::shared_frame(code) {
                     unsafe { core::ptr::write_volatile(cf as *mut u8, b'L'); }
@@ -2804,7 +2830,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 if let Some(cf) = object::shared_frame(code) {
                     unsafe {
                         core::ptr::write_unaligned((cf as *mut u8).add(8) as *mut u64, 0x90000); // boot_params
-                        core::ptr::write_unaligned((cf as *mut u8).add(16) as *mut u64, 0x100000); // entry
+                        core::ptr::write_unaligned((cf as *mut u8).add(16) as *mut u64, 0x100000); // entry (bzImage pm)
                     }
                 }
             }
@@ -2838,6 +2864,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 extern "C" {
     static _binary_testprog_bzImage_bin_start: u8;
     static _binary_testprog_bzImage_bin_end: u8;
+    static _binary_testprog_vmlinux_bin_start: u8;
+    static _binary_testprog_vmlinux_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
     static _binary_build_hello_elf_end: u8;
     static _binary_build_dynprog_elf_start: u8;

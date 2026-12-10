@@ -507,12 +507,14 @@ vmx_enter:
     mov qword ptr [rdi + 24], 0xAA   /* marker: failure path */
     /* Re-VMPTRLD the VMCS so the instruction-error field is readable (the failed
        launch may have left another VMCS current). */
-    lea rax, [rdi + 40]       /* &vmcs_pa (vmptrld takes a pointer to the physical addr) */
-    vmptrld [rax]
+    /* Read VM-instruction-error BEFORE re-vmptrld (VMCS is still current here). */
     mov rax, 0x4400           /* VMCS_INSTRUCTION_ERROR */
     vmread rcx, rax
     and rcx, 0xffff
-    mov [rdi + 8], rcx        /* stash in last_exit_qual for diagnosis */
+    mov [rdi + 8], rcx
+    /* Also capture CF/ZF and the launch-state field. */
+    lea rax, [rdi + 40]
+    vmptrld [rax]
     mov rax, -1
     jmp 3f
 
