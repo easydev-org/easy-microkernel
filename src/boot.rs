@@ -108,3 +108,45 @@ pub fn dtb(_start_info: u64) -> Option<&'static [u8]> {
     // x86 microvm: no device tree.
     None
 }
+
+/// Read the boot command line (qemu `-append`) as a byte slice, if present.
+pub fn cmdline(start_info: u64) -> Option<&'static [u8]> {
+    if start_info == 0 {
+        return None;
+    }
+    let si = unsafe { &*(start_info as *const HvmStartInfo) };
+    if si.magic != PVH_MAGIC || si.cmdline_paddr == 0 {
+        return None;
+    }
+    let p = si.cmdline_paddr as *const u8;
+    // bounded scan for NUL (identity-mapped low memory)
+    let mut n = 0usize;
+    while n < 4096 {
+        if unsafe { core::ptr::read_volatile(p.add(n)) } == 0 {
+            break;
+        }
+        n += 1;
+    }
+    Some(unsafe { core::slice::from_raw_parts(p, n) })
+}
+
+/// True if the boot command line contains `word` as a space-separated token.
+pub fn cmdline_has(start_info: u64, word: &str) -> bool {
+    let line = match cmdline(start_info) {
+        Some(l) => l,
+        None => return false,
+    };
+    let w = word.as_bytes();
+    let mut i = 0usize;
+    while i + w.len() <= line.len() {
+        if &line[i..i + w.len()] == w {
+            let before_ok = i == 0 || line[i - 1] == b' ';
+            let after_ok = i + w.len() == line.len() || line[i + w.len()] == b' ';
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
