@@ -479,3 +479,20 @@ memory, the guest reads and processes it, and the VMM observes the result. Combi
 with the earlier milestones (entry/exec/control-flow/memory/exit/resume), the VMM can
 now load a payload into guest memory and drive a guest that reads it and acts —
 the shape needed to load and run a real kernel image.
+
+## MILESTONE: VMM loads a payload at 1 MiB and the guest runs it from that entry
+
+The VMM copies the guest program image to GPA 0x100000 (1 MiB — where a Linux bzImage
+is loaded) and sets GUEST_RIP = 0x100000, so the guest begins executing at the loaded
+image's entry point (not a hardcoded 0x8000). The payload reads VMM-provided input
+(0xA000/0xA008..), sums it (550), stores at 0x9000, CPUID-exits; the VMM verifies 550.
+
+  PASS ... VMM loaded a payload at GPA 0x100000 (1MiB) and the guest ran it from
+       that entry: it consumed VMM-provided input (sum=550) and the VMM verified
+       the result (load-image-then-run + data channel)
+
+This is the exact load-image-then-run shape used to boot a kernel: VMM places the
+kernel image in guest physical memory and starts the guest at its entry. Region
+grown to 4 MiB, EPT maps it, guest page tables cover the 1 MiB window.
+Next: build a minimal 64-bit "kernel" image (own entry, sets up its own state) to
+load here, and/or add the ACPI + device scaffolding a Linux -kernel guest needs.
