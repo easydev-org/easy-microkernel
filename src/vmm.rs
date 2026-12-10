@@ -118,11 +118,14 @@ pub struct Vcpu {
     pub host_stack_pa: u64,
     pub live: u64,
     pub guest_esi: u64, // value loaded into guest RSI at VMLAUNCH (Linux boot_params ptr)
+    pub guest_rbx: u64,
+    pub guest_rcx: u64,
+    pub guest_rdx: u64,
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -266,7 +269,7 @@ pub fn create() -> Option<u64> {
                     last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
-                    host_stack_pa, live: 1, guest_esi: 0,
+                    host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0,
                 };
                 return Some(i as u64);
             }
@@ -314,6 +317,9 @@ pub fn exit_reason(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_reason
 pub fn exit_qual(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_qual) }
 pub fn host_cr3(id: u64) -> Option<u64> { vcpu(id).map(|v| v.host_cr3) }
 pub fn guest_rax(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rax) }
+pub fn guest_rbx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rbx) }
+pub fn guest_rcx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rcx) }
+pub fn guest_rdx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rdx) }
 /// Read the live VMCS EXIT_QUALIFICATION (0x6400) — for IO exits this encodes the
 /// port, direction, size. Re-vmptrlds the VMCS first so it's the current one.
 pub fn io_qual(id: u64) -> Option<u64> {
@@ -396,6 +402,9 @@ vmx_exit_trampoline:
     /* Capture the guest's RAX (unchanged by VM-exit; holds PIO data byte on an
        OUT exit) before we clobber RAX. */
     mov [rdi + 32], rax
+    mov [rdi + 104], rbx
+    mov [rdi + 112], rcx
+    mov [rdi + 120], rdx
     /* Hardware loaded HOST_RSP/HOST_RIP here on VM-exit. Read the reason and
        restore the kernel stack + registers we saved in vmx_enter. */
     mov rax, 0x4402           /* VMCS_EXIT_REASON */

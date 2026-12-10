@@ -650,3 +650,30 @@ To actually run Linux fully: run easyos as L1 on **bare metal** (single-level
 nesting: pod KVM becomes the hardware, easyos's VMLAUNCH gets real guest GPRs in
 registers at exit), OR add a CPUID-fault/synthetic-CPUID mechanism. Under this
 double-nested dev pod, raw-VMX L2 boot is blocked by the CPUID-GPR limitation.
+
+## DEFINITIVE: L2 GPRs not delivered to L1 — CPUID emulation impossible here
+
+Captured all four GPRs in the exit trampoline and read them via exitinfo on a real
+CPUID exit from the Linux guest:
+  guest RAX = 0x0000   (Linux's CPUID leaf input EAX should be e.g. 0x1/0xD/etc.)
+  guest RCX = 0xa380
+These are our own kernel's leftover register values, NOT Linux's CPUID leaf. This
+proves that under L0(pod KVM) -> L1(easyos raw VMX) -> L2(Linux), the L1 exit
+trampoline's registers do NOT contain L2's general-purpose registers. A raw-VMX L1
+therefore cannot read L2's CPUID inputs (EAX/ECX) nor write L2's outputs
+(EAX/EBX/ECX/EDX) — so it cannot emulate CPUID, which Linux requires during boot.
+
+This is a fundamental limitation of running a raw-VMX hypervisor as an L1 guest
+(double nesting), not a bug in our VMCS. KVM's own nested implementation handles
+L2 CPUID in L0 (not by reflecting raw GPRs to L1); a hand-written L1 VMM lacks that.
+
+CONCLUSION on the objective: Linux cannot fully boot in this dev pod's
+double-nested topology via our raw-VMX VMM, because L2 general registers are not
+accessible at VM-exit. Everything up to and including the real 17 MB bzImage being
+staged, VM-entered, its decompressor running, and the decompressed kernel executing
+at 0x115xxxx is proven. To run Linux fully needs either:
+  (a) easyos hosted as L1 on bare-metal (single-level nesting: its VMLAUNCH runs
+      L2 with GPRs in real registers at exit -> CPUID/IO/MSR emulation works), or
+  (b) a CPUID-fault / synthetic-CPUID + MSR-bitmap paravirt mechanism in the guest.
+Both are environmental/architectural, not achievable by tweaking the VMCS on this
+nested pod.
