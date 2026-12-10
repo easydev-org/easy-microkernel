@@ -233,3 +233,18 @@ state it accepts at L2 (host harness). All documented checks + field values matc
 inst_err=0, link pointer valid — so this is a runtime nested-depth behaviour, not a
 fixable VMCS field value in our code. Landed fixes: trampoline rax, linkptr write,
 reliable post-run read, task pin. Boot green (105 PASS).
+
+## Decisive test planned: nested KVM in a guest (does L1-guest support L2?)
+
+Topology clarification: easyos runs as a **guest of the pod's KVM** (L1 guest);
+its VMLAUNCH would create an **L2 guest = standard single-level nested
+virtualization** (what "KVM inside a cloud VM" does; KVM supports it via nested.c).
+The pod is bare metal (no hypervisor bit), so this is genuine single-level nesting,
+not triple.
+
+Test: boot a minimal Linux (kernel + initramfs, /init runs the static `kvm_std`)
+under the pod's qemu -enable-kvm. Inside that L1 guest, `kvm_std` opens /dev/kvm and
+runs a nested (L2) VM. If it SUCCEEDS, single-level nested KVM works on this host
+=> our easyos VM-entry failure is OUR bug (missing VMCS fields), not an environment
+limit — continue hunting fields. If it FAILS, the host disallows nested VMX => the
+roadblock is environmental.
