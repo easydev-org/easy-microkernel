@@ -300,6 +300,16 @@ pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    // Do NOT trust the trampoline's vmread under nesting. Re-load the VMCS and
+    // read the exit reason on the normal (proven-working) path.
+    if r != u64::MAX {
+        if load_vmcs(v) {
+            let reason = vmread(VMCS_EXIT_REASON) & 0xffff;
+            v.last_exit_reason = reason;
+            v.last_exit_qual = vmread(VMCS_EXIT_QUAL);
+            return Some(reason);
+        }
+    }
     Some(r)
 }
 

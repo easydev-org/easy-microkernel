@@ -2281,6 +2281,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             core::slice::from_raw_parts(s, e as usize - s as usize)
         };
         if let Some(vt) = sched::spawn(img) {
+            sched::set_pref_cpu(vt, 0); // pin to core 0: VMX per-core state, no migration
             // Grant a multi-page contiguous REGION: the userland VMM builds its
             // EPT + guest page tables + guest code/stack inside it, using the
             // region's physical base (region_phys) — EPT tables must be at known

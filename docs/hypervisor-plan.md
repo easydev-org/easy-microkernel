@@ -193,3 +193,23 @@ KVM_GET_MSRS for the TRUE_* control MSRs on the host and clamp to exactly those.
 - To confirm: build a 2-level harness (L2 guest that itself VMLAUNCHes), or test on
   bare metal with single-level nesting. If L3 is the limit, easyos VMLAUNCH can
   only be validated on real hardware (or L1 with unrestricted nested enabled).
+
+## Deeper isolation (per-core pin + exit-path re-read)
+
+- Pinned the VMM task to core 0 (no migration) — reason 33 persists. Not migration.
+- Changed `run()` to re-`vmptrld` and vmread the exit reason AFTER vmx_enter (the
+  proven-working read path) rather than trusting the in-trampoline vmread. Result:
+  exit reason 33 is a **real** value from the current VMCS, not a trampoline
+  artifact. The VM-instruction-error field (0x4400) reads 0xffff.
+- Switched the guest to CPUID (guaranteed exit reason 10) — still 33. So VMLAUNCH
+  is failing at ENTRY (entry-failure code 33 = invalid guest state), it never runs
+  the guest. The CPU stores 33 into the exit-reason field of a failed entry.
+- Despite every `nested_vmx_check_guest_state` / controls / guest-state field
+  matching upstream source AND the host harness accepting the identical guest, the
+  nested entry still fails. This is a nested-KVM behaviour not explained by the
+  documented checks (possibly the 0x4400 read-back quirk, or an L1/L2 vs L3 depth
+  limit, or a field KVM's nested handler mutates that vmread can't observe).
+
+Real fixes landed this round: (1) trampoline returns last_exit_reason not the
+leftover rax; (2) run() re-reads exit reason on the reliable path. Boot green
+(105 PASS). VM-entry remains the open item, isolated to a nested-entry failure.
