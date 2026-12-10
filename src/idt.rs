@@ -332,6 +332,10 @@ fn syscall(f: &mut TrapFrame) {
             if (f.rdi & 0xffff) == 0xA001 {
                 sched::WAYLAND_OK.store(true, Ordering::SeqCst);
             }
+            // virtio-gpu driver: GPU_UP = 0xB00A tag with 0xFFFF in bits 32..48.
+            if (f.rdi & 0xffff) == 0xB00A && ((f.rdi >> 32) & 0xffff) == 0xFFFF {
+                sched::GPU_OK.store(true, Ordering::SeqCst);
+            }
             if f.rdi == 0xD103 {
                 sched::FS_CLIENT_OK.store(true, Ordering::SeqCst);
             }

@@ -283,6 +283,7 @@ pub static LAST_TOPO_MINTED: core::sync::atomic::AtomicU64 = core::sync::atomic:
 pub static LAST_TOPO_REVOKED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static SHM_READER_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static WAYLAND_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static GPU_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static FS_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static SHELL_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static BLK_CLIENT_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

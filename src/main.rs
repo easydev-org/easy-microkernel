@@ -2030,6 +2030,39 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         "ring-3 virtio-blk driver read a sector via its own MMIO/DMA (no kernel virtio)",
     );
 
+    // M29b: ring-3 virtio-gpu driver (device as a capability). A userspace display
+    // driver maps the GPU's MMIO window, brings up the virtio-mmio control queue,
+    // and runs the standard virtio-gpu protocol (GET_DISPLAY_INFO ->
+    // RESOURCE_CREATE_2D -> ATTACH_BACKING -> SET_SCANOUT -> TRANSFER -> FLUSH) to
+    // put our compositor's framebuffer on a real scanout. SKIPPED gracefully if the
+    // GPU device is absent (qemu without -device virtio-gpu-device).
+    {
+        if let Some(gpu_slot) = crate::platform::find_slot(16) {
+            serial::write_str("[mk] M29b: ring-3 virtio-gpu driver (device as a capability)\n");
+            let img = unsafe {
+                let s = &_binary_build_virtio_gpu_rs_elf_start as *const u8;
+                let e = &_binary_build_virtio_gpu_rs_elf_end as *const u8;
+                core::slice::from_raw_parts(s, e as usize - s as usize)
+            };
+            let drv = sched::spawn(img).expect("spawn virtio-gpu driver");
+            // Shared page for the control virtqueue.
+            let qpage = object::create(object::ObjType::SharedPage).expect("gpu qpage");
+            // Framebuffer: 320x240x4 = 307200 bytes = 75 pages (region).
+            let fb_pages = (320usize * 240 * 4 + 4095) / 4096;
+            let fbregion = object::create_region(fb_pages).expect("gpu fb region");
+            sched::give_device_cap(drv, gpu_slot).expect("gpu device cap");
+            sched::give_cap(drv, ObjKind::SharedPage(qpage), Rights::READ | Rights::WRITE, 0);
+            sched::give_cap(drv, ObjKind::SharedRegion(fbregion), Rights::READ | Rights::WRITE, 0);
+            sched::run();
+            pass(
+                sched::GPU_OK.load(core::sync::atomic::Ordering::SeqCst),
+                "ring-3 virtio-gpu driver configured a scanout and flushed a frame (device as a capability)",
+            );
+        } else {
+            serial::write_str("[mk] M29b: virtio-gpu not present, skipping display driver test\n");
+        }
+    }
+
     // M18: a ring-3 block server exposes the disk as a capability-mediated
     // service; a client reads disk sectors through it, zero-copy via a shared page.
 
@@ -2548,6 +2581,8 @@ extern "C" {
     static _binary_build_wayland_compositor_rs_elf_end: u8;
     static _binary_build_wayland_client_rs_elf_start: u8;
     static _binary_build_wayland_client_rs_elf_end: u8;
+    static _binary_build_virtio_gpu_rs_elf_start: u8;
+    static _binary_build_virtio_gpu_rs_elf_end: u8;
     static _binary_build_consoleserver_elf_start: u8;
     static _binary_build_consoleserver_elf_end: u8;
     static _binary_build_consoleclient_elf_start: u8;
