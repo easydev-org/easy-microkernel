@@ -428,6 +428,7 @@ pub fn run(id: u64) -> Option<u64> {
             ie = vmread(0x4400) & 0xffff;
             v.last_exit_qual = ie;
         }
+
         return Some(VMFAIL);
     }
     // Hardware sets launch-state on VMLAUNCH, but under nested KVM the launch is
@@ -512,6 +513,8 @@ vmx_enter:
     vmread rcx, rax
     and rcx, 0xffff
     mov [rdi + 8], rcx
+    /* Print instr-error to serial via a syscall-safe path is hard in asm; store and
+       let run() print it. */
     /* Also capture CF/ZF and the launch-state field. */
     lea rax, [rdi + 40]
     vmptrld [rax]
