@@ -2757,6 +2757,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     // relocates consistently (otherwise it builds page tables at the
                     // wrong physical base and hangs).
                     core::ptr::write_unaligned(bp.add(0x214) as *mut u32, load_gpa as u32);
+
                     // Provide a valid heap for the decompressor's malloc (used to relocate
                     // the compressed input out of the way of the output). heap_end_ptr is
                     // an offset from the protected-mode kernel base (load_gpa). Put the
