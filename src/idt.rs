@@ -1523,6 +1523,12 @@ fn syscall(f: &mut TrapFrame) {
                             crate::vmm::guest_rcx(h).unwrap_or(u64::MAX)
                         } else if which == 10 {
                             crate::vmm::guest_rdx(h).unwrap_or(u64::MAX)
+                        } else if which == 11 {
+                            crate::vmm::guest_rsi(h).unwrap_or(u64::MAX)
+                        } else if which == 12 {
+                            crate::vmm::guest_rdi(h).unwrap_or(u64::MAX)
+                        } else if which == 13 {
+                            crate::vmm::guest_rbp(h).unwrap_or(u64::MAX)
                         } else {
                             crate::vmm::exit_qual(h).unwrap_or(u64::MAX)
                         },

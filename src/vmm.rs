@@ -121,11 +121,14 @@ pub struct Vcpu {
     pub guest_rbx: u64,
     pub guest_rcx: u64,
     pub guest_rdx: u64,
+    pub guest_rsi: u64,
+    pub guest_rdi: u64,
+    pub guest_rbp: u64,
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -269,7 +272,7 @@ pub fn create() -> Option<u64> {
                     last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
-                    host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0,
+                    host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0,
                 };
                 return Some(i as u64);
             }
@@ -320,6 +323,9 @@ pub fn guest_rax(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rax) }
 pub fn guest_rbx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rbx) }
 pub fn guest_rcx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rcx) }
 pub fn guest_rdx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rdx) }
+pub fn guest_rsi(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rsi) }
+pub fn guest_rdi(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rdi) }
+pub fn guest_rbp(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rbp) }
 /// Read the live VMCS EXIT_QUALIFICATION (0x6400) — for IO exits this encodes the
 /// port, direction, size. Re-vmptrlds the VMCS first so it's the current one.
 pub fn io_qual(id: u64) -> Option<u64> {
@@ -352,8 +358,48 @@ pub fn run(id: u64) -> Option<u64> {
     if r != u64::MAX && !was_launched {
         unsafe { core::ptr::write_unaligned((v.vmcs_pa + 8) as *mut u32, 1); }
     }
-    // last_exit_reason / last_exit_qual were captured by the trampoline; don't
-    // clobber them here. Return the reason for the caller.
+    // CPUID emulation: when L2 executed CPUID, the exit happened BEFORE it ran, so
+    // guest_rax/guest_rcx hold the leaf/subleaf. Run CPUID on the host with those
+    // inputs and write EAX/EBX/ECX/EDX results back into the Vcpu; the next
+    // vmx_enter loads them into the guest registers so L2 sees real results.
+    if (v.last_exit_reason & 0xffff) == 10 {
+        let leaf = v.guest_rax as u32;
+        let sub = v.guest_rcx as u32;
+        let (a, b, c, d): (u32, u32, u32, u32);
+        unsafe {
+            core::arch::asm!(
+                "push rbx", "cpuid", "mov {ebx:e}, ebx", "pop rbx",
+                inout("eax") leaf => a,
+                inout("ecx") sub => c,
+                ebx = out(reg) b,
+                out("edx") d,
+            );
+        }
+        v.guest_rax = a as u64;
+        v.guest_rbx = b as u64;
+        v.guest_rcx = c as u64;
+        v.guest_rdx = d as u64;
+        // Advance GUEST_RIP past the 2-byte CPUID (0F A2); KVM exits before it runs.
+        let rip = vmread(VMCS_GUEST_RIP);
+        let ilen = { let l = vmread(0x440c) & 0xf; if l == 0 { 2 } else { l } };
+        vmwrite(VMCS_GUEST_RIP, rip + ilen);
+    }
+    // MSR read (31) / write (32): ECX = MSR index; value in EAX:EDX.
+    let rr = v.last_exit_reason & 0xffff;
+    if rr == 31 || rr == 32 {
+        let msr = v.guest_rcx as u32;
+        if rr == 31 {
+            let val = rdmsr(msr);
+            v.guest_rax = (val & 0xffff_ffff) as u64;
+            v.guest_rdx = (val >> 32) as u64;
+        } else {
+            let val = (v.guest_rax & 0xffff_ffff) | ((v.guest_rdx & 0xffff_ffff) << 32);
+            wrmsr(msr, val);
+        }
+        let rip = vmread(VMCS_GUEST_RIP);
+        let ilen = { let l = vmread(0x440c) & 0xf; if l == 0 { 2 } else { l } };
+        vmwrite(VMCS_GUEST_RIP, rip + ilen);
+    }
     Some(v.last_exit_reason)
 }
 
@@ -379,9 +425,19 @@ vmx_enter:
     jnz 1f
     mov byte ptr [rdi + 16], 1
     mov rsi, [rdi + 96]       /* guest RSI = boot_params ptr (Linux boot protocol) */
+    /* Load L2 GPRs from Vcpu so an emulated CPUID's results take effect. */
+    mov rax, [rdi + 32]
+    mov rbx, [rdi + 104]
+    mov rcx, [rdi + 112]
+    mov rdx, [rdi + 120]
     vmlaunch
     jmp 2f
 1:
+    mov rax, [rdi + 32]
+    mov rbx, [rdi + 104]
+    mov rcx, [rdi + 112]
+    mov rdx, [rdi + 120]
+    mov rsi, [rdi + 96]
     vmresume
 2:
     /* If we reach here the launch/resume FAILED (CF or ZF set). Record the VMCS
@@ -405,6 +461,9 @@ vmx_exit_trampoline:
     mov [rdi + 104], rbx
     mov [rdi + 112], rcx
     mov [rdi + 120], rdx
+    mov [rdi + 128], rsi
+    mov [rdi + 136], rdi
+    mov [rdi + 144], rbp
     /* Hardware loaded HOST_RSP/HOST_RIP here on VM-exit. Read the reason and
        restore the kernel stack + registers we saved in vmx_enter. */
     mov rax, 0x4402           /* VMCS_EXIT_REASON */

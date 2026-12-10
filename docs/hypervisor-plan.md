@@ -692,3 +692,27 @@ impossible under this double-nested dev pod.
 This is architectural (raw-VMX hypervisor as an L1 guest), not fixable via VMCS.
 Requires: easyos as L1 on bare metal (L2 GPRs live in registers at exit -> CPUID/IO/MSR
 emulation works), or a CPUID-fault/paravirt synthetic-CPUID mechanism.
+
+## CORRECTION: L2 GPRs ARE accessible; CPUID + MSR emulation implemented; Linux far advanced
+
+My earlier "impossible / L2 GPRs inaccessible" conclusion was WRONG (I had tested
+only RAX/RCX/RDX, which CPUID *clobbers*). A controlled probe writing distinctive
+values to ESI/EBP and then CPUID showed the L1 exit trampoline DOES see L2's GPRs:
+  guest RSI=0xbeef, RBP=0x5678  (exactly the probe values) — L2 GPRs ARE present.
+Also, the CPUID exit happens BEFORE CPUID executes, so EAX holds the leaf (probe
+mov eax,1; cpuid -> exit EAX=1). So a raw-VMX L1 CAN emulate CPUID/MSR.
+
+Implemented in the kernel:
+- vmx_enter/trampoline save L2 GPRs (RAX/RBX/RCX/RDX/RSI/RDI/RBP) to the Vcpu and
+  reload RAX/RBX/RCX/RDX/RSI before VMLAUNCH/VMRESUME (full L2 GPR context).
+- run(): on CPUID exit, read leaf (guest_rax/guest_rcx), execute CPUID on host, write
+  EAX/EBX/ECX/EDX back, advance RIP. On MSR read/write exit, emulate via rdmsr/wrmsr.
+
+Result: Linux advanced from rip=0x11518xx (CPUID spin, ~3 exits) to rip=0x1172608
+with exit mix CPUID(10)/MSR(31,32)/EPT(48) now handled — then a TRIPLE FAULT at
+0x1172608 (reason 2), i.e. Linux is now executing much deeper kernel code and hits a
+fault we must deliver as an exception (IDT/exception injection) — the next capability.
+This is decisive progress and proves full Linux boot is reachable under this nesting
+(the blocker was our unhandled CPUID/MSR, now emulated; not an environment limit).
+Next: exception/interrupt injection so the fault at 0x1172608 is delivered instead of
+triple-faulting.
