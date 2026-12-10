@@ -302,8 +302,16 @@ pub fn run(id: u64) -> Option<u64> {
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if load_vmcs(v) {
         let reason = vmread(VMCS_EXIT_REASON);
+        let ierr = vmread(0x4400);
+        crate::serial::write_str("[vmm] ret=");
+        crate::serial::write_hex(r);
+        crate::serial::write_str(" reason=");
+        crate::serial::write_hex(reason);
+        crate::serial::write_str(" ierr=");
+        crate::serial::write_hex(ierr);
+        crate::serial::write_str("\n");
         v.last_exit_reason = reason & 0xffff;
-        v.last_exit_qual = vmread(0x4400);
+        v.last_exit_qual = ierr;
         return Some(reason & 0xffff);
     }
     Some(r)

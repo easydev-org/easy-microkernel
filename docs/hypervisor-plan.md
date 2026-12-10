@@ -271,3 +271,25 @@ Landed field fixes toward matching it: CR0=0x80000021 (added NE), GUEST_TR_BASE=
 FS/GS selector=0x10 + present AR, GUEST_IA32_PAT default. reason 33 persists, so
 one more guest-state field still mismatches — next: exhaustive field diff against
 the inner KVM's successful setup.
+
+## Full field diff (inner KVM success vs ours) + applied fixes
+
+Inner working KVM sregs dump (ground truth):
+  cs sel=0x8 base=0 lim=0xffffffff ar=0xa09b
+  ds/es/fs/gs/ss sel=0x10 base=0 lim=0xffffffff ar=0xc093
+  tr sel=0x18 base=0 lim=0x67 ar=0x8b
+  ldt sel=0 base=0 lim=0xffff ar=0x10002 (unusable)
+  GDT base=0 lim=0xffff  IDT base=0 lim=0xffff
+
+Notable: GDTR/IDTR **limit=0xffff** (0 is invalid guest state for 64-bit — must be
+>=7), segment limits 0xffffffff, LDTR unusable (ar bit16). Applied these:
+- segment limits 0xffffffff
+- GDTR/IDTR limit 0xffff
+- LDTR AR 0x10002 (unusable)
+Plus earlier: CR0=0x80000021 (NE), TR base=0, FS/GS sel=0x10+present, IA32_PAT.
+
+Still reason=0x80000021 with **ierr=0**. ierr=0 (not 7/other) means this is KVM's
+nested handler *injecting* a VM-entry-failure exit, i.e. `nested_vmx_check_guest_state`
+still rejects one field we haven't matched (likely GUEST_SYSENTER_*, DR7, or a
+guest-owner CR field). Next: dump those remaining fields from the inner KVM and
+match. Boot green (105 PASS).
