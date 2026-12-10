@@ -69,3 +69,30 @@ seL4's per-pair cost climbs from ~2400 (1 pair) to ~5155 (3 pairs) while easyos
 stays ~1450 -> ~2440.
 
 See `docs/KERNEL-ABI.md` "Multi-core" section for the full write-up.
+
+## Measurement notes (important for reproducibility)
+
+The host is 2× Xeon 8336C (2 NUMA nodes, SMT on, 128 logical CPUs) shared by
+other pods. **Pin the qemu process to distinct physical cores** or the scheduler
+may place two of the guest's vCPUs on the two SMT threads of ONE physical core
+(or straddle NUMA), which halves throughput nondeterministically (observed: an
+unpinned 3-pair run jumping from ~2500 to ~5000 cycles/op, ~2x, purely from
+placement — NOT the kernel). Use e.g.:
+
+```
+taskset -c 0,2,4,6 qemu-system-x86_64 ...
+```
+
+(the even cores 0,2,4,6 are distinct physical cores on node 0; their SMT
+siblings are 64,66,68,70, which we avoid). With pinning, both easyos and seL4 are
+stable run-to-run.
+
+## Final pinned comparison (same host, `-smp 4`, per-pair cycles/op)
+
+| concurrent pairs | easyos (per-core locks) | seL4 SMP (big lock) | easyos faster |
+|---|---|---|---|
+| 1 pair  | ~1450 | ~2457 | ~1.7x |
+| 3 pairs | **~2500** (median of 5) | **~5186** (median of 4) | **~2.1x** |
+
+seL4's per-pair cost grows ~2457 -> ~5186 from 1 -> 3 pairs (single big-lock
+serialization); easyos stays ~1450 -> ~2500.

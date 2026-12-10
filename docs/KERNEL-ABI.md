@@ -393,10 +393,16 @@ rights; `revoke` is recursive over the derivation subtree.
     **per-pair Call+ReplyRecv cycles/op** (the same quantity as mcbench). See
     `bench/sel4smp/` (patched sources + prebuilt images + repro).
 
-    | concurrent pinned pairs | easyos (per-core locks) | seL4 SMP (big lock) |
-    |---|---|---|
-    | 1 pair  | ~1,450 | ~2,400 |
-    | 3 pairs | **~2,440** (median of 8) | **~5,155** (median of 3) |
+    | concurrent pairs | easyos (per-core locks) | seL4 SMP (big lock) | easyos faster |
+    |---|---|---|---|
+    | 1 pair  | ~1,450 | ~2,457 | ~1.7x |
+    | 3 pairs | **~2,500** (median of 5) | **~5,186** (median of 4) | **~2.1x** |
+
+    Measurement note: qemu must be **pinned to distinct physical cores**
+    (`taskset -c 0,2,4,6`): the host is 2-socket/NUMA with SMT, and an unpinned
+    guest can get two vCPUs on one physical core's SMT threads, which halves
+    throughput nondeterministically (~2500 -> ~5000) purely from placement, not
+    the kernel. With pinning both kernels are stable run-to-run.
 
     seL4's per-pair cost rises steeply with concurrency (~2,400 -> ~5,155 from 1 to 3
     pairs) — the signature of a single big kernel lock serialising independent core
