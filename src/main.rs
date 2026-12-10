@@ -2691,7 +2691,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_str(" pm_len=");
                 serial::write_u32(pm_len as u32);
                 serial::write_str("\n");
-                let load_gpa = 0x6000000usize; // above 72MiB output region: avoids in-place overlap
+                let load_gpa = 0x100000usize; // standard bzImage load address
                 let dst = unsafe { base.add(load_gpa) };
                 unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - load_gpa)) };
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
