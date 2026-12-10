@@ -508,16 +508,13 @@ vmx_enter:
     mov qword ptr [rdi + 24], 0xAA   /* marker: failure path */
     /* Re-VMPTRLD the VMCS so the instruction-error field is readable (the failed
        launch may have left another VMCS current). */
-    /* Read VM-instruction-error BEFORE re-vmptrld (VMCS is still current here). */
+    /* Re-VMPTRLD the VMCS (a VM-instruction error unloads it), then read instr-error. */
+    lea rax, [rdi + 40]       /* &vmcs_pa */
+    vmptrld [rax]
     mov rax, 0x4400           /* VMCS_INSTRUCTION_ERROR */
     vmread rcx, rax
     and rcx, 0xffff
     mov [rdi + 8], rcx
-    /* Print instr-error to serial via a syscall-safe path is hard in asm; store and
-       let run() print it. */
-    /* Also capture CF/ZF and the launch-state field. */
-    lea rax, [rdi + 40]
-    vmptrld [rax]
     mov rax, -1
     jmp 3f
 
