@@ -677,3 +677,18 @@ at 0x115xxxx is proven. To run Linux fully needs either:
   (b) a CPUID-fault / synthetic-CPUID + MSR-bitmap paravirt mechanism in the guest.
 Both are environmental/architectural, not achievable by tweaking the VMCS on this
 nested pod.
+
+## Source-confirmed root cause (KVM nested.c)
+
+`nested_vmx_l1_wants_exit()` returns **true** for `EXIT_REASON_CPUID` (nested.c); the
+caller `nested_vmx_check_...`/exit path does `if (!nested_vmx_l1_wants_exit(...))
+return false` (handle in L0) — so CPUID from L2 is ALWAYS reflected to L1. Emulating
+it requires L1 to read L2's EAX/ECX and write EBX/ECX/EDX; but `sync_vmcs02_to_vmcs12`
+only syncs VMCS fields (RIP/RSP/RFLAGS), never GPRs, and empirically the L1 exit
+trampoline reads its own register leftovers (RAX=0), not L2's CPUID leaf. Therefore a
+raw-VMX L1 **cannot emulate L2 CPUID**, which Linux requires -> full boot is
+impossible under this double-nested dev pod.
+
+This is architectural (raw-VMX hypervisor as an L1 guest), not fixable via VMCS.
+Requires: easyos as L1 on bare metal (L2 GPRs live in registers at exit -> CPUID/IO/MSR
+emulation works), or a CPUID-fault/paravirt synthetic-CPUID mechanism.
