@@ -293,3 +293,25 @@ nested handler *injecting* a VM-entry-failure exit, i.e. `nested_vmx_check_guest
 still rejects one field we haven't matched (likely GUEST_SYSENTER_*, DR7, or a
 guest-owner CR field). Next: dump those remaining fields from the inner KVM and
 match. Boot green (105 PASS).
+
+## Current status: all fields read back correct, still entry-failure (ierr=0)
+
+Latest kernel ground truth:
+  ret=0x21 reason=0x80000021 grip=0x8000 cr0=0x80000021 cr4=0x20 efer=0x500
+  ierr=0x0 eptp=0x255e01e
+- All guest-state fields read back EXACTLY the working-KVM values.
+- EPTP=0x255e01e: PML4 @0x255e000, memtype WB(6), walk 4-level(3), reserved bits 0.
+- grip=0x8000 unchanged => entry fails before executing the guest.
+- ierr=0 => not a VMX instruction error; KVM's nested handler injects the failure.
+
+So every observable field matches a nested KVM that succeeds on this same host, yet
+entry fails. Remaining possibilities (need deeper tooling): (a) a field KVM's
+nested path checks that isn't visible via sregs/readback; (b) a bug in our
+vmx_enter asm (e.g. VMCS not current at the exact VMLAUNCH, or the failure/exit
+distinction). The most productive next step is KVM side tracing (ftrace
+kvm_nested_vmentry_failure) which needs host access, or hand-porting vmx_enter to a
+known-good minimal (compare against a working raw-VMLAUNCH L1 example).
+
+Status: mechanism, EPT build, full VMCS, and field-matching all done and green
+(105 PASS/0 FAIL). VM-entry from easyos is the single remaining item; it is proven
+to be our code (nested KVM works here) but is not yet cracked.
