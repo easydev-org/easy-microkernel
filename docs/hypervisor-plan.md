@@ -337,3 +337,27 @@ Summary of what's proven: nested KVM works on this host (inner-guest test);
 therefore reason 33 is our code path; every observable field/control/asm is correct;
 the reject is injected by KVM's nested entry validation and is not explained by any
 guest-state value we can set/read.
+
+## VMPTRLD/vmcs12 visibility ruled out
+
+Diagnostics from a run:
+  [vmm] vmxon_pa=0x30e9000
+  [vmm] create: host state vmcs_pa=0x30ea000 postvmptrld_reason=0x0
+  [vmm] ret=0x21 reason=0x80000021 grip=0x8000 ... ierr=0x0 eptp=0x255e01e marker=0xbb
+- VMXON region (0x30e9000) != VMCS (0x30ea000): valid (VMPTRLD!=VMXON_PTR check passes).
+- postvmptrld_reason=0 => VMPTRLD loaded a current, readable VMCS.
+- Critically: our vmwrite values (cr0/cr4/efer) are read back correctly via vmread,
+  and VMCS12_REVISION (0x11e57ed0) matches IA32_VMX_BASIC's revision => KVM can
+  read our vmcs12 (the GPA is the identity-mapped low frame).
+So the vmcs12-visibility hypothesis is also ruled out: KVM reads our VMCS fine.
+
+Ruled out to date: guest-state field values, execution/entry/exit controls, the
+vmx_enter asm path (marker=BB), EPT vs shadow paging, VMCS revision, VMPTRLD/VMXON
+addresses, vmcs12 GPA visibility. Yet KVM's nested handler injects reason
+0x80000021 (entry failure, ierr=0, guest never executed).
+
+At this point the only remaining way to see WHY is KVM kernel-side tracing
+(ftrace event kvm_nested_vmentry_failure, or nested.c pr_debug) which needs host
+access we don't have in this pod. This is a genuine, well-isolated blocker:
+everything observable from L2 checks out, and nested KVM demonstrably works here
+via the inner-guest test.

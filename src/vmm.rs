@@ -176,6 +176,9 @@ fn vmxon_core() -> Option<u32> {
     let err: u8;
     unsafe { asm!("vmxon [{r}]", "setna {e}", r = in(reg) &region_pa, e = out(reg_byte) err, options(nostack)); }
     if err != 0 { return None; }
+    crate::serial::write_str("[vmm] vmxon_pa=");
+    crate::serial::write_hex(region_pa);
+    crate::serial::write_str("\n");
     Some(revision)
 }
 
@@ -204,7 +207,12 @@ pub fn create() -> Option<u64> {
         asm!("vmptrld [{r}]", "setna {e}", r = in(reg) &vpa, e = out(reg_byte) err, options(nostack));
     }
     if err != 0 { return None; }
-    crate::serial::write_str("[vmm] create: host state\n");
+    crate::serial::write_str("[vmm] create: host state vmcs_pa=");
+    crate::serial::write_hex(vmcs_pa);
+    // Confirm the VMCS is current + readable: a fresh VMCS reads fields as 0.
+    crate::serial::write_str(" postvmptrld_reason=");
+    crate::serial::write_hex(vmread(VMCS_EXIT_REASON));
+    crate::serial::write_str("\n");
 
     // FIXED host return state (where the kernel resumes on VM-exit).
     vmwrite(VMCS_HOST_CR0, read_cr0());
