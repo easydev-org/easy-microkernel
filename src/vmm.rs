@@ -61,6 +61,7 @@ pub const VMCS_GUEST_IDTR_BASE: u32 = 0x6818;
 pub const VMCS_GUEST_RSP: u32 = 0x681c;
 pub const VMCS_GUEST_RIP: u32 = 0x681e;
 pub const VMCS_GUEST_RFLAGS: u32 = 0x6820;
+pub const VMCS_GUEST_EFER: u32 = 0x2806;
 pub const VMCS_CTL_CR0_MASK: u32 = 0x6000;
 pub const VMCS_CTL_CR4_MASK: u32 = 0x6002;
 pub const VMCS_CTL_CR0_SHADOW: u32 = 0x6004;
@@ -124,11 +125,19 @@ pub struct Vcpu {
     pub guest_rsi: u64,
     pub guest_rdi: u64,
     pub guest_rbp: u64,
+    pub guest_r8: u64,
+    pub guest_r9: u64,
+    pub guest_r10: u64,
+    pub guest_r11: u64,
+    pub guest_r12: u64,
+    pub guest_r13: u64,
+    pub guest_r14: u64,
+    pub guest_r15: u64,
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -163,6 +172,12 @@ fn vmwrite(field: u32, val: u64) {
 pub fn cap_msr(msr: u32) -> u64 {
     rdmsr(msr)
 }
+/// Generic MSR read (mechanism): host rdmsr. The userland VMM uses this to emulate
+/// guest RDMSR policy. Ring-0 only, so it lives in the kernel; it is a pure
+/// primitive with no policy attached.
+pub fn msr_read(msr: u32) -> u64 { rdmsr(msr) }
+/// Generic MSR write (mechanism): host wrmsr.
+pub fn msr_write(msr: u32, val: u64) { wrmsr(msr, val) }
 
 /// Leave VMX root operation on the current core (VMXOFF). Safe to call if not in
 /// VMX operation. Used after a one-shot guest run so scheduling/idle is unaffected.
@@ -272,7 +287,7 @@ pub fn create() -> Option<u64> {
                     last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa,
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
-                    host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0,
+                    host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0,
                 };
                 return Some(i as u64);
             }
@@ -326,6 +341,39 @@ pub fn guest_rdx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rdx) }
 pub fn guest_rsi(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rsi) }
 pub fn guest_rdi(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rdi) }
 pub fn guest_rbp(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rbp) }
+pub fn guest_r8(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r8) }
+pub fn guest_r9(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r9) }
+pub fn guest_r10(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r10) }
+pub fn guest_r11(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r11) }
+pub fn guest_r12(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r12) }
+pub fn guest_r13(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_r13) }
+/// Read guest GPR by index 0..15 in the order: rax,rcx,rdx,rbx,rsp,rbp,rsi,rdi,
+/// r8..r15 (Intel encoding used in CR-access exit qualification). Returns the
+/// captured guest value.
+pub fn guest_gpr(id: u64, idx: u64) -> Option<u64> {
+    let v = vcpu(id)?;
+    Some(match idx {
+        0 => v.guest_rax, 1 => v.guest_rcx, 2 => v.guest_rdx, 3 => v.guest_rbx,
+        4 => 0, /* rsp not captured as GPR here */
+        5 => v.guest_rbp, 6 => v.guest_rsi, 7 => v.guest_rdi,
+        8 => v.guest_r8, 9 => v.guest_r9, 10 => v.guest_r10, 11 => v.guest_r11,
+        12 => v.guest_r12, 13 => v.guest_r13, 14 => v.guest_r14, 15 => v.guest_r15,
+        _ => 0,
+    })
+}
+/// Write guest GPR by index (same encoding). Used to complete CR reads (mov from cr).
+pub fn set_guest_gpr(id: u64, idx: u64, val: u64) {
+    if let Some(v) = vcpu(id) {
+        match idx {
+            0 => v.guest_rax = val, 1 => v.guest_rcx = val, 2 => v.guest_rdx = val,
+            3 => v.guest_rbx = val, 5 => v.guest_rbp = val, 6 => v.guest_rsi = val,
+            7 => v.guest_rdi = val, 8 => v.guest_r8 = val, 9 => v.guest_r9 = val,
+            10 => v.guest_r10 = val, 11 => v.guest_r11 = val, 12 => v.guest_r12 = val,
+            13 => v.guest_r13 = val, 14 => v.guest_r14 = val, 15 => v.guest_r15 = val,
+            _ => {}
+        }
+    }
+}
 /// Read the live VMCS EXIT_QUALIFICATION (0x6400) — for IO exits this encodes the
 /// port, direction, size. Re-vmptrlds the VMCS first so it's the current one.
 pub fn io_qual(id: u64) -> Option<u64> {
@@ -343,64 +391,50 @@ pub fn set_guest_esi(id: u64, esi: u64) {
 
 extern "C" { fn vmx_enter(vcpu: *mut Vcpu) -> u64; }
 
-/// Run the guest. Returns the VM-exit reason (low 16 bits). Qualification is
-/// stored in the Vcpu for `exit_qual`. The VMM has already set every VMCS field.
+/// SPECIAL return from `run` meaning the VMLAUNCH/VMRESUME itself failed (the
+/// guest was never entered); the VM-instruction-error is in `exit_qual`.
+pub const VMFAIL: u64 = 0xFFFF;
+
+/// Run the guest. PURE MECHANISM (NOVA-style): enters the guest, captures all
+/// guest GPRs + exit reason + exit qualification into the Vcpu on VM-exit, and
+/// returns the basic exit reason (low 16 bits). On a VM-instruction failure it
+/// returns VMFAIL and stashes the VM-instruction-error in `last_exit_qual`.
+/// It performs NO instruction emulation — CPUID/MSR/CR/IO policy lives in the
+/// userland VMM, which reads/writes guest GPRs and the VMCS through syscalls.
 pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
+    // Reconcile long-mode guest state ONCE, right before entry (mechanism capturing
+    // guest-derived state; the policy of WHEN long mode is on is derived from the
+    // guest's own CR0.PG / EFER.LME). Nested KVM requires, when entry LOAD_EFER is
+    // set: entry.IA32E_MODE == EFER.LMA, and (if CR0.PG) also == EFER.LME.
+    {
+        let cr0 = vmread(0x6800);
+        let mut efer = vmread(0x2806);
+        let long = (cr0 & (1u64 << 31)) != 0 && (efer & (1u64 << 8)) != 0; // PG && LME
+        if long { efer |= 1u64 << 10; } else { efer &= !(1u64 << 10); }     // LMA
+        vmwrite(0x2806, efer);
+        let mut ent = vmread(0x4012) & !(1u64 << 9);
+        if long { ent |= 1u64 << 9; }                                      // IA32E_MODE
+        vmwrite(0x4012, ent);
+    }
     let was_launched = v.launched != 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
-    // On a successful entry that VM-exited (r != -1), the VMCS launch-state must
-    // be recorded as "launched" in the VMCS memory (offset 8). Real hardware sets
-    // it on VMLAUNCH, but under nested KVM the launch is emulated — so when we
-    // later VMPTRLD the VMCS again, KVM reads launch_state from memory. Write 1 so a
-    // subsequent VMRESUME passes nested_vmx_run's launch_state check.
-    if r != u64::MAX && !was_launched {
+    if r == u64::MAX {
+        // VM-entry failed. Re-load the VMCS (it may have left current) and read the
+        // VM-instruction-error field directly so the VMM can see the real cause.
+        if load_vmcs(v) {
+            let ie = vmread(0x4400) & 0xffff;
+            if ie != 0 { v.last_exit_qual = ie; }
+        }
+        return Some(VMFAIL);
+    }
+    // Hardware sets launch-state on VMLAUNCH, but under nested KVM the launch is
+    // emulated; record it in VMCS memory (offset 8) so a later VMRESUME passes.
+    if !was_launched {
         unsafe { core::ptr::write_unaligned((v.vmcs_pa + 8) as *mut u32, 1); }
     }
-    // CPUID emulation: when L2 executed CPUID, the exit happened BEFORE it ran, so
-    // guest_rax/guest_rcx hold the leaf/subleaf. Run CPUID on the host with those
-    // inputs and write EAX/EBX/ECX/EDX results back into the Vcpu; the next
-    // vmx_enter loads them into the guest registers so L2 sees real results.
-    if (v.last_exit_reason & 0xffff) == 10 {
-        let leaf = v.guest_rax as u32;
-        let sub = v.guest_rcx as u32;
-        let (a, b, c, d): (u32, u32, u32, u32);
-        unsafe {
-            core::arch::asm!(
-                "push rbx", "cpuid", "mov {ebx:e}, ebx", "pop rbx",
-                inout("eax") leaf => a,
-                inout("ecx") sub => c,
-                ebx = out(reg) b,
-                out("edx") d,
-            );
-        }
-        v.guest_rax = a as u64;
-        v.guest_rbx = b as u64;
-        v.guest_rcx = c as u64;
-        v.guest_rdx = d as u64;
-        // Advance GUEST_RIP past the 2-byte CPUID (0F A2); KVM exits before it runs.
-        let rip = vmread(VMCS_GUEST_RIP);
-        let ilen = { let l = vmread(0x440c) & 0xf; if l == 0 { 2 } else { l } };
-        vmwrite(VMCS_GUEST_RIP, rip + ilen);
-    }
-    // MSR read (31) / write (32): ECX = MSR index; value in EAX:EDX.
-    let rr = v.last_exit_reason & 0xffff;
-    if rr == 31 || rr == 32 {
-        let msr = v.guest_rcx as u32;
-        if rr == 31 {
-            let val = rdmsr(msr);
-            v.guest_rax = (val & 0xffff_ffff) as u64;
-            v.guest_rdx = (val >> 32) as u64;
-        } else {
-            let val = (v.guest_rax & 0xffff_ffff) | ((v.guest_rdx & 0xffff_ffff) << 32);
-            wrmsr(msr, val);
-        }
-        let rip = vmread(VMCS_GUEST_RIP);
-        let ilen = { let l = vmread(0x440c) & 0xf; if l == 0 { 2 } else { l } };
-        vmwrite(VMCS_GUEST_RIP, rip + ilen);
-    }
-    Some(v.last_exit_reason)
+    Some(v.last_exit_reason & 0xffff)
 }
 
 // Register-save + VMLAUNCH/VMRESUME. The exit trampoline restores the kernel
@@ -424,26 +458,56 @@ vmx_enter:
     test eax, eax
     jnz 1f
     mov byte ptr [rdi + 16], 1
+    /* First launch: load ALL guest GPRs from the Vcpu (initial values: 0, except
+       RSI = boot_params ptr from guest_esi at +96). This prevents our kernel's
+       leftover registers leaking into the guest (Linux's decompressor derives its
+       output address from RBP, so a garbage RBP sends decompression to a bogus GPA). */
     mov rsi, [rdi + 96]       /* guest RSI = boot_params ptr (Linux boot protocol) */
-    /* Load L2 GPRs from Vcpu so an emulated CPUID's results take effect. */
     mov rax, [rdi + 32]
     mov rbx, [rdi + 104]
     mov rcx, [rdi + 112]
     mov rdx, [rdi + 120]
+    mov rbp, [rdi + 144]
+    mov r8,  [rdi + 152]
+    mov r9,  [rdi + 160]
+    mov r10, [rdi + 168]
+    mov r11, [rdi + 176]
+    mov r12, [rdi + 184]
+    mov r13, [rdi + 192]
+    mov r14, [rdi + 200]
+    mov r15, [rdi + 208]
+    mov rdi, [rdi + 136]
     vmlaunch
     jmp 2f
 1:
+    /* Resume: reload all guest GPRs captured at the last exit (RIP is already
+       advanced past the exiting instruction). */
     mov rax, [rdi + 32]
     mov rbx, [rdi + 104]
     mov rcx, [rdi + 112]
     mov rdx, [rdi + 120]
-    mov rsi, [rdi + 96]
+    mov rsi, [rdi + 128]
+    mov rbp, [rdi + 144]
+    mov r8,  [rdi + 152]
+    mov r9,  [rdi + 160]
+    mov r10, [rdi + 168]
+    mov r11, [rdi + 176]
+    mov r12, [rdi + 184]
+    mov r13, [rdi + 192]
+    mov r14, [rdi + 200]
+    mov r15, [rdi + 208]
+    mov rdi, [rdi + 136]
     vmresume
 2:
     /* If we reach here the launch/resume FAILED (CF or ZF set). Record the VMCS
        instruction-error field so userland can diagnose (mechanism, not policy). */
+    mov rdi, [rip + vmr_vcpu]   /* guest rdi was loaded into rdi; restore Vcpu ptr */
     mov byte ptr [rdi + 16], 0
     mov qword ptr [rdi + 24], 0xAA   /* marker: failure path */
+    /* Re-VMPTRLD the VMCS so the instruction-error field is readable (the failed
+       launch may have left another VMCS current). */
+    mov rax, [rdi + 40]       /* vmcs_pa */
+    vmptrld [rax]
     mov rax, 0x4400           /* VMCS_INSTRUCTION_ERROR */
     vmread rcx, rax
     and rcx, 0xffff
@@ -453,17 +517,56 @@ vmx_enter:
 
     .globl vmx_exit_trampoline
 vmx_exit_trampoline:
+    /* Save ALL guest GPRs first (before clobbering any) into a small scratch area
+       so the full L2 register state survives across our handler. */
+    mov [rip + vmr_g_rax], rax
+    mov [rip + vmr_g_rbx], rbx
+    mov [rip + vmr_g_rcx], rcx
+    mov [rip + vmr_g_rdx], rdx
+    mov [rip + vmr_g_rsi], rsi
+    mov [rip + vmr_g_rdi], rdi
+    mov [rip + vmr_g_rbp], rbp
+    mov [rip + vmr_g_r8],  r8
+    mov [rip + vmr_g_r9],  r9
+    mov [rip + vmr_g_r10], r10
+    mov [rip + vmr_g_r11], r11
+    mov [rip + vmr_g_r12], r12
+    mov [rip + vmr_g_r13], r13
+    mov [rip + vmr_g_r14], r14
+    mov [rip + vmr_g_r15], r15
+    /* Now copy them into the Vcpu struct fields. */
     mov rdi, [rip + vmr_vcpu]
     mov qword ptr [rdi + 24], 0xBB   /* marker: exit trampoline */
-    /* Capture the guest's RAX (unchanged by VM-exit; holds PIO data byte on an
-       OUT exit) before we clobber RAX. */
+    mov rax, [rip + vmr_g_rax]
     mov [rdi + 32], rax
-    mov [rdi + 104], rbx
-    mov [rdi + 112], rcx
-    mov [rdi + 120], rdx
-    mov [rdi + 128], rsi
-    mov [rdi + 136], rdi
-    mov [rdi + 144], rbp
+    mov rax, [rip + vmr_g_rbx]
+    mov [rdi + 104], rax
+    mov rax, [rip + vmr_g_rcx]
+    mov [rdi + 112], rax
+    mov rax, [rip + vmr_g_rdx]
+    mov [rdi + 120], rax
+    mov rax, [rip + vmr_g_rsi]
+    mov [rdi + 128], rax
+    mov rax, [rip + vmr_g_rdi]
+    mov [rdi + 136], rax
+    mov rax, [rip + vmr_g_rbp]
+    mov [rdi + 144], rax
+    mov rax, [rip + vmr_g_r8]
+    mov [rdi + 152], rax
+    mov rax, [rip + vmr_g_r9]
+    mov [rdi + 160], rax
+    mov rax, [rip + vmr_g_r10]
+    mov [rdi + 168], rax
+    mov rax, [rip + vmr_g_r11]
+    mov [rdi + 176], rax
+    mov rax, [rip + vmr_g_r12]
+    mov [rdi + 184], rax
+    mov rax, [rip + vmr_g_r13]
+    mov [rdi + 192], rax
+    mov rax, [rip + vmr_g_r14]
+    mov [rdi + 200], rax
+    mov rax, [rip + vmr_g_r15]
+    mov [rdi + 208], rax
     /* Hardware loaded HOST_RSP/HOST_RIP here on VM-exit. Read the reason and
        restore the kernel stack + registers we saved in vmx_enter. */
     mov rax, 0x4402           /* VMCS_EXIT_REASON */
@@ -496,6 +599,21 @@ vmx_exit_trampoline:
     .align 8
 vmr_save_rsp: .quad 0
 vmr_vcpu:     .quad 0
+vmr_g_rax: .quad 0
+vmr_g_rbx: .quad 0
+vmr_g_rcx: .quad 0
+vmr_g_rdx: .quad 0
+vmr_g_rsi: .quad 0
+vmr_g_rdi: .quad 0
+vmr_g_rbp: .quad 0
+vmr_g_r8:  .quad 0
+vmr_g_r9:  .quad 0
+vmr_g_r10: .quad 0
+vmr_g_r11: .quad 0
+vmr_g_r12: .quad 0
+vmr_g_r13: .quad 0
+vmr_g_r14: .quad 0
+vmr_g_r15: .quad 0
     "#
 );
 

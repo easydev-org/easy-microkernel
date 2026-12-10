@@ -133,6 +133,9 @@ pub const SYS_VCPU_RUN: u64 = 107;     // (cap slot) -> exit reason / u64::MAX
 pub const SYS_VCPU_EXITINFO: u64 = 108; // (cap slot, which) -> exit qual(0) or reason(1)
 pub const SYS_VCPU_CAPMSR: u64 = 109;   // (cap slot, msr) -> value (read-only VMX capability MSR)
 pub const SYS_VCPU_SETESI: u64 = 110;  // (cap slot, value) -> 0; sets guest RSI loaded at VMLAUNCH
+pub const SYS_VCPU_GETGPR: u64 = 111;  // (cap slot, gpr_idx) -> guest GPR value captured at exit
+pub const SYS_VCPU_SETGPR: u64 = 112;  // (cap slot, gpr_idx, value) -> 0; sets guest GPR loaded at next entry
+pub const SYS_MSR: u64 = 113;           // (write?, msr, value) -> old/0; generic host MSR rd/wr mechanism
 pub const SYS_CALL: u64 = 58;  // Call: (send_ep, reply_ep, word) -> reply word (atomic send+recv)
 pub const SYS_CALLV: u64 = 59; // Vector Call: descriptor ptr -> full multi-word reply + caps
 pub const SYS_PING: u64 = 57;  // no-op returning 0x1234 (benchmark entry cost)
@@ -1529,6 +1532,18 @@ fn syscall(f: &mut TrapFrame) {
                             crate::vmm::guest_rdi(h).unwrap_or(u64::MAX)
                         } else if which == 13 {
                             crate::vmm::guest_rbp(h).unwrap_or(u64::MAX)
+                        } else if which == 20 {
+                            crate::vmm::guest_r8(h).unwrap_or(u64::MAX)
+                        } else if which == 21 {
+                            crate::vmm::guest_r9(h).unwrap_or(u64::MAX)
+                        } else if which == 22 {
+                            crate::vmm::guest_r10(h).unwrap_or(u64::MAX)
+                        } else if which == 23 {
+                            crate::vmm::guest_r11(h).unwrap_or(u64::MAX)
+                        } else if which == 24 {
+                            crate::vmm::guest_r12(h).unwrap_or(u64::MAX)
+                        } else if which == 25 {
+                            crate::vmm::guest_r13(h).unwrap_or(u64::MAX)
                         } else {
                             crate::vmm::exit_qual(h).unwrap_or(u64::MAX)
                         },
@@ -1551,6 +1566,45 @@ fn syscall(f: &mut TrapFrame) {
                     _ => u64::MAX,
                 },
                 _ => u64::MAX,
+            }
+        }
+        SYS_MSR => {
+            // Generic host MSR read/write mechanism (ring-0 privilege). rdi=1 => write
+            // (rsi=msr, rdx=value); rdi=0 => read (rsi=msr) -> value.
+            let msr = f.rsi as u32;
+            if f.rdi == 1 {
+                crate::vmm::msr_write(msr, f.rdx);
+                0
+            } else {
+                crate::vmm::msr_read(msr)
+            }
+        }
+        SYS_VCPU_GETGPR => {
+            let slot = f.rdi as usize;
+            let idx = f.rsi;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => crate::vmm::guest_gpr(h, idx).unwrap_or(u64::MAX),
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_SETGPR => {
+            let slot = f.rdi as usize;
+            let idx = f.rsi;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => { crate::vmm::set_guest_gpr(h, idx, f.rdx); 0 }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
             }
         }
         SYS_VCPU_SETESI => {

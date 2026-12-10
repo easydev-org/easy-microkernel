@@ -92,7 +92,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
     pmm::init(start_info);
     // Carve a boot untyped pool (root-task memory) for kernel-internal image
     // regions, so boot allocation is untyped-backed rather than ad-hoc.
-    object::init_boot_untyped(24576); // 96 MiB pool (guest RAM for a Linux bzImage + scanout)
+    object::init_boot_untyped(33792); // 132 MiB pool (guest RAM for decompressed Linux kernel)
     pmm::report();
     let (free0, _) = pmm::stats();
     pass(free0 > 1000, "PMM has free frames");
@@ -2666,7 +2666,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // region's physical base (region_phys) — EPT tables must be at known
             // physical addresses. This is all policy; the kernel just hands over
             // memory and the EPT stays a userland artifact.
-            let rgn = object::create_region(16384).expect("vmm region (64MB guest RAM)");
+            let rgn = object::create_region(32768).expect("vmm region (128MB guest RAM)");
             let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
             // Stage a Linux bzImage into guest RAM for the VMM to boot.
             let bz_s = unsafe { &_binary_testprog_bzImage_bin_start as *const u8 };
@@ -2692,7 +2692,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 serial::write_u32(pm_len as u32);
                 serial::write_str("\n");
                 let dst = unsafe { base.add(0x100000) };
-                unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x3F00000 - 0x100000)) };
+                unsafe { core::ptr::copy_nonoverlapping(bz_s.add(pm_off), dst, pm_len.min(0x7F00000 - 0x100000)) };
                 // boot_params (zero page) at 0x90000: set the hdr at 0x1F1 offsets and a
                 // minimal e820. Linux reads setup_header from boot_params for several fields.
                 let bp = unsafe { base.add(0x90000) };
@@ -2707,11 +2707,29 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     core::ptr::write_unaligned(e0 as *mut u64, 0);
                     core::ptr::write_unaligned(e0.add(8) as *mut u64, 0x9fc00);
                     core::ptr::write_unaligned(e0.add(16) as *mut u32, 1);
-                    // entry1: [0x100000, 64MB) usable
+                    // entry1: [0x100000, 0x7F00000) usable (~127MB; EPT tables
+                    // occupy the top 0x100000 of the 128MB region, reserved).
                     let e1 = bp.add(0x2d0 + 20);
                     core::ptr::write_unaligned(e1 as *mut u64, 0x100000);
-                    core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x3F00000 - 0x100000);
+                    core::ptr::write_unaligned(e1.add(8) as *mut u64, 0x7F00000 - 0x100000);
                     core::ptr::write_unaligned(e1.add(16) as *mut u32, 1);
+                }
+                // Write a kernel command line at 0x80000 (below boot_params): force a
+                // fixed decompression address (nokaslr) and serial console so we see
+                // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
+                let cmd = b"console=ttyS0 nokaslr mem=120M earlyprintk=serial,ttyS0,115200";
+                let cptr = unsafe { base.add(0x80000) };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
+                    *cptr.add(cmd.len()) = 0;
+                    // setup_header.cmd_line_ptr at boot_params 0x228 (u32)
+                    core::ptr::write_unaligned(bp.add(0x228) as *mut u32, 0x80000);
+                    // setup_header.cmdline_size at 0x238 (u32)
+                    core::ptr::write_unaligned(bp.add(0x238) as *mut u32, (cmd.len() + 1) as u32);
+                    // setup_header.loadflags (0x211): LOADED_HIGH(0x1) | CAN_USE_HEAP(0x80)
+                    *bp.add(0x211) = 0x81;
+                    // Also clear KASLR flag in loadflags (bit 2 = KASLR_FLAG)
+                    *bp.add(0x211) &= !0x04;
                 }
                 // Signal the VMM to boot Linux: mark via the code page (first byte 'L').
                 if let Some(cf) = object::shared_frame(code) {
