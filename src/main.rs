@@ -2803,7 +2803,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 //   e_entry (physical) = 0x3f26440  (real 64-bit startup_64, in seg1)
                 // Copy both PT_LOAD segments to their paddrs, then tell the VMM to enter
                 // at 0x3f26440 in 64-bit long mode with rsi=boot_params.
-                const TRY_DIRECT_VMLINUX: bool = true; // true: direct 64-bit entry (needs long-mode VMCS fix)
+                const TRY_DIRECT_VMLINUX: bool = false; // true: direct 64-bit entry (needs long-mode VMCS fix)
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_vmlinux_bin_end as *const u8 };
