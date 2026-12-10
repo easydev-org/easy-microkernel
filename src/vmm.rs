@@ -191,7 +191,20 @@ pub fn trap_io(id: u64, port: u16, trap: bool) {
         }
     }
 }
-pub fn msr_read(msr: u32) -> u64 { rdmsr(msr) }
+pub fn msr_read(msr: u32) -> u64 {
+    // Only read MSRs that are safe on the host; return 0 for others (e.g. x2APIC
+    // 0x800-0x8ff, which would #GP if rdmsr'd directly in ring 0 and kill the kernel).
+    match msr {
+        // Common architectural MSRs that are safe to read on the host.
+        // Safe architectural MSRs: TSC, APIC_BASE, PAT, SPEC_CTRL, MISC_ENABLE,
+        // EFER/STAR/LSTAR/CSTAR/FMASK/FS_BASE, MTRRcap/MTRR/MTRRdefType.
+        0x10 | 0x1b | 0x3a | 0x8b | 0x277 | 0x1a0 | 0xfe
+        | 0xc0000080..=0xc0000084 | 0xc0000103
+        | 0x200..=0x20f | 0x250..=0x26f | 0x2ff => rdmsr(msr),
+        // Everything else (incl. x2APIC 0x800-0x8ff): emulate as 0, never #GP the host.
+        _ => 0,
+    }
+}
 /// Generic MSR write (mechanism): host wrmsr.
 pub fn msr_write(msr: u32, val: u64) { wrmsr(msr, val) }
 

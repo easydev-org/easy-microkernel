@@ -2782,7 +2782,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0 nokaslr noapic nolapic initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
+                let cmd = b"console=ttyS0 nokaslr initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2795,6 +2795,66 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *bp.add(0x211) = 0x81;
                     // Also clear KASLR flag in loadflags (bit 2 = KASLR_FLAG)
                     *bp.add(0x211) &= !0x04;
+                }
+                // ---- Minimal ACPI tables: RSDP -> XSDT -> MADT (one Local APIC) ----
+                // So the kernel finds an APIC (no real firmware tables exist in the guest).
+                unsafe {
+                    let acpi = base.add(0xE0000); // RSDP in the EBDA region (identity-mapped)
+                    // RSDP (v2), 36 bytes at 0xE0000
+                    let rsdp = acpi;
+                    core::ptr::write_bytes(rsdp, 0, 0x1000);
+                    let w = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), rsdp.add(o), v.len()); };
+                    w(0, b"RSD PTR ");
+                    *rsdp.add(8) = 0x00; // checksum placeholder
+                    w(9, b"EASYOS"); // OEMID (6)
+                    *rsdp.add(15) = 2;  // revision 2 (has XSDT)
+                    // rsdt_addr (u32) @16 = 0 (unused)
+                    // length(u32)@20 = 36
+                    core::ptr::write_unaligned(rsdp.add(20) as *mut u32, 36);
+                    // xsdt_addr(u64)@24
+                    let xsdt_pa = (0xE1000u64) as *mut u8;
+                    core::ptr::write_unaligned(rsdp.add(24) as *mut u64, 0xE1000);
+                    // ext checksum @32 placeholder
+                    // checksum: sum of bytes 0..20 == 0
+                    let mut sum = 0u8; for i in 0..20 { sum = sum.wrapping_add(*rsdp.add(i)); }
+                    *rsdp.add(8) = 0u8.wrapping_sub(sum);
+                    let mut sum2 = 0u8; for i in 0..36 { sum2 = sum2.wrapping_add(*rsdp.add(i)); }
+                    *rsdp.add(32) = 0u8.wrapping_sub(sum2);
+
+                    // XSDT at 0xE1000: header(36) + one entry (MADT addr)
+                    let xsdt = base.add(0xE1000);
+                    core::ptr::write_bytes(xsdt, 0, 0x40);
+                    let wx = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), xsdt.add(o), v.len()); };
+                    wx(0, b"XSDT");
+                    core::ptr::write_unaligned(xsdt.add(4) as *mut u32, 44); // length = 36 + 8
+                    *xsdt.add(10) = 0; // checksum placeholder
+                    wx(10, b"EASYOS");
+                    core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
+                    let mut sx = 0u8; for i in 0..44 { sx = sx.wrapping_add(*xsdt.add(i)); }
+                    *xsdt.add(9) = 0u8.wrapping_sub(sx);
+
+                    // MADT at 0xE2000: header(44) + Local APIC entry (8) + IOAPIC? keep minimal.
+                    let madt = base.add(0xE2000);
+                    core::ptr::write_bytes(madt, 0, 0x80);
+                    let wm = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), madt.add(o), v.len()); };
+                    wm(0, b"APIC");
+                    core::ptr::write_unaligned(madt.add(4) as *mut u32, 44 + 8); // length header + 1 entry
+                    *madt.add(10) = 0; // checksum placeholder
+                    wm(10, b"EASYOS");
+                    // MADT body: local APIC addr (u32)@36, flags@40
+                    core::ptr::write_unaligned(madt.add(36) as *mut u32, 0xFEE00000);
+                    core::ptr::write_unaligned(madt.add(40) as *mut u32, 1);
+                    // Local APIC structure (type 0, len 8): type@44, len@45, acpi_id@46, apic_id@47, flags@48
+                    *madt.add(44) = 0; *madt.add(45) = 8;
+                    *madt.add(46) = 0; // acpi processor id
+                    *madt.add(47) = 0; // apic id 0
+                    core::ptr::write_unaligned(madt.add(48) as *mut u32, 1); // enabled
+                    let mut sm = 0u8; for i in 0..(44+8) { sm = sm.wrapping_add(*madt.add(i)); }
+                    *madt.add(9) = 0u8.wrapping_sub(sm);
+
+                    // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
+                    core::ptr::write_unaligned(bp.add(0x070) as *mut u64, 0xE0000);
+                    let _ = xsdt_pa;
                 }
                 // ---- DIRECT vmlinux load (bypass the self-decompressor) ----
                 // The extracted vmlinux ELF has:
