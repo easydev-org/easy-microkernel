@@ -2768,9 +2768,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     };
                     core::ptr::write_unaligned(bp.add(0x224) as *mut u32, init_size);
                     
-                    // e820: [1MiB, 255MiB) usable. (The decompressor places its
-                    // output at ~0x1000000 regardless of e820; see notes on the
-                    // input/output overlap frontier.)
+                    // e820: [1MiB, 255MiB) usable.
                     *bp.add(0x1e8) = 2;
                     let e0 = bp.add(0x2d0);
                     core::ptr::write_unaligned(e0 as *mut u64, 0);
