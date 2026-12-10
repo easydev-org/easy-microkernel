@@ -106,6 +106,7 @@ pub struct Vcpu {
     pub last_exit_qual: u64,
     pub launched: u64,
     pub vmcs_pa: u64,
+    pub host_cr3: u64,
     pub vmcs_rev: u32,
     pub _pad: u32,
     pub io_bitmap_pa: u64,
@@ -116,7 +117,7 @@ pub struct Vcpu {
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, vmcs_pa: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -234,6 +235,7 @@ pub fn create() -> Option<u64> {
             if VCPUS[i].live == 0 {
                 VCPUS[i] = Vcpu {
                     last_exit_reason: 0, last_exit_qual: 0, launched: 0, vmcs_pa,
+                    host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
                     host_stack_pa, live: 1,
                 };
@@ -281,6 +283,7 @@ pub fn vmread_field(id: u64, field: u32) -> Option<u64> {
 }
 pub fn exit_reason(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_reason) }
 pub fn exit_qual(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_qual) }
+pub fn host_cr3(id: u64) -> Option<u64> { vcpu(id).map(|v| v.host_cr3) }
 pub fn set_launched(id: u64, launched: bool) {
     if let Some(v) = vcpu(id) { v.launched = launched as u64; }
 }

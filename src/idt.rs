@@ -1483,6 +1483,8 @@ fn syscall(f: &mut TrapFrame) {
                     crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
                         Some(h) => if which == 1 {
                             crate::vmm::exit_reason(h).unwrap_or(u64::MAX)
+                        } else if which == 5 {
+                            crate::vmm::host_cr3(h).unwrap_or(u64::MAX)
                         } else {
                             crate::vmm::exit_qual(h).unwrap_or(u64::MAX)
                         },
