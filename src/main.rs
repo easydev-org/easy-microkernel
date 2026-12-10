@@ -2666,7 +2666,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // region's physical base (region_phys) — EPT tables must be at known
             // physical addresses. This is all policy; the kernel just hands over
             // memory and the EPT stays a userland artifact.
-            let rgn = object::create_region(1024).expect("vmm region (4MB)");
+            let rgn = object::create_region(4096).expect("vmm region (16MB)");
             sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
             // Also a plain shared page for simple bring-up.
             let code = object::create(object::ObjType::SharedPage).expect("vmm code page");

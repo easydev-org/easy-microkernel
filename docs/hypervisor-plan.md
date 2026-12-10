@@ -564,3 +564,20 @@ serial:
 So 32-bit protected mode (the Linux bzImage entry mode) + guest memory (EPT) + serial
 console (KVM-forwarded OUT) + execution/control-flow are ALL proven. These are the
 prerequisites to load and start a real Linux bzImage.
+
+## MILESTONE: 16 MiB guest RAM + high-memory access + 32-bit protected mode
+
+Grew the guest region to 16 MiB (create_region 4096 pages) and rewrote the EPT to
+span it: one PT covers 2 MiB, so the PD has 8 entries pointing at 8 PTs (8 pages at
+EPT_PT..). A 32-bit protected-mode guest (PG=0, so linear==physical, no guest page
+tables) wrote 0xDEADBEEF to linear 0xF00000 (15 MiB) and printed 'H' to serial:
+
+  guest wrote 0xF00000 = 0xdeadbeef (want 0xDEADBEEF)
+  serial H present: True
+
+So: 32-bit protected mode (Linux bzImage entry mode), 16 MiB guest RAM accessed at
+high addresses through EPT, and host-visible serial output all work. These are the
+concrete prerequisites for loading and starting a real Linux bzImage. Remaining for
+full Linux: >16 MiB RAM (kernel needs more), load the 17 MiB bzImage + boot_params,
+and let Linux's own startup_32 set up paging/64-bit and run. That is the larger
+remaining engineering step (region cap and image-loading path).
