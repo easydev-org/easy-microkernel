@@ -421,14 +421,21 @@ pub fn run(id: u64) -> Option<u64> {
     let was_launched = v.launched != 0;
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
     if r == u64::MAX {
-        // VM-entry failed. Re-load the VMCS and read the VM-instruction-error; also
-        // print it (and key guest state) to the serial console as ground truth.
-        let mut ie = 0u64;
-        if load_vmcs(v) {
-            ie = vmread(0x4400) & 0xffff;
+        // VM-entry failed. Print raw return, vmcs_pa, load_vmcs result, instr-error.
+        crate::serial::write_str("[mk]   VMFAIL r=");
+        crate::serial::write_u32((r & 0xffff) as u32);
+        crate::serial::write_str(" vmcs_pa_lo=");
+        crate::serial::write_u32(v.vmcs_pa as u32);
+        let loaded = load_vmcs(v);
+        crate::serial::write_str(" reloaded=");
+        crate::serial::write_u32(loaded as u32);
+        if loaded {
+            let ie = vmread(0x4400) & 0xffff;
+            crate::serial::write_str(" ie=");
+            crate::serial::write_u32(ie as u32);
             v.last_exit_qual = ie;
         }
-
+        crate::serial::write_str("\n");
         return Some(VMFAIL);
     }
     // Hardware sets launch-state on VMLAUNCH, but under nested KVM the launch is
