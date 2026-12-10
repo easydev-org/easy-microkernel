@@ -428,20 +428,6 @@ pub fn run(id: u64) -> Option<u64> {
             ie = vmread(0x4400) & 0xffff;
             v.last_exit_qual = ie;
         }
-        crate::serial::write_str("[mk]   VM-entry FAILED instr-error=");
-        crate::serial::write_u32(ie as u32);
-        if load_vmcs(v) {
-            let cr0 = vmread(0x6800);
-            let cr4 = vmread(0x6804);
-            let efer = vmread(0x2806);
-            let rip = vmread(0x681e);
-            crate::serial::write_str(" cr0="); crate::serial::write_u32(cr0 as u32);
-            crate::serial::write_str(" hi="); crate::serial::write_u32((cr0>>32) as u32);
-            crate::serial::write_str(" cr4="); crate::serial::write_u32(cr4 as u32);
-            crate::serial::write_str(" efer="); crate::serial::write_u32(efer as u32);
-            crate::serial::write_str(" rip_lo="); crate::serial::write_u32(rip as u32);
-        }
-        crate::serial::write_str("\n");
         return Some(VMFAIL);
     }
     // Hardware sets launch-state on VMLAUNCH, but under nested KVM the launch is
