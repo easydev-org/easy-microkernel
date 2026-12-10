@@ -1493,7 +1493,6 @@ fn syscall(f: &mut TrapFrame) {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
                         Some(h) => {
-                            crate::serial::write_str("[mk]   RUN handler -> run()\n");
                             let opt = crate::vmm::run(h);
                             if opt.is_none() { crate::serial::write_str("[mk]   RUN: run()=None\n"); }
                             let r = opt.unwrap_or(u64::MAX);
