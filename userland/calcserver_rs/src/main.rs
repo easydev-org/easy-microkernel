@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 // Shared interface generated from idl/calc.idl (client includes the same file).
 mod calc_rpc {
@@ -42,7 +42,7 @@ impl calc_rpc::Server for Calc {
         let dy = s.b.y as i32 - s.a.y as i32;
         (dx * dx + dy * dy) as u32
     }
-    fn count_bytes(&mut self, data: ::libeasy::Buffer) -> u32 {
+    fn count_bytes(&mut self, data: ::libeasyrt::Buffer) -> u32 {
         data.len() as u32
     }
     fn next_color(&mut self, c: calc_rpc::Color) -> calc_rpc::Color {

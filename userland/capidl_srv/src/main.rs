@@ -1,11 +1,11 @@
 //! capd server (safe Rust): IDL-generated interface where `getcap` returns a
 //! capability. On request it creates an Endpoint and returns CapSlot for it; the
-//! generated dispatch_cap + libeasy serve_caps transfer the cap in the reply.
+//! generated dispatch_cap + libeasyrt serve_caps transfer the cap in the reply.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 mod capd_rpc {
     include!("../../build/capd_rpc.rs");

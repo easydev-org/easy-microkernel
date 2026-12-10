@@ -1217,7 +1217,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
-    // A safe Rust user program (libeasy) — proves the Rust user-space toolchain.
+    // A safe Rust user program (libeasyrt) — proves the Rust user-space toolchain.
     {
         let img = unsafe {
             let s = &_binary_build_hello_rs_elf_start as *const u8;
@@ -1228,12 +1228,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         sched::run();
         pass(
             sched::RUST_USER_OK.load(core::sync::atomic::Ordering::SeqCst),
-            "safe Rust user program (libeasy) ran and logged",
+            "safe Rust user program (libeasyrt) ran and logged",
         );
     }
 
     // Session/RPC demo: a safe-Rust calc service + client speaking through a
-    // typed Session (shared opcode definition in libeasy::calc, atomic SYS_CALL).
+    // typed Session (shared opcode definition in libeasyrt::calc, atomic SYS_CALL).
     {
         let cs = unsafe {
             let s = &_binary_build_calcserver_rs_elf_start as *const u8;

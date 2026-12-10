@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 #[no_mangle]
 #[allow(unsafe_code)]

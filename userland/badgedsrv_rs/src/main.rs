@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const SRV_EP: u64 = 140;     // both clients send here (distinct badges)
 const REPLY_A: u64 = 141;    // client A's reply endpoint

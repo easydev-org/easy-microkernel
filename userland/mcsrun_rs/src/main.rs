@@ -7,7 +7,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const CLOCK_VA: usize = 0x8020_0000_00;
 const WINDOW: u64 = 40;

@@ -317,7 +317,7 @@ def gen(name, methods, structs, enums, width):
 
     def repr_s(t):
         # server-side type: buffer is owned Buffer
-        return "CapSlot" if t == "cap" else ("::libeasy::Buffer" if t == "buffer" else t)
+        return "CapSlot" if t == "cap" else ("::libeasyrt::Buffer" if t == "buffer" else t)
 
     # ---- per-method arg encoders ----
     # nar row: packed u32; wide: word arrays assembled by client/server directly.
@@ -450,7 +450,7 @@ def gen(name, methods, structs, enums, width):
             if mth.throws:
                 a(f"    fn {mth.name}(&self, {sig}) -> Result<{rt}, Error> {{")
                 a(f"        let inw = enc_{mth.name}({call_args});")
-                a("        let mut out = [0u64; ::libeasy::MSG_WORDS];")
+                a("        let mut out = [0u64; ::libeasyrt::MSG_WORDS];")
                 a(f"        let n = self.rpc_v(Op::{mth.name.capitalize()}.code(), &inw, &mut out);")
                 a("        if n == 0 { return Err(Error::" + errs[0] + "); }")
                 a("        let st = (out[0] >> 56) as u8;")
@@ -465,7 +465,7 @@ def gen(name, methods, structs, enums, width):
             else:
                 a(f"    fn {mth.name}(&self, {sig}) -> {repr(rt)} {{")
                 a(f"        let inw = enc_{mth.name}({call_args});")
-                a("        let mut out = [0u64; ::libeasy::MSG_WORDS];")
+                a("        let mut out = [0u64; ::libeasyrt::MSG_WORDS];")
                 if has_cap(mth):
                     # Collect cap-param slots into in_caps (declaration order).
                     cap_params = [pn for pn, pt in mth.params if pt == "cap"]
@@ -490,8 +490,8 @@ def gen(name, methods, structs, enums, width):
                 a(f"    fn {mth.name}(&self, {sig}) -> Result<{rt}, Error> {{")
                 a(f"        let reply = self.rpc(Op::{mth.name.capitalize()}.code(), args_{mth.name}({call_args}));")
                 a("        #[allow(unreachable_patterns)]")
-                a("        match ::libeasy::reply_status(reply) {")
-                decv = f"unpack_{rt}(::libeasy::reply_value(reply) as u32)" if is_packable(rt) else f"::libeasy::reply_value(reply) as {rt}"
+                a("        match ::libeasyrt::reply_status(reply) {")
+                decv = f"unpack_{rt}(::libeasyrt::reply_value(reply) as u32)" if is_packable(rt) else f"::libeasyrt::reply_value(reply) as {rt}"
                 a(f"            0 => Ok({decv}),")
                 for i, e in enumerate(errs, 1):
                     a(f"            {i} => Err(Error::{e}),")
@@ -537,11 +537,11 @@ def gen(name, methods, structs, enums, width):
         rt = mth.ret
         if mth.throws:
             encv = f"pack_{rt}(v) as u64" if is_packable(rt) else f"(v as u64)"
-            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = srv.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasy::reply_ok({encv}), Err(e) => ::libeasy::reply_err(e as u8) }}) }},")
+            a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); let r = srv.{mth.name}({call}); Some(match r {{ Ok(v) => ::libeasyrt::reply_ok({encv}), Err(e) => ::libeasyrt::reply_err(e as u8) }}) }},")
         else:
             encv = f"pack_{rt}(srv.{mth.name}({call})) as u64" if is_packable(rt) else f"(srv.{mth.name}({call}) as u64)"
             a(f"        {mth.op} => {{ let t = split_{mth.name}(arg); Some({encv}) }},")
-    a("        _ => Some(::libeasy::reply_err(255)),")
+    a("        _ => Some(::libeasyrt::reply_err(255)),")
     a("    }")
     a("}")
     a("")
@@ -564,7 +564,7 @@ def gen(name, methods, structs, enums, width):
                 decls.append(a_len)
                 decls.append(f"let mut buf_{pn} = [0u8; 56];")
                 decls.append(f"let mut i = 0usize; while i < n_{pn}.min(56) {{ buf_{pn}[i] = ({arr}[{idx} + 1 + i/8] >> ((i % 8) * 8)) as u8; i += 1; }}")
-                decls.append(f"let {pn} = ::libeasy::Buffer::from_bytes(&buf_{pn}[..n_{pn}.min(56)]);")
+                decls.append(f"let {pn} = ::libeasyrt::Buffer::from_bytes(&buf_{pn}[..n_{pn}.min(56)]);")
                 args.append(pn)
                 idx += 8
             elif is_struct(pt) and wide_struct(pt):

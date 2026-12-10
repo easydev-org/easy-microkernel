@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const CTRL_EP: u64 = 130;   // client->server control endpoint (static)
 const REPLY_EP: u64 = 131;  // server->client replies (static)

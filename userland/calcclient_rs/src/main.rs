@@ -5,7 +5,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 mod calc_rpc {
     include!("../../build/calc_rpc.rs");

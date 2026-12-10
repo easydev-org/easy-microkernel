@@ -1,12 +1,12 @@
 //! Timer server (ring 3) in safe Rust. Creates a Notification, binds IRQ0 to it,
 //! counts ticks in user space, publishes the count in a zero-copy shared page,
 //! and answers one client query over IPC. No `unsafe` here — all syscalls go
-//! through libeasy's typed API.
+//! through libeasyrt's typed API.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const SHM_SLOT: usize = 1;
 const QUERY_EP: u64 = 93;

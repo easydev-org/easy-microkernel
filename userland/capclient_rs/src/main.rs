@@ -1,11 +1,11 @@
 //! Cap-client (safe Rust): requests a capability from the cap-server and verifies
 //! it received one (cap_count increased, valid last-received slot). Proves
-//! capability-as-RPC-value transfer over IPC works through libeasy.
+//! capability-as-RPC-value transfer over IPC works through libeasyrt.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const REQ_EP: u64 = 121;
 const REPLY_EP: u64 = 122;

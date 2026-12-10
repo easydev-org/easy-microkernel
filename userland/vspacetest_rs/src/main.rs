@@ -9,7 +9,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const VADDR: u64 = 0x90_0000_0000;
 

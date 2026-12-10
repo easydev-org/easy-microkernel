@@ -2,7 +2,7 @@
 """Generate property/round-trip tests for IDL-generated codecs.
 
 For each <idl>, emit a Rust test file that includes the generated RPC module
-(via the pure `libeasy` shim) and, per method/struct/enum, fuzz round-trips of the
+(via the pure `libeasyrt` shim) and, per method/struct/enum, fuzz round-trips of the
 pure encode->decode codecs:
   - narrow methods: args_<m>(rand) -> split_<m>() must equal the inputs
   - structs (<=32b): unpack_<S>(pack_<S>(s)) == s ; (>32b): _w variants
@@ -137,7 +137,7 @@ def main():
         a("} }")
     # buffer round-trip
     a("#[test]")
-    a("fn rt_buffer() { let mut r=R::new(); for _ in 0..10000 { let n=(r.u32() as usize)%57; let mut b=[0u8;56]; for i in 0..n{b[i]=r.u8()}; let buf=::libeasy::Buffer::from_bytes(&b[..n]); assert_eq!(buf.as_slice(), &b[..n]); } }")
+    a("fn rt_buffer() { let mut r=R::new(); for _ in 0..10000 { let n=(r.u32() as usize)%57; let mut b=[0u8;56]; for i in 0..n{b[i]=r.u8()}; let buf=::libeasyrt::Buffer::from_bytes(&b[..n]); assert_eq!(buf.as_slice(), &b[..n]); } }")
     open(out, "w").write("\n".join(o) + "\n")
     print(f"[idl_testgen] {out}: {len(methods)} methods, {len(structs)} structs, {len(enums)} enums")
 

@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const SRV_EP: u64 = 140;
 // The kernel tells us (word 0 on our reply ep) which reply ep / badge is ours.

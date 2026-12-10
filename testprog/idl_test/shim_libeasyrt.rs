@@ -1,5 +1,5 @@
-// Test-only pure shim for `libeasy`, so IDL-generated code (which references
-// ::libeasy::...) compiles on the host WITHOUT the syscall asm or no_std panic
+// Test-only pure shim for `libeasyrt`, so IDL-generated code (which references
+// ::libeasyrt::...) compiles on the host WITHOUT the syscall asm or no_std panic
 // handler. Only the pure helpers used by generated code are provided.
 pub const MSG_WORDS: usize = 8;
 pub const BUFFER_MAX: usize = (MSG_WORDS - 1) * 8;

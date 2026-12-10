@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-side property/round-trip tests for IDL-generated codecs. Compiles the
-# generated RPC modules against a pure `libeasy` shim (no syscalls / no_std) and
+# generated RPC modules against a pure `libeasyrt` shim (no syscalls / no_std) and
 # fuzz-tests every struct/enum/method args codec + buffer for round-trip
 # correctness. Runs as a normal `rustc --test`. Exit non-zero on failure.
 set -eu
@@ -9,9 +9,9 @@ export PATH=/root/.cargo/bin:$PATH
 WORK=/tmp/idl_proptest
 mkdir -p "$WORK"
 
-# Pure shim crate named `libeasy` (replaces the real one for host tests).
-cp shim_libeasy.rs "$WORK/libeasy.rs"
-rustc --edition 2021 --crate-type=rlib --crate-name libeasy -o "$WORK/libeasy.rlib" "$WORK/libeasy.rs"
+# Pure shim crate named `libeasyrt` (replaces the real one for host tests).
+cp shim_libeasyrt.rs "$WORK/libeasyrt.rs"
+rustc --edition 2021 --crate-type=rlib --crate-name libeasyrt -o "$WORK/libeasyrt.rlib" "$WORK/libeasyrt.rs"
 
 IDLDIR=../../userland/idl
 fail=0
@@ -24,7 +24,7 @@ for idl in "$IDLDIR"/*.idl; do
   python3 "$IDLDIR/idlgen.py" "$idl" "$rpc" >/dev/null
   python3 idl_testgen.py "$idl" "$rpc" "$test" >/dev/null
   echo "=== $base ==="
-  if rustc --edition 2021 --test --extern libeasy="$WORK/libeasy.rlib" -o "$bin" "$test" 2>"$WORK/err.log"; then
+  if rustc --edition 2021 --test --extern libeasyrt="$WORK/libeasyrt.rlib" -o "$bin" "$test" 2>"$WORK/err.log"; then
     if "$bin" 2>&1 | tail -3; then :; else echo "FAILED: $base"; fail=1; fi
   else
     echo "COMPILE FAILED: $base"; head -20 "$WORK/err.log"; fail=1

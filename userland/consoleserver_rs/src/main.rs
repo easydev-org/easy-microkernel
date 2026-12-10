@@ -1,12 +1,12 @@
 //! Console server (ring 3) in safe Rust. Owns console *policy*: clients send a
 //! length (and put the string bytes in the shared page); this server emits them
 //! via the one-byte console primitive. No `unsafe` in this file — all low-level
-//! work is behind libeasy's typed API.
+//! work is behind libeasyrt's typed API.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const CON_EP: u64 = 92;
 const SHM_SLOT: usize = 1;
@@ -34,7 +34,7 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let n = len as usize;
-        // Safe slice access into the shared page (libeasy guarantees validity).
+        // Safe slice access into the shared page (libeasyrt guarantees validity).
         e::console_write(&page.as_slice()[..n]);
     }
 

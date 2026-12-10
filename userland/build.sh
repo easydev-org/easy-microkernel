@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Rust user-space programs (no_std, x86_64-unknown-none) linking libeasy.
+# Build Rust user-space programs (no_std, x86_64-unknown-none) linking libeasyrt.
 # Output: userland/build/<name>.elf  (ELF64 EXEC at 0x8000000000, entry _start)
 set -eu
 export PATH=/root/.cargo/bin:$PATH
@@ -24,16 +24,16 @@ for idl in idl/*.idl; do
   python3 idl/idlgen.py "$idl" "build/${base}_rpc.rs"
 done
 
-echo "[userland] building libeasy rlib"
-rustc "${COMMON[@]}" --crate-type=rlib --crate-name libeasy \
-  -o "$OUT/libeasy.rlib" libeasy/src/lib.rs
+echo "[userland] building libeasyrt rlib"
+rustc "${COMMON[@]}" --crate-type=rlib --crate-name libeasyrt \
+  -o "$OUT/libeasyrt.rlib" libeasyrt/src/lib.rs
 
 # Build each program in <dir>/src/main.rs
 for d in */; do
   [ -f "$d/src/main.rs" ] || continue
   name="${d%/}"
   echo "[userland] building $name"
-  rustc "${COMMON[@]}" --extern libeasy="$OUT/libeasy.rlib" \
+  rustc "${COMMON[@]}" --extern libeasyrt="$OUT/libeasyrt.rlib" \
     -C link-arg=-nostdlib \
     -C link-arg=-static \
     -C link-arg=-no-pie \

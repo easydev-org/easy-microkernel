@@ -15,7 +15,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const MANIFEST_SLOT: usize = 1;
 const MAX_SVC: usize = 8;

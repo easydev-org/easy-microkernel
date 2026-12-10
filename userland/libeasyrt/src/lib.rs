@@ -1,4 +1,4 @@
-//! libeasy — safe Rust user-space runtime for the easyos microkernel.
+//! libeasyrt — safe Rust user-space runtime for the easyos microkernel.
 //!
 //! This is the *only* place unsafe lives in user space. It wraps the `int 0x80`
 //! syscall ABI behind typed, safe APIs, so servers can be written with

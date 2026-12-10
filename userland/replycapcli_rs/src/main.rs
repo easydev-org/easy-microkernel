@@ -4,7 +4,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const REQ_EP: u64 = 160;
 const MY_REPLY_EP: u64 = 161;

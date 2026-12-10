@@ -1,11 +1,11 @@
 //! Cap-server (safe Rust): on request, creates a fresh Endpoint and transfers a
 //! capability to it back to the caller (capability-as-RPC-result). Proves the
-//! kernel cap-transfer over IPC works through the safe libeasy API.
+//! kernel cap-transfer over IPC works through the safe libeasyrt API.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 const REQ_EP: u64 = 121;
 const REPLY_EP: u64 = 122;

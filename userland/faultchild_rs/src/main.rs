@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 /// A page the supervisor is expected to map for us before resuming.
 const FIXED_ADDR: usize = 0x81_2000_0000;

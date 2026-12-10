@@ -4,7 +4,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 mod capd_rpc {
     include!("../../build/capd_rpc.rs");

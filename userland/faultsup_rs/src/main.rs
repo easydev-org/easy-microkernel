@@ -10,7 +10,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasy as e;
+use libeasyrt as e;
 
 /// Child ELF image lives in a region the kernel maps into us at this slot.
 const CHILD_REGION_SLOT: usize = 1;
