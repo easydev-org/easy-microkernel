@@ -2750,8 +2750,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 //   @0x20 = virtio-mmio blk MMIO base GPA, @0x28 = capacity (512B sectors).
                 // (0x1000/0x1008/0x1010 hold entry/PVH/start_info; 0x20 is free.)
                 unsafe {
-                    core::ptr::write_unaligned(base.add(0x20) as *mut u64, 0x10000000); // virtio-mmio @256MB (just past 256MB EPT RAM -> traps)
-                    core::ptr::write_unaligned(base.add(0x28) as *mut u64, (disk_len / 512) as u64);
+                    core::ptr::write_unaligned(base.add(0x1020) as *mut u64, 0xF0000000); // virtio-mmio @256MB (just past 256MB EPT RAM -> traps)
+                    core::ptr::write_unaligned(base.add(0x1028) as *mut u64, (disk_len / 512) as u64);
                 }
                 // bzImage protected-mode payload lives at file offset (setup_sects+1)*512;
                 // place the whole file at 0x100000 (kernel lives at 0x100000 after the stub,
@@ -2861,7 +2861,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0x10000000:10 root=/dev/vda rw";
+                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable idle=poll lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0xF0000000:10 root=/dev/vda rw";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2950,8 +2950,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *xsdt.add(10) = 0; // checksum placeholder
                     wx(10, b"EASYOS");
                     core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
-                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // -> FADT (PVH)
-                    let xlen = if PVH_GUEST { 36+16 } else { 36+8 };
+                    core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000);
+                    let xlen = 36+16;
                     core::ptr::write_unaligned(xsdt.add(4) as *mut u32, xlen as u32);
                     let mut sx = 0u8; for i in 0..xlen { sx = sx.wrapping_add(*xsdt.add(i)); }
                     *xsdt.add(9) = 0u8.wrapping_sub(sx);
@@ -2986,7 +2986,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
                     // FADT + DSDT: PVH-only (Linux's virtio-via-DSDT path stalls on guest timer).
-                    if PVH_GUEST {
+                    {
                     let fadt = base.add(0xE3000);
                     core::ptr::write_bytes(fadt, 0, 0x120);
                     let wf = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), fadt.add(o), v.len()); };
@@ -3022,7 +3022,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         let mut res = [0u8; 40]; let mut rl = 0usize;
                         // Memory32Fixed (0x86): tag, len u16=9, info=0x01 RW, base u32, len u32.
                         res[rl]=0x86; rl+=1; res[rl]=9; res[rl+1]=0; rl+=2; res[rl]=0x01; rl+=1;
-                        let base32 = 0x1000_0000u32; let len32 = 0x1000u32;
+                        let base32 = 0xF000_0000u32; let len32 = 0x1000u32;
                         for k in 0..4 { res[rl]=((base32>>(k*8))&0xff) as u8; rl+=1; }
                         for k in 0..4 { res[rl]=((len32>>(k*8))&0xff) as u8; rl+=1; }
                         // ExtendedInterrupt (0x89): tag, len u16=6, flags=0x01, count=1, irq u32=24.
