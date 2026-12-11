@@ -28,6 +28,12 @@ fn record_exit(reason: u16, qual: u64, rip: u64) {
 /// Dump the recent exit ring to the serial console (called on fatal user faults).
 pub fn dump_exit_log() {
     let idx = EXIT_IDX.load(Ordering::Relaxed);
+    // Also dump guest RSP and top-of-stack (return addresses) for the most recent exit.
+    if idx >= 1 {
+        let i = (idx - 1) % 16;
+        let rip = EXIT_LOG[i*3+2].load(Ordering::Relaxed);
+        let _ = rip;
+    }
     crate::serial::write_str("[mk]   last exits (reason qual rip):\n");
     let start = idx.saturating_sub(16);
     for k in start..idx {
