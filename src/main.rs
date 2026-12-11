@@ -1373,6 +1373,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // Global allocator (untyped heap) + park-based block_on across 2 threads.
+    {
+        let img = unsafe {
+            let s = &_binary_build_execconcdemo_elf_start as *const u8;
+            let e = &_binary_build_execconcdemo_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let tid = sched::spawn(img).expect("spawn execconcdemo");
+        sched::run();
+        pass(
+            sched::task_exit_code(tid) == 0,
+            "stdcompat: untyped global allocator (Box/Vec) + park-based block_on on 2 threads + Mutex",
+        );
+    }
+
     // Session/RPC demo: a safe-Rust calc service + client speaking through a
     // typed Session (shared opcode definition in libeasyrt::calc, atomic SYS_CALL).
     {
@@ -3204,6 +3219,8 @@ extern "C" {
     static _binary_build_threaddemo_elf_end: u8;
     static _binary_build_parkdemo_elf_start: u8;
     static _binary_build_parkdemo_elf_end: u8;
+    static _binary_build_execconcdemo_elf_start: u8;
+    static _binary_build_execconcdemo_elf_end: u8;
     static _binary_build_calcserver_rs_elf_start: u8;
     static _binary_build_calcserver_rs_elf_end: u8;
     static _binary_build_calcclient_rs_elf_start: u8;
