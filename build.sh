@@ -27,6 +27,7 @@ ld -r -b binary -o "$OUT/fc_vmlinux_bin.o" testprog/fc_vmlinux.bin
 ld -r -b binary -o "$OUT/unikraft_bin.o" testprog/unikraft.bin
 ld -r -b binary -o "$OUT/netbsd_bin.o" testprog/netbsd.bin
 ld -r -b binary -o "$OUT/freebsd_bin.o" testprog/freebsd.bin
+ld -r -b binary -o "$OUT/rootfs_img.o" testprog/rootfs.img
 
 echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
@@ -131,6 +132,7 @@ rustc \
   -C link-arg="$OUT/unikraft_bin.o" \
   -C link-arg="$OUT/netbsd_bin.o" \
   -C link-arg="$OUT/freebsd_bin.o" \
+  -C link-arg="$OUT/rootfs_img.o" \
   -C link-arg="$OUT/hello_elf.o" \
   -C link-arg="$OUT/virtio_input_rs_elf.o" \
   -C link-arg="$OUT/virtio_blk_rs_elf.o" \

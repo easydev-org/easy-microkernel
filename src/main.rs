@@ -2728,12 +2728,31 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
             // memory and the EPT stays a userland artifact.
             let rgn = object::create_region(65536).expect("vmm region (256MB guest RAM)");
             let code = object::create(object::ObjType::SharedPage).expect("vmm code page");
+            // Disk region: a raw rootfs image the ring-3 VMM serves as a virtio-mmio block
+            // device. Created as a SECOND SharedRegion cap (after RAM) so the VMM finds it via
+            // find_cap_nth(CAP_REGION, 1). The VMM never interprets it; it copies sector reads
+            // from this backing into virtio descriptors.
+            let disk_s = unsafe { &_binary_testprog_rootfs_img_start as *const u8 };
+            let disk_e = unsafe { &_binary_testprog_rootfs_img_end as *const u8 };
+            let disk_len = disk_e as usize - disk_s as usize;
+            let disk_pages = (disk_len + 4095) / 4096;
+            let disk_rgn = object::create_region(disk_pages).expect("vmm disk region");
+            if let Some(dframe) = object::region_info(disk_rgn).map(|(f, _)| f) {
+                unsafe { core::ptr::copy_nonoverlapping(disk_s, dframe as *mut u8, disk_len); }
+            }
             // Stage a Linux bzImage into guest RAM for the VMM to boot.
             let bz_s = unsafe { &_binary_testprog_bzImage_bin_start as *const u8 };
             let bz_e = unsafe { &_binary_testprog_bzImage_bin_end as *const u8 };
             let bz_len = bz_e as usize - bz_s as usize;
             if let Some(frame) = object::region_info(rgn).map(|(f, _)| f) {
                 let base = frame as *mut u8; // region is identity-mapped low memory
+                // Disk config in the low scratch area the VMM reads from rgn_va:
+                //   @0x20 = virtio-mmio blk MMIO base GPA, @0x28 = capacity (512B sectors).
+                // (0x1000/0x1008/0x1010 hold entry/PVH/start_info; 0x20 is free.)
+                unsafe {
+                    core::ptr::write_unaligned(base.add(0x20) as *mut u64, 0x10000000); // virtio-mmio @256MB (just past 256MB EPT RAM -> traps)
+                    core::ptr::write_unaligned(base.add(0x28) as *mut u64, (disk_len / 512) as u64);
+                }
                 // bzImage protected-mode payload lives at file offset (setup_sects+1)*512;
                 // place the whole file at 0x100000 (kernel lives at 0x100000 after the stub,
                 // and the boot protocol copies setup zones itself). Simplest correct: copy
@@ -2842,7 +2861,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
+                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0x10000000:10 root=/dev/vda rw";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2931,7 +2950,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *xsdt.add(10) = 0; // checksum placeholder
                     wx(10, b"EASYOS");
                     core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
-                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // -> FADT
+                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // -> FADT (PVH)
                     let xlen = if PVH_GUEST { 36+16 } else { 36+8 };
                     core::ptr::write_unaligned(xsdt.add(4) as *mut u32, xlen as u32);
                     let mut sx = 0u8; for i in 0..xlen { sx = sx.wrapping_add(*xsdt.add(i)); }
@@ -2966,7 +2985,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let mut sm = 0u8; for i in 0..mlen { sm = sm.wrapping_add(*madt.add(i)); }
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
-                    // FADT ("FACP") at 0xE3000: ACPI 6.x layout, DSDT -> 0xE4000.
+                    // FADT ("FACP") at 0xE3000: ACPI 6.x hardware-reduced, DSDT -> 0xE4000.
+                    // ONLY for PVH guests: Linux stalls (jiffies freeze) with a partial FADT/DSDT;
+                    // its virtio-mmio discovery via DSDT needs the Linux timer stall solved first.
                     if PVH_GUEST {
                     let fadt = base.add(0xE3000);
                     core::ptr::write_bytes(fadt, 0, 0x120);
@@ -2980,22 +3001,91 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     core::ptr::write_unaligned(fadt.add(40) as *mut u32, 0xE4000); // DSDT (32-bit)
                     // X_DSDT (u64) at offset 0x8C (140) for ACPI 2.0+.
                     core::ptr::write_unaligned(fadt.add(140) as *mut u64, 0xE4000);
-                    // SCI interrupt + PM fields: harmless zeros are fine for boot; leave 0.
+                    // HW_REDUCED_ACPI flag (FADT flags, offset 0x70, bit 20): mark this a hardware-reduced
+                    // ACPI (microvm). Without it Linux insists on valid PM1aEvent/Control blocks (which we
+                    // don't provide -> "Required FADT field Pm1aEventBlock has zero address" and a hang).
+                    let flags = core::ptr::read_unaligned(fadt.add(0x70) as *const u32) | (1u32 << 20);
+                    core::ptr::write_unaligned(fadt.add(0x70) as *mut u32, flags);
                     let mut sf = 0u8; for i in 0..0xF4 { sf = sf.wrapping_add(*fadt.add(i)); }
                     *fadt.add(9) = 0u8.wrapping_sub(sf);
 
-                    // DSDT at 0xE4000: header only (36 bytes, empty AML) — valid namespace.
+                    // DSDT at 0xE4000: header(36) + AML describing one virtio-mmio block device
+                    // (_HID="LNRO0005", _CRS = Memory32Fixed(base,len) + ExtendedInterrupt(gsi)).
+                    // This is how the microvm bzImage (no CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES) learns
+                    // about the disk transport.
                     let dsdt = base.add(0xE4000);
-                    core::ptr::write_bytes(dsdt, 0, 0x40);
+                    core::ptr::write_bytes(dsdt, 0, 0x200);
                     let wd = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), dsdt.add(o), v.len()); };
+                    // Build AML into a stack buffer, then copy to dsdt+36.
+                    let mut aml = [0u8; 0x120];
+                    let mut al = 0usize;
+                    {
+                        // _CRS resource template body.
+                        let mut res = [0u8; 40]; let mut rl = 0usize;
+                        // Memory32Fixed (0x86): tag, len u16=9, info=0x01 RW, base u32, len u32.
+                        res[rl]=0x86; rl+=1; res[rl]=9; res[rl+1]=0; rl+=2; res[rl]=0x01; rl+=1;
+                        let base32 = 0x1000_0000u32; let len32 = 0x1000u32;
+                        for k in 0..4 { res[rl]=((base32>>(k*8))&0xff) as u8; rl+=1; }
+                        for k in 0..4 { res[rl]=((len32>>(k*8))&0xff) as u8; rl+=1; }
+                        // ExtendedInterrupt (0x89): tag, len u16=6, flags=0x01, count=1, irq u32=24.
+                        res[rl]=0x89; rl+=1; res[rl]=6; res[rl+1]=0; rl+=2; res[rl]=0x01; rl+=1; res[rl]=0x01; rl+=1;
+                        let irq = 10u32; // valid GSI within IOAPIC0 (pins 0-23)
+                        for k in 0..4 { res[rl]=((irq>>(k*8))&0xff) as u8; rl+=1; }
+                        res[rl]=0x79; rl+=1; res[rl]=0x00; rl+=1; // EndTag
+                        // Device body: Name(_HID,"LNRO0005"), _UID 0, _CCA 1, _STA 0x0F, _CRS Buffer.
+                        let mut body = [0u8; 0x90]; let mut bl = 0usize;
+                        macro_rules! bp { ($b:expr) => { body[bl]=$b; bl+=1; }; }
+                        macro_rules! bs { ($x:expr) => { for &c in $x { body[bl]=c; bl+=1; } }; }
+                        bp!(0x08); bs!(b"_HID"); bp!(0x0D); bs!(b"LNRO0005"); bp!(0x00);
+                        bp!(0x08); bs!(b"_UID"); bp!(0x00);
+                        bp!(0x08); bs!(b"_CCA"); bp!(0x01);
+                        bp!(0x08); bs!(b"_STA"); bp!(0x0A); bp!(0x0F);
+                        bp!(0x08); bs!(b"_CRS");
+                        let total = 2 + rl;
+                        bp!(0x11); bp!((total+1) as u8); bp!(0x0A); bp!(rl as u8); bs!(&res[..rl]);
+                        // Device(_SB.V000): Scope(\_SB){ Device(V000){ body } }. Linux enumerates
+                        // ACPI devices under \_SB (System Bus); a root-scope device is ignored.
+                        let name = b"V000"; let content_len = name.len() + bl;
+                        // pkglen encoder (nbytes grows as needed)
+                        fn pkg(total_content: usize, out: &mut [u8]) -> usize {
+                            let mut nbytes = 1usize;
+                            loop {
+                                let total = total_content + nbytes;
+                                let need = if total < 0x40 {1} else if total < 0x1000 {2} else {3};
+                                if need <= nbytes {
+                                    if nbytes==1 { out[0]=(total & 0x3f) as u8; }
+                                    else { out[0]=(((nbytes as u8)-1)<<6)|((total&0x0f) as u8); let mut v=total>>4; for j in 1..nbytes { out[j]=(v&0xff) as u8; v>>=8; } }
+                                    return nbytes;
+                                }
+                                nbytes = need;
+                            }
+                        }
+                        let mut dev = [0u8; 0xC0]; let mut dl=0usize;
+                        dev[dl]=0x5B; dl+=1; dev[dl]=0x82; dl+=1; // DeviceOp
+                        dl += pkg(content_len, &mut dev[dl..]);
+                        for &c in name { dev[dl]=c; dl+=1; }
+                        for k in 0..bl { dev[dl]=body[k]; dl+=1; }
+                        // Now wrap in Scope(\_SB): 0x10 ScopeOp, pkglen(name+dev), name "\_SB_", dev.
+                        let sname = [0x5Cu8,0x5F,0x53,0x42,0x5F]; // "\_SB_" = RootChar + NameSeg _SB_ (5 bytes)
+                        let scope_content = sname.len() + dl;
+                        let mut out = [0u8; 0xD0]; let mut ol=0usize;
+                        out[ol]=0x10; ol+=1; // ScopeOp
+                        ol += pkg(scope_content, &mut out[ol..]);
+                        for &c in &sname { out[ol]=c; ol+=1; }
+                        for k in 0..dl { out[ol]=dev[k]; ol+=1; }
+                        for k in 0..ol { aml[k]=out[k]; }
+                        al = ol;
+                    }
+                    let dsdt_len = 36 + al;
                     wd(0, b"DSDT");
-                    core::ptr::write_unaligned(dsdt.add(4) as *mut u32, 36);
+                    core::ptr::write_unaligned(dsdt.add(4) as *mut u32, dsdt_len as u32);
                     *dsdt.add(8) = 2;   // revision
                     wd(10, b"EASYOS");
                     wd(16, b"EASYDSDT");
-                    let mut sd = 0u8; for i in 0..36 { sd = sd.wrapping_add(*dsdt.add(i)); }
+                    core::ptr::copy_nonoverlapping(aml.as_ptr(), dsdt.add(36), al);
+                    let mut sd = 0u8; for i in 0..dsdt_len { sd = sd.wrapping_add(*dsdt.add(i)); }
                     *dsdt.add(9) = 0u8.wrapping_sub(sd);
-                    } // end PVH_GUEST FADT/DSDT
+                    } // end FADT/DSDT (all guests)
 
                     // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
                     core::ptr::write_unaligned(bp.add(0x070) as *mut u64, if PVH_GUEST { 0 } else { 0xE0000 });
@@ -3301,6 +3391,9 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 }
             }
             sched::give_cap(vt, ObjKind::SharedRegion(rgn), Rights::READ | Rights::WRITE, 0);
+            // Disk region as the 2nd SharedRegion cap (RAM is the 1st). Its 4096-byte sector
+            // count + the virtio-mmio MMIO base are stashed in the code page for the VMM.
+            sched::give_cap(vt, ObjKind::SharedRegion(disk_rgn), Rights::READ | Rights::WRITE, 0);
             // Also a plain shared page for simple bring-up.
             sched::give_cap(vt, ObjKind::SharedPage(code), Rights::READ | Rights::WRITE, 0);
             sched::run();
@@ -3336,6 +3429,8 @@ extern "C" {
     static _binary_testprog_unikraft_bin_start: u8;
     static _binary_testprog_freebsd_bin_start: u8;
     static _binary_testprog_freebsd_bin_end: u8;
+    static _binary_testprog_rootfs_img_start: u8;
+    static _binary_testprog_rootfs_img_end: u8;
     static _binary_testprog_unikraft_bin_end: u8;
     static _binary_testprog_vmlinux_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
