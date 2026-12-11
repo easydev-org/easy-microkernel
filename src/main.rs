@@ -2842,7 +2842,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0 nokaslr nopti acpi=off noapic nolapic lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
+                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2857,7 +2857,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *bp.add(0x211) &= !0x04;
                 }
                 // ---- Minimal initramfs (cpio newc with static /init) ----
-                // With acpi=off the ACPI tables are unused, so initrd relocation cannot
+                // With the ACPI tables are unused, so initrd relocation cannot
                 // hurt. Stage the cpio above the kernel image and point the boot-protocol
                 // ramdisk_image/size at it; setup_arch->reserve_initrd() then unpacks it
                 // and runs /init as PID 1.
@@ -2934,7 +2934,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     core::ptr::write_bytes(madt, 0, 0x80);
                     let wm = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), madt.add(o), v.len()); };
                     wm(0, b"APIC");
-                    core::ptr::write_unaligned(madt.add(4) as *mut u32, 44 + 8); // length header + 1 entry
+                    // Header(44) + Local APIC(8) + IOAPIC(12) entries.
+                    core::ptr::write_unaligned(madt.add(4) as *mut u32, 44 + 8 + 12);
                     *madt.add(10) = 0; // checksum placeholder
                     wm(10, b"EASYOS");
                     // MADT body: local APIC addr (u32)@36, flags@40
@@ -2945,7 +2946,16 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *madt.add(46) = 0; // acpi processor id
                     *madt.add(47) = 0; // apic id 0
                     core::ptr::write_unaligned(madt.add(48) as *mut u32, 1); // enabled
-                    let mut sm = 0u8; for i in 0..(44+8) { sm = sm.wrapping_add(*madt.add(i)); }
+                    // IOAPIC structure (type 1, len 12) at offset 52: id@52, len@53,
+                    // ioapic_id@54, reserved@55, ioapic_addr(u32)@56, gsi_base(u32)@60.
+                    let io = 52usize;
+                    *madt.add(io) = 1; *madt.add(io+1) = 12;
+                    *madt.add(io+2) = 0; // ioapic id 0
+                    *madt.add(io+3) = 0;
+                    core::ptr::write_unaligned(madt.add(io+4) as *mut u32, 0xFEC00000); // IOAPIC base
+                    core::ptr::write_unaligned(madt.add(io+8) as *mut u32, 0);          // GSI base
+                    let mlen = 44+8+12;
+                    let mut sm = 0u8; for i in 0..mlen { sm = sm.wrapping_add(*madt.add(i)); }
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
                     // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
