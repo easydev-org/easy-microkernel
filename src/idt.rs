@@ -201,6 +201,7 @@ extern "C" {
     fn isr_df();
     fn isr_syscall();
     fn isr_timer();
+    fn isr_spurious();
     fn isr_dev40();
     fn isr_dev41();
     fn isr_dev42();
@@ -279,6 +280,16 @@ pub fn init() {
         IDT.0[0x5e].set(isr_dev5e as u64, crate::gdt::KCODE, 0x8E, 0);
         IDT.0[0x5f].set(isr_dev5f as u64, crate::gdt::KCODE, 0x8E, 0);
 
+        // Catch-all: any vector not explicitly populated above gets a present
+        // interrupt gate to isr_spurious, so a stray hardware interrupt (e.g. an
+        // APIC vector we did not expect) is delivered and safely discarded instead
+        // of raising a kernel #GP (selector/IDT error) that halts the machine.
+        for v in 0..256usize {
+            if IDT.0[v].flags & 0x80 == 0 {
+                IDT.0[v].set(isr_spurious as u64, crate::gdt::KCODE, 0x8E, 0);
+            }
+        }
+
         let ist_top = (&raw const IST1 as u64) + 16384;
         core::ptr::write_unaligned((crate::gdt::tss_base() + 36) as *mut u64, ist_top);
 
@@ -353,6 +364,9 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
                 // A user-mode #GP must not take the kernel down: delegate/kill the
                 // offending task exactly like a page fault, then return to `iretq`
                 // (the task re-executes the faulting instruction if resumed).
+                serial::write_str(" rsp="); serial::write_hex(f.rsp);
+                serial::write_str(" ss="); serial::write_hex(f.ss);
+                serial::write_str(" rflags="); serial::write_hex(f.rflags);
                 serial::write_str(" (user) -> delegate/kill task\n");
                 crate::vmm::dump_exit_log();
                 sched::fault_current(0, f.rip, f.error);
@@ -373,6 +387,23 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             serial::write_hex(f.rflags);
             serial::write_str(" rax=");
             serial::write_hex(f.rax);
+            unsafe {
+                let idt_base = &raw const IDT as *const u8 as u64;
+                let mut bad = 0u32;
+                for vec in 0..256u64 {
+                    let g = idt_base + vec * 16;
+                    let lo = core::ptr::read_volatile(g as *const u64);
+                    let sel = ((lo >> 16) & 0xffff) as u16;
+                    let flags = ((lo >> 40) & 0xff) as u8;
+                    if (flags & 0x80) != 0 && sel != crate::gdt::KCODE {
+                        serial::write_str(" BADV="); serial::write_u32(vec as u32);
+                        serial::write_str(" sel="); serial::write_hex(sel as u64);
+                        bad += 1;
+                        if bad >= 6 { break; }
+                    }
+                }
+                serial::write_str(" badgates="); serial::write_u32(bad);
+            }
             serial::write_str(" (kernel) -> halt\n");
             halt();
         }
@@ -385,6 +416,15 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
             serial::write_hex(f.error);
             serial::write_str(" -> halt\n");
             halt();
+        }
+        0xff => {
+            // Spurious/unexpected hardware vector (catch-all gate): acknowledge any
+            // in-service LAPIC interrupt and return. Must not halt the machine.
+            if f.cs & 3 == 3 {
+                unsafe { crate::smp::lapic_eoi() };
+            } else {
+                unsafe { crate::smp::lapic_eoi() };
+            }
         }
         v => {
             serial::write_str("[mk]   unexpected vector ");

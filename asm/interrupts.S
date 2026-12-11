@@ -102,6 +102,16 @@ isr_timer:
 
 /* Device IRQ stubs (vectors 0x40..0x5f): virtio-mmio GSIs routed by the IOAPIC.
  * GSI = vector - 0x40. isr_dispatch delivers the IRQ to a bound Notification. */
+    /* Catch-all spurious handler: any stray hardware vector that lands on an
+       otherwise-unpopulated IDT gate must NOT fault the kernel. We push a
+       sentinel vector (0xFF) and error code 0, then jump to isr_common whose
+       dispatcher default arm just EOIs and returns. */
+    .global isr_spurious
+isr_spurious:
+    pushq $0            /* fake error code */
+    pushq $0xff         /* sentinel vector */
+    jmp isr_common
+
     .global isr_dev40
 isr_dev40:
     pushq $0            /* fake error code */
