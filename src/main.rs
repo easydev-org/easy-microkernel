@@ -3012,7 +3012,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Both expose a Xen PVH note: XEN_ELFNOTE_PHYS32_ENTRY (type 18) = 32-bit entry.
                 // We load the ELF64 PT_LOAD segments at their p_paddr, then build an
                 // hvm_start_info (PVH) and mark 32-bit PVH mode for the VMM (0x1008=1).
-                const TRY_NETBSD: bool = true;
+                const TRY_NETBSD: bool = false;
                 if TRY_NETBSD {
                     let nl_s = unsafe { &_binary_testprog_freebsd_bin_start as *const u8 };
                     let nl_e = unsafe { &_binary_testprog_freebsd_bin_end as *const u8 };
@@ -3096,7 +3096,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         serial::write_str("[mk]   WARN netbsd not embedded\n");
                     }
                 }
-                const TRY_DIRECT_VMLINUX: bool = false;
+                const TRY_DIRECT_VMLINUX: bool = true;
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
