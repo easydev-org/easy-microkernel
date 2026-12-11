@@ -27,7 +27,7 @@ ld -r -b binary -o "$OUT/fc_vmlinux_bin.o" testprog/fc_vmlinux.bin
 
 echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
-( cd "$USERLAND" && git submodule update --init --recursive >/dev/null 2>&1 || true; ./build.sh >/dev/null )
+( cd "$USERLAND" && ./build.sh >/dev/null )
 cp testprog/build/hello_elf.o "$OUT/hello_elf.o"
 cp "$UL/virtio_input_rs_elf.o" "$OUT/virtio_input_rs_elf.o"
 cp "$UL/virtio_blk_rs_elf.o" "$OUT/virtio_blk_rs_elf.o"
