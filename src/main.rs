@@ -3218,7 +3218,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                             e820(24, 0x9_FC00, 0x400, 2);     // [640K, 640K+1K) reserved (EBDA/BIOS)
                             e820(48, 0x100000, 0x0FE00000 - 0x100000, 1); // [1MiB, 254MiB) RAM
                             // cmdline at 0x20400
-                            let cmd = b"console=comconsole";
+                            let cmd = b"console=comconsole machdep.tsc_freq=2900000000";
                             core::ptr::copy_nonoverlapping(cmd.as_ptr(), base.add(0x20400), cmd.len());
                             *base.add(0x20400+cmd.len()) = 0;
                             core::ptr::write_unaligned(si_p.add(24) as *mut u64, 0x20400); // cmdline_paddr
