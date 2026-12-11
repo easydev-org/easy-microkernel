@@ -24,6 +24,7 @@ ld -r -b binary -o "$OUT/bzImage_bin.o" testprog/bzImage.bin
 ld -r -b binary -o "$OUT/vmlinux_bin.o" testprog/vmlinux.bin
 ld -r -b binary -o "$OUT/initramfs_bin.o" testprog/initramfs.cpio
 ld -r -b binary -o "$OUT/fc_vmlinux_bin.o" testprog/fc_vmlinux.bin
+ld -r -b binary -o "$OUT/unikraft_bin.o" testprog/unikraft.bin
 
 echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
@@ -125,6 +126,7 @@ rustc \
   -C link-arg="$OUT/vmlinux_bin.o" \
   -C link-arg="$OUT/initramfs_bin.o" \
   -C link-arg="$OUT/fc_vmlinux_bin.o" \
+  -C link-arg="$OUT/unikraft_bin.o" \
   -C link-arg="$OUT/hello_elf.o" \
   -C link-arg="$OUT/virtio_input_rs_elf.o" \
   -C link-arg="$OUT/virtio_blk_rs_elf.o" \

@@ -2963,7 +2963,42 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Load fc_vmlinux.bin by walking its ELF program headers and copying each
                 // PT_LOAD segment to its physical address (p_paddr). Then stash e_entry at
                 // guest GPA 0x1000 so the userland VMM can read it and set GUEST_RIP.
-                const TRY_DIRECT_VMLINUX: bool = true;
+                const TRY_UNIKRAFT: bool = true; // true: boot unikraft (32-bit ELF) instead of Linux
+                if TRY_UNIKRAFT {
+                    let u_s = unsafe { &_binary_testprog_unikraft_bin_start as *const u8 };
+                    let u_e = unsafe { &_binary_testprog_unikraft_bin_end as *const u8 };
+                    let u_len = u_e as usize - u_s as usize;
+                    if u_len > 0x1000 {
+                        unsafe {
+                            let d = core::slice::from_raw_parts(u_s, u_len);
+                            let r32 = |o: usize| -> u32 { let mut b=[0u8;4]; b.copy_from_slice(&d[o..o+4]); u32::from_le_bytes(b) };
+                            let r16 = |o: usize| -> u16 { let mut b=[0u8;2]; b.copy_from_slice(&d[o..o+2]); u16::from_le_bytes(b) };
+                            let e_entry = r32(0x18) as u64;      // ELF32 entry
+                            let e_phoff = r32(0x1c) as usize;
+                            let e_phentsize = r16(0x2a) as usize;
+                            let e_phnum = r16(0x2c) as usize;
+                            let mut loaded = 0u32;
+                            for i in 0..e_phnum {
+                                let off = e_phoff + i*e_phentsize;
+                                if r32(off) != 1 { continue; } // PT_LOAD
+                                let p_offset = r32(off+4) as usize;
+                                let p_paddr  = r32(off+12) as usize; // ELF32 p_paddr @+12
+                                let p_filesz = r32(off+16) as usize;
+                                let p_memsz  = r32(off+20) as usize;
+                                core::ptr::copy_nonoverlapping(u_s.add(p_offset), base.add(p_paddr), p_filesz);
+                                if p_memsz > p_filesz { core::ptr::write_bytes(base.add(p_paddr+p_filesz), 0, p_memsz-p_filesz); }
+                                loaded += 1;
+                            }
+                            core::ptr::write_unaligned(base.add(0x1000) as *mut u64, e_entry);
+                            *base.add(0x1008) = 1; // boot mode = 32-bit protected
+                            serial::write_str("[mk]   loaded UNIKRAFT: segments=");
+                            serial::write_u32(loaded);
+                            serial::write_str(" entry="); serial::write_hex(e_entry);
+                            serial::write_str(" mode=32bit\n");
+                        }
+                    }
+                }
+                const TRY_DIRECT_VMLINUX: bool = false;
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
@@ -3057,6 +3092,8 @@ extern "C" {
     static _binary_testprog_vmlinux_bin_start: u8;
     static _binary_testprog_fc_vmlinux_bin_start: u8;
     static _binary_testprog_fc_vmlinux_bin_end: u8;
+    static _binary_testprog_unikraft_bin_start: u8;
+    static _binary_testprog_unikraft_bin_end: u8;
     static _binary_testprog_vmlinux_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
     static _binary_build_hello_elf_end: u8;
