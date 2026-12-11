@@ -2985,8 +2985,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let mut sm = 0u8; for i in 0..mlen { sm = sm.wrapping_add(*madt.add(i)); }
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
-                    // FADT + DSDT: PVH-only. (Linux's virtio-mmio discovery via this DSDT triggers
-                    // a guest timer/idle stall before device enumeration; needs the timer fix first.)
+                    // FADT + DSDT: PVH-only (Linux's virtio-via-DSDT path stalls on guest timer).
                     if PVH_GUEST {
                     let fadt = base.add(0xE3000);
                     core::ptr::write_bytes(fadt, 0, 0x120);
