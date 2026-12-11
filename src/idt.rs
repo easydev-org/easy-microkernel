@@ -1611,6 +1611,12 @@ fn syscall(f: &mut TrapFrame) {
                             crate::vmm::guest_r12(h).unwrap_or(u64::MAX)
                         } else if which == 25 {
                             crate::vmm::guest_r13(h).unwrap_or(u64::MAX)
+                        } else if which == 30 {
+                            crate::vmm::last_cr2(h).unwrap_or(u64::MAX)
+                        } else if which == 31 {
+                            crate::vmm::last_pgs(h).unwrap_or(u64::MAX)
+                        } else if which == 32 {
+                            crate::vmm::last_pkgs(h).unwrap_or(u64::MAX)
                         } else {
                             crate::vmm::exit_qual(h).unwrap_or(u64::MAX)
                         },

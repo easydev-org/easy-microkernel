@@ -17,6 +17,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 // Recent VM-exit ring for post-mortem diagnosis (reason, qual, guest RIP).
 static EXIT_LOG: [AtomicUsize; 48] = [const { AtomicUsize::new(0) }; 48];
 static EXIT_IDX: AtomicUsize = AtomicUsize::new(0);
+static LAST_CR2: AtomicUsize = AtomicUsize::new(0);
+static LAST_PGS: AtomicUsize = AtomicUsize::new(0);
+static LAST_PKGS: AtomicUsize = AtomicUsize::new(0);
+static ENTRY_N: AtomicUsize = AtomicUsize::new(0);
 
 fn record_exit(reason: u16, qual: u64, rip: u64) {
     let i = EXIT_IDX.fetch_add(1, Ordering::Relaxed) % 16;
@@ -451,6 +455,9 @@ pub fn vmread_field(id: u64, field: u32) -> Option<u64> {
 pub fn exit_reason(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_reason) }
 pub fn exit_qual(id: u64) -> Option<u64> { vcpu(id).map(|v| v.last_exit_qual) }
 pub fn host_cr3(id: u64) -> Option<u64> { vcpu(id).map(|v| v.host_cr3) }
+pub fn last_cr2(_id: u64) -> Option<u64> { Some(LAST_CR2.load(Ordering::Relaxed) as u64) }
+pub fn last_pgs(_id: u64) -> Option<u64> { Some(LAST_PGS.load(Ordering::Relaxed) as u64) }
+pub fn last_pkgs(_id: u64) -> Option<u64> { Some(LAST_PKGS.load(Ordering::Relaxed) as u64) }
 pub fn guest_rax(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rax) }
 pub fn guest_rbx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rbx) }
 pub fn guest_rcx(id: u64) -> Option<u64> { vcpu(id).map(|v| v.guest_rcx) }
@@ -560,8 +567,17 @@ pub fn run(id: u64) -> Option<u64> {
     // not use KERNEL_GS_BASE (GS is permanently the per-cpu base), so it is safe
     // to borrow it: save easyos's, load the guest's, enter, then save the guest's
     // back (swapgs may have exchanged them) and restore easyos's.
-    let host_kgs = rdmsr(0xc0000102);
-    wrmsr(0xc0000102, v.guest_kernel_gs);
+    // GS_BASE has a VMCS field (loaded on entry) but KERNEL_GS_BASE does not. The
+    // guest's `swapgs` swaps the PHYSICAL MSRs; on exit we read them back into the
+    // shadow. Under nested KVM the VMCS GS_BASE field is NOT reliably re-saved by
+    // hardware, so we must push the shadow GS_BASE back into the VMCS before every
+    // entry — otherwise the first `swapgs` (syscall entry) sees a stale/zero GS and
+    // the per-CPU `%gs` load faults recursively until the task stack hits its guard.
+    // GS_BASE is a VMCS guest field: hardware saves it on exit / loads it on entry,
+    // so we do NOT touch it here. KERNEL_GS_BASE has no VMCS field; vmm_rs keeps it
+    // coherent with the guest's swapgs phase via a shared VM-entry-load / VM-exit-store
+    // MSR-list slot. We must therefore NOT write the physical KERNEL_GS_BASE from the
+    // stale shadow (doing so used to zero it and break the guest's entry `swapgs`).
     // Virtualize the syscall MSRs: load the guest's STAR/LSTAR/CSTAR/FMASK so the
     // guest's `syscall` jumps to ITS OWN entry (not easyos's). Save easyos's first.
     const VIRT_SYSCALL_MSR: bool = false;
@@ -573,7 +589,23 @@ pub fn run(id: u64) -> Option<u64> {
         if v.guest_star != 0 { wrmsr(0xc0000081, v.guest_star); }
         if v.guest_lstar != 0 { wrmsr(0xc0000082, v.guest_lstar); }
     }
+    { let en = ENTRY_N.fetch_add(1, Ordering::Relaxed);
+      if en >= 20000 && en <= 60000 && en % 500 == 0 {
+        let cs = vmread(0x0802) & 0xffff;
+        crate::serial::write_str("[g] n="); crate::serial::write_u32(en as u32);
+        crate::serial::write_str(" cs="); crate::serial::write_hex(cs);
+        crate::serial::write_str(" ph_gs="); crate::serial::write_hex(rdmsr(0xc0000101));
+        crate::serial::write_str(" ph_kgs="); crate::serial::write_hex(rdmsr(0xc0000102));
+        crate::serial::write_str(" vm_gs="); crate::serial::write_hex(vmread(0x6810));
+        crate::serial::write_str(" sh_gs="); crate::serial::write_hex(v.guest_gs_base);
+        crate::serial::write_str(" sh_kgs="); crate::serial::write_hex(v.guest_kernel_gs);
+        crate::serial::write_str(" rip="); crate::serial::write_hex(vmread(0x681e));
+        crate::serial::write_str("\n");
+      }
+    }
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    let pgs = rdmsr(0xc0000101);
+    let pkgs = rdmsr(0xc0000102);
     // Restore easyos's syscall MSRs; keep the guest's shadow as read back.
     if VIRT_SYSCALL_MSR {
         if v.guest_lstar != 0 { v.guest_lstar = rdmsr(0xc0000082); }
@@ -582,9 +614,16 @@ pub fn run(id: u64) -> Option<u64> {
     }
     // After exit, the physical MSRs may have been swapped by guest swapgs. Save the
     // guest's GS/KERNEL_GS back into the shadow, then restore easyos's KERNEL_GS.
-    v.guest_gs_base = rdmsr(0xc0000101);
+    // The guest's GS base at exit is whatever hardware saved into the VMCS guest
+    // field (0x6810) — NOT rdmsr(GS_BASE), which returns easyos's restored host
+    // base. Reading rdmsr here used to corrupt the shadow whenever an exit landed
+    // between the guest's `swapgs` and its iret, poisoning the per-CPU GS and
+    // causing recursive #PF until the task stack hit its guard page.
+    v.guest_gs_base = vmread(VMCS_GUEST_GS_BASE);
     v.guest_kernel_gs = rdmsr(0xc0000102);
-    wrmsr(0xc0000102, host_kgs);
+    // Capture the PHYSICAL GS/KGS as seen right at VM-exit (post-guest, pre-restore).
+    LAST_PGS.store(pgs as usize, Ordering::Relaxed);
+    LAST_PKGS.store(pkgs as usize, Ordering::Relaxed);
     if r == u64::MAX {
         // VM-entry failed. Print raw return, vmcs_pa, load_vmcs result, instr-error.
         crate::serial::write_str("[mk]   VMFAIL r=");
