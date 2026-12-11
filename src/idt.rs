@@ -452,11 +452,22 @@ fn syscall(f: &mut TrapFrame) {
     let num = f.rax;
     let ret: u64 = match num {
         SYS_LOG => {
-            serial::write_str("[mk]   syscall#1 log from task ");
-            serial::write_u32(tid as u32);
-            serial::write_str(" (rdi=");
-            serial::write_u32(f.rdi as u32);
-            serial::write_str(")\n");
+            // Silent by default: this fires for every SYS_LOG and floods the shared UART,
+            // interleaving/corrupting the guest's serial output (BSD/Linux console).
+            // Set EASYOS_LOG_SPAM=1 to re-enable the trace.
+            // Print only high-value VMM diagnostic tags (0xDE00..0xDEFF) — not the per-syscall
+            // trace, which floods the serial. Keeps guest output readable while letting the
+            // VMM report VM-entry/PVH/boot progress.
+            const LOG_SPAM: bool = false;
+            let show = (f.rdi & 0xff00) == 0xDE00;
+            if LOG_SPAM || show {
+                serial::write_str("[mk]   syscall#1 log from task ");
+                serial::write_u32(tid as u32);
+                serial::write_str(" (rdi=");
+                serial::write_u32(f.rdi as u32);
+                serial::write_str(")\n");
+            }
+            let _ = tid;
             if f.rdi == 0xB002 {
                 sched::SHM_READER_OK.store(true, Ordering::SeqCst);
             }

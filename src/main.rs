@@ -3008,7 +3008,95 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         }
                     }
                 }
-                const TRY_DIRECT_VMLINUX: bool = true;
+                // ---- PVH direct boot for BSD ELF kernels (NetBSD/FreeBSD microvm) ----
+                // Both expose a Xen PVH note: XEN_ELFNOTE_PHYS32_ENTRY (type 18) = 32-bit entry.
+                // We load the ELF64 PT_LOAD segments at their p_paddr, then build an
+                // hvm_start_info (PVH) and mark 32-bit PVH mode for the VMM (0x1008=1).
+                const TRY_NETBSD: bool = true;
+                if TRY_NETBSD {
+                    let nl_s = unsafe { &_binary_testprog_freebsd_bin_start as *const u8 };
+                    let nl_e = unsafe { &_binary_testprog_freebsd_bin_end as *const u8 };
+                    let nl_len = nl_e as usize - nl_s as usize;
+                    if nl_len > 0x100000 {
+                        unsafe {
+                            let d = core::slice::from_raw_parts(nl_s, nl_len);
+                            let r16 = |o: usize| -> u16 { let mut b=[0u8;2]; b.copy_from_slice(&d[o..o+2]); u16::from_le_bytes(b) };
+                            let r32 = |o: usize| -> u32 { let mut b=[0u8;4]; b.copy_from_slice(&d[o..o+4]); u32::from_le_bytes(b) };
+                            let r64 = |o: usize| -> u64 { let mut b=[0u8;8]; b.copy_from_slice(&d[o..o+8]); u64::from_le_bytes(b) };
+                            let e_phoff = r64(0x20) as usize;
+                            let e_phentsize = r16(0x36) as usize;
+                            let e_phnum = r16(0x38) as usize;
+                            let mut loaded = 0u32;
+                            let mut phys32_entry: u64 = 0;
+                            for i in 0..e_phnum {
+                                let off = e_phoff + i * e_phentsize;
+                                let p_type = r32(off);
+                                if p_type == 1 { // PT_LOAD
+                                    let p_offset = r64(off+8) as usize;
+                                    let p_paddr  = r64(off+24) as usize;
+                                    let p_filesz = r64(off+32) as usize;
+                                    let p_memsz  = r64(off+40) as usize;
+                                    core::ptr::copy_nonoverlapping(nl_s.add(p_offset), base.add(p_paddr), p_filesz);
+                                    if p_memsz > p_filesz { core::ptr::write_bytes(base.add(p_paddr+p_filesz), 0, p_memsz-p_filesz); }
+                                    loaded += 1;
+                                } else if p_type == 4 { // PT_NOTE: scan for type 18 (PHYS32_ENTRY)
+                                    let p_offset = r64(off+8) as usize;
+                                    let nlen = r64(off+32) as usize;
+                                    let mut j = 0usize;
+                                    while j + 12 <= nlen {
+                                        let namesz = r32(p_offset + j) as usize;
+                                        let descsz = r32(p_offset + j + 4) as usize;
+                                        let ntype = r32(p_offset + j + 8);
+                                        let dstart = p_offset + j + 12 + ((namesz + 3) & !3);
+                                        if ntype == 18 && descsz >= 4 {
+                                            phys32_entry = r32(dstart) as u64;
+                                        }
+                                        j = dstart + ((descsz + 3) & !3) - p_offset;
+                                    }
+                                }
+                            }
+                            if phys32_entry == 0 { phys32_entry = 0xffffff8020b460 & 0xffff_ffff; }
+                            // hvm_start_info (PVH v1) at GPA 0x20000; memmap + cmdline after.
+                            let si = 0x20000usize;
+                            let si_p = base.add(si);
+                            core::ptr::write_bytes(si_p, 0, 0x200);
+                            // magic 0x336ec578, version 1, flags 0, nr_modules 0
+                            core::ptr::write_unaligned(si_p as *mut u32, 0x336e_c578);
+                            core::ptr::write_unaligned(si_p.add(4) as *mut u32, 1);
+                            core::ptr::write_unaligned(si_p.add(8) as *mut u32, 0);
+                            core::ptr::write_unaligned(si_p.add(12) as *mut u32, 0);
+                            // memmap at 0x20200: low 640K RAM + [1MB, top) RAM
+                            let mm = base.add(0x20200);
+                            let e820 = |o: usize, addr: u64, size: u64, typ: u32| {
+                                core::ptr::write_unaligned(mm.add(o) as *mut u64, addr);
+                                core::ptr::write_unaligned(mm.add(o+8) as *mut u64, size);
+                                core::ptr::write_unaligned(mm.add(o+16) as *mut u32, typ);
+                                core::ptr::write_unaligned(mm.add(o+20) as *mut u32, 0);
+                            };
+                            e820(0, 0, 0x9_FC00, 1);
+                            e820(24, 0x100000, 0x0FE00000 - 0x100000, 1);
+                            core::ptr::write_unaligned(si_p.add(16) as *mut u64, 0x20200); // memmap_paddr
+                            core::ptr::write_unaligned(si_p.add(20) as *mut u32, 2);       // memmap_entries
+                            // cmdline at 0x20400
+                            let cmd = b"-h";
+                            core::ptr::copy_nonoverlapping(cmd.as_ptr(), base.add(0x20400), cmd.len());
+                            *base.add(0x20400+cmd.len()) = 0;
+                            core::ptr::write_unaligned(si_p.add(24) as *mut u64, 0x20400);
+                            // Tell VMM: entry@0x1000, 32-bit PVH mode@0x1008=1, start_info@0x1010.
+                            core::ptr::write_unaligned(base.add(0x1000) as *mut u64, phys32_entry);
+                            *base.add(0x1008) = 1;
+                            core::ptr::write_unaligned(base.add(0x1010) as *mut u64, si as u64);
+                            serial::write_str("[mk]   loaded FreeBSD PVH: segs=");
+                            serial::write_u32(loaded);
+                            serial::write_str(" phys32_entry="); serial::write_hex(phys32_entry);
+                            serial::write_str(" start_info="); serial::write_hex(si as u64);
+                            serial::write_str("\n");
+                        }
+                    } else {
+                        serial::write_str("[mk]   WARN netbsd not embedded\n");
+                    }
+                }
+                const TRY_DIRECT_VMLINUX: bool = false;
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
@@ -3103,6 +3191,8 @@ extern "C" {
     static _binary_testprog_fc_vmlinux_bin_start: u8;
     static _binary_testprog_fc_vmlinux_bin_end: u8;
     static _binary_testprog_unikraft_bin_start: u8;
+    static _binary_testprog_freebsd_bin_start: u8;
+    static _binary_testprog_freebsd_bin_end: u8;
     static _binary_testprog_unikraft_bin_end: u8;
     static _binary_testprog_vmlinux_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
