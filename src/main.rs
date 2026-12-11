@@ -1328,6 +1328,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // stdcompat: async/await + a no_std executor on easyos (Phase A of tokio compat).
+    {
+        let img = unsafe {
+            let s = &_binary_build_asyncdemo_elf_start as *const u8;
+            let e = &_binary_build_asyncdemo_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let tid = sched::spawn(img).expect("spawn asyncdemo");
+        sched::run();
+        pass(
+            sched::task_exit_code(tid) == 0,
+            "stdcompat: async/await + no_std block_on executor ran on easyos (no POSIX)",
+        );
+    }
+
     // Session/RPC demo: a safe-Rust calc service + client speaking through a
     // typed Session (shared opcode definition in libeasyrt::calc, atomic SYS_CALL).
     {
@@ -2899,40 +2914,57 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 //   e_entry (physical) = 0x3f26440  (real 64-bit startup_64, in seg1)
                 // Copy both PT_LOAD segments to their paddrs, then tell the VMM to enter
                 // at 0x3f26440 in 64-bit long mode with rsi=boot_params.
-                const TRY_DIRECT_VMLINUX: bool = false; // true: direct 64-bit entry (needs long-mode VMCS fix)
+                // ---- DIRECT vmlinux load (generic ELF PT_LOAD, Firecracker minimal kernel) ----
+                // Load fc_vmlinux.bin by walking its ELF program headers and copying each
+                // PT_LOAD segment to its physical address (p_paddr). Then stash e_entry at
+                // guest GPA 0x1000 so the userland VMM can read it and set GUEST_RIP.
+                const TRY_DIRECT_VMLINUX: bool = true;
                 if TRY_DIRECT_VMLINUX {
-                    let vl_s = unsafe { &_binary_testprog_vmlinux_bin_start as *const u8 };
-                    let vl_e = unsafe { &_binary_testprog_vmlinux_bin_end as *const u8 };
+                    let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
+                    let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
                     let vl_len = vl_e as usize - vl_s as usize;
-                    if vl_len > 0x3000000 {
-                        // seg0
-                        let seg0_off = 0x200000usize; let seg0_pa = 0x1000000usize; let seg0_len = 0x2855444usize;
-                        // seg1
-                        let seg1_off = 0x2c00000usize; let seg1_pa = 0x3a00000usize; let seg1_len = 0x1600000usize;
+                    if vl_len > 0x100000 {
                         unsafe {
-                            core::ptr::copy_nonoverlapping(vl_s.add(seg0_off), base.add(seg0_pa), seg0_len);
-                            core::ptr::copy_nonoverlapping(vl_s.add(seg1_off), base.add(seg1_pa), seg1_len);
-                            // PATCH: skip verify_cpu at guest GPA 0x3f2646e (call 0x139e300).
-                            // We are already executing 64-bit code, so long-mode support is
-                            // proven; the capability probe's pushf faults under our nested
-                            // context. Replace `e8 8d 7e 47 fd` (call) with `31 c0 90 90 90`
-                            // (xor eax,eax ; nop*3) so verify_cpu's result is "OK" and boot
-                            // continues past it.
-                            let skp = 0x3f2646eu64;
-                            let want = [0xe8u8,0x8d,0x7e,0x47,0xfd];
-                            let mut okp = true;
-                            for k in 0..5 { if *base.add(skp as usize + k) != want[k] { okp = false; break; } }
-                            if okp {
-                                let rep = [0x31u8,0xc0,0x90,0x90,0x90];
-                                core::ptr::copy_nonoverlapping(rep.as_ptr(), base.add(skp as usize), 5);
-                                serial::write_str("[mk]   patched verify_cpu call -> xor eax,eax (skip CPU probe)\n");
-                            } else {
-                                serial::write_str("[mk]   WARN verify_cpu call pattern mismatch\n");
+                            let d = core::slice::from_raw_parts(vl_s, vl_len);
+                            let rd_u64 = |o: usize| -> u64 {
+                                let mut b = [0u8;8]; b.copy_from_slice(&d[o..o+8]); u64::from_le_bytes(b)
+                            };
+                            let rd_u16 = |o: usize| -> u16 {
+                                let mut b = [0u8;2]; b.copy_from_slice(&d[o..o+2]); u16::from_le_bytes(b)
+                            };
+                            let rd_u32 = |o: usize| -> u32 {
+                                let mut b = [0u8;4]; b.copy_from_slice(&d[o..o+4]); u32::from_le_bytes(b)
+                            };
+                            let e_entry = rd_u64(0x18);
+                            let e_phoff = rd_u64(0x20);
+                            let e_phentsize = rd_u16(0x36) as usize;
+                            let e_phnum = rd_u16(0x38) as usize;
+                            let mut loaded = 0u32;
+                            for i in 0..e_phnum {
+                                let off = e_phoff as usize + i * e_phentsize;
+                                let p_type = rd_u32(off);
+                                if p_type != 1 { continue; } // PT_LOAD
+                                let p_offset = rd_u64(off+8) as usize;
+                                let p_paddr  = rd_u64(off+24) as usize;
+                                let p_filesz = rd_u64(off+32) as usize;
+                                let p_memsz  = rd_u64(off+40) as usize;
+                                // copy file bytes, zero the bss tail
+                                core::ptr::copy_nonoverlapping(vl_s.add(p_offset), base.add(p_paddr), p_filesz);
+                                if p_memsz > p_filesz {
+                                    core::ptr::write_bytes(base.add(p_paddr + p_filesz), 0, p_memsz - p_filesz);
+                                }
+                                loaded += 1;
                             }
+                            // Stash entry at guest GPA 0x1000.
+                            core::ptr::write_unaligned(base.add(0x1000) as *mut u64, e_entry);
+                            serial::write_str("[mk]   loaded Firecracker vmlinux: segments=");
+                            serial::write_u32(loaded);
+                            serial::write_str(" entry=");
+                            serial::write_hex(e_entry);
+                            serial::write_str("\n");
                         }
-                        serial::write_str("[mk]   direct vmlinux staged: seg0@0x1000000 seg1@0x3a00000 entry=0x3f26440\n");
                     } else {
-                        serial::write_str("[mk]   WARN vmlinux not embedded\n");
+                        serial::write_str("[mk]   WARN fc vmlinux not embedded\n");
                     }
                 }
                 // Signal the VMM to boot Linux: mark via the code page (first byte 'L').
@@ -2978,6 +3010,8 @@ extern "C" {
     static _binary_testprog_bzImage_bin_start: u8;
     static _binary_testprog_bzImage_bin_end: u8;
     static _binary_testprog_vmlinux_bin_start: u8;
+    static _binary_testprog_fc_vmlinux_bin_start: u8;
+    static _binary_testprog_fc_vmlinux_bin_end: u8;
     static _binary_testprog_vmlinux_bin_end: u8;
     static _binary_build_hello_elf_start: u8;
     static _binary_build_hello_elf_end: u8;
@@ -3134,6 +3168,8 @@ extern "C" {
     static _binary_build_init_elf_end: u8;
     static _binary_build_hello_rs_elf_start: u8;
     static _binary_build_hello_rs_elf_end: u8;
+    static _binary_build_asyncdemo_elf_start: u8;
+    static _binary_build_asyncdemo_elf_end: u8;
     static _binary_build_calcserver_rs_elf_start: u8;
     static _binary_build_calcserver_rs_elf_end: u8;
     static _binary_build_calcclient_rs_elf_start: u8;
