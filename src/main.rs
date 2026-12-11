@@ -2950,8 +2950,8 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *xsdt.add(10) = 0; // checksum placeholder
                     wx(10, b"EASYOS");
                     core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
-                    core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000);
-                    let xlen = 36+16;
+                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // FADT (PVH)
+                    let xlen = if PVH_GUEST { 36+16 } else { 36+8 };
                     core::ptr::write_unaligned(xsdt.add(4) as *mut u32, xlen as u32);
                     let mut sx = 0u8; for i in 0..xlen { sx = sx.wrapping_add(*xsdt.add(i)); }
                     *xsdt.add(9) = 0u8.wrapping_sub(sx);
@@ -2986,7 +2986,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
                     // FADT + DSDT: PVH-only (Linux's virtio-via-DSDT path stalls on guest timer).
-                    {
+                    if PVH_GUEST {
                     let fadt = base.add(0xE3000);
                     core::ptr::write_bytes(fadt, 0, 0x120);
                     let wf = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), fadt.add(o), v.len()); };
