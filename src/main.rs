@@ -2963,7 +2963,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Load fc_vmlinux.bin by walking its ELF program headers and copying each
                 // PT_LOAD segment to its physical address (p_paddr). Then stash e_entry at
                 // guest GPA 0x1000 so the userland VMM can read it and set GUEST_RIP.
-                const TRY_UNIKRAFT: bool = true; // true: boot unikraft (32-bit ELF) instead of Linux
+                const TRY_UNIKRAFT: bool = false; // true: boot unikraft (32-bit ELF) instead of Linux
                 if TRY_UNIKRAFT {
                     let u_s = unsafe { &_binary_testprog_unikraft_bin_start as *const u8 };
                     let u_e = unsafe { &_binary_testprog_unikraft_bin_end as *const u8 };
@@ -2998,7 +2998,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         }
                     }
                 }
-                const TRY_DIRECT_VMLINUX: bool = false;
+                const TRY_DIRECT_VMLINUX: bool = true;
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
