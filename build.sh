@@ -40,6 +40,7 @@ cp "$UL/vmm_rs_elf.o" "$OUT/vmm_rs_elf.o"
 cp "$UL/hello_rs_elf.o" "$OUT/hello_rs_elf.o"
 cp "$UL/asyncdemo_elf.o" "$OUT/asyncdemo_elf.o"
 cp "$UL/threaddemo_elf.o" "$OUT/threaddemo_elf.o"
+cp "$UL/parkdemo_elf.o" "$OUT/parkdemo_elf.o"
 cp "$UL/consoleserver_rs_elf.o" "$OUT/consoleserver_rs_elf.o"
 cp "$UL/timerserver_rs_elf.o" "$OUT/timerserver_rs_elf.o"
 cp "$UL/calcserver_rs_elf.o" "$OUT/calcserver_rs_elf.o"
@@ -133,6 +134,7 @@ rustc \
   -C link-arg="$OUT/hello_rs_elf.o" \
   -C link-arg="$OUT/asyncdemo_elf.o" \
   -C link-arg="$OUT/threaddemo_elf.o" \
+  -C link-arg="$OUT/parkdemo_elf.o" \
   -C link-arg="$OUT/consoleserver_rs_elf.o" \
   -C link-arg="$OUT/timerserver_rs_elf.o" \
   -C link-arg="$OUT/calcserver_rs_elf.o" \

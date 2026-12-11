@@ -173,6 +173,8 @@ pub const SYS_CAP_REVOKE: u64 = 74; // recursively revoke slot rdi
 pub const SYS_CAP_COPY: u64 = 75; // grant own cap rdi to target tid rsi with rights rdx
 pub const SYS_TASK_CREATE: u64 = 80; // create task from segments (ELF-agnostic): entry,stack,segptr,nseg
 pub const SYS_THREAD_CREATE: u64 = 115; // create a thread sharing the CALLER's address space: entry, stack_top, arg -> tid
+pub const SYS_THREAD_PARK: u64 = 116; // block the current thread until unparked (lost-wakeup-safe)
+pub const SYS_THREAD_UNPARK: u64 = 117; // wake parked thread rdi (or latch a pending unpark)
 pub const SYS_SET_SUPERVISOR: u64 = 81; // make caller the fault supervisor of tid rdi (notif slot rsi)
 pub const SYS_FAULT_INFO: u64 = 82; // fault info of faulted task rdi -> u64[3] at rsi (addr,rip,err); returns 1/0
 pub const SYS_TASK_KILL: u64 = 83; // kill task rdi (supervisor action)
@@ -804,6 +806,13 @@ fn syscall(f: &mut TrapFrame) {
                 Some(c) => c as u64,
                 None => u64::MAX,
             }
+        }
+        SYS_THREAD_PARK => {
+            sched::park_self();
+            0
+        }
+        SYS_THREAD_UNPARK => {
+            if sched::unpark_task(f.rdi as usize) { 0 } else { u64::MAX }
         }
         SYS_WAIT => sched::wait(f.rdi as usize) as u64,
         SYS_YIELD => {

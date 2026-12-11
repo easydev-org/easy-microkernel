@@ -93,6 +93,9 @@ pub struct Task {
     pub fault_err: u64,  // error code / vector
     pub exit_code: i64,
     pub waking_at: u64, // tick to wake from sleep (0 = not sleeping)
+    /// park()/unpark(): a pending unpark that arrived before/independently of a
+    /// park is latched here so the next park returns immediately (no lost wakeup).
+    pub unpark_pending: bool,
     pub pref_cpu: u8,  // core this task is pinned to (SMP)
     pub prio: u8,      // scheduling priority (0 = highest); same-prio is round-robin
     // ---- MCS-style scheduling context (bind 1:1 to the TCB) ----
@@ -148,6 +151,7 @@ impl Task {
             fault_err: 0,
             exit_code: 0,
             waking_at: 0,
+            unpark_pending: false,
             pref_cpu: 0,
             prio: 128,
             sc_budget: 0,
@@ -1659,6 +1663,7 @@ pub fn wait_notification(id: u64) -> u64 {
 }
 
 pub const BLK_NOTIFY: u8 = 5;
+pub const BLK_PARK: u8 = 7; // blocked in thread::park()
 
 /// Spawn a child of `parent` from an ELF image. Returns the new tid.
 pub fn spawn_child(parent: usize, image: &[u8]) -> Option<usize> {
@@ -1756,6 +1761,44 @@ pub fn wake_sleepers() {
             rq_enqueue_locked(i);
         }
     }
+}
+
+/// park(): block the current thread until unpark() is called on it. If an unpark
+/// already arrived (unpark_pending), consume it and return immediately — no lost
+/// wakeup. This is the primitive behind tokio's thread park/unpark.
+pub fn park_self() {
+    {
+        let _l = crate::sync::SCHED.lock();
+        let me = cur();
+        let t = task_mut(me);
+        if t.unpark_pending {
+            t.unpark_pending = false;
+            return;
+        }
+        t.blk_kind = BLK_PARK;
+        t.state = ST_BLOCKED;
+    }
+    schedule();
+    // Consume the pending unpark that woke us.
+    let _l = crate::sync::SCHED.lock();
+    task_mut(cur()).unpark_pending = false;
+}
+
+/// unpark(tid): wake a specific parked thread, or latch a pending unpark if it is
+/// not yet parked. Safe to call spuriously (multiple unpark => at most one wake).
+pub fn unpark_task(tid: usize) -> bool {
+    if tid == 0 || tid >= MAX_TASKS { return false; }
+    let _l = crate::sync::SCHED.lock();
+    let t = task_mut(tid);
+    if t.state == ST_BLOCKED && t.blk_kind == BLK_PARK {
+        t.blk_kind = 0;
+        t.state = ST_RUNNABLE;
+        rq_enqueue_locked(tid);
+    } else {
+        // Not parked yet: latch so a subsequent park returns immediately.
+        t.unpark_pending = true;
+    }
+    true
 }
 
 /// One loadable segment for SYS_TASK_CREATE: destination vaddr, file bytes to
