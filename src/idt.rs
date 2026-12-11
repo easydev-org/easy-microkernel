@@ -172,6 +172,7 @@ pub const SYS_CAP_DERIVE: u64 = 73; // derive weaker cap from slot rdi with righ
 pub const SYS_CAP_REVOKE: u64 = 74; // recursively revoke slot rdi
 pub const SYS_CAP_COPY: u64 = 75; // grant own cap rdi to target tid rsi with rights rdx
 pub const SYS_TASK_CREATE: u64 = 80; // create task from segments (ELF-agnostic): entry,stack,segptr,nseg
+pub const SYS_THREAD_CREATE: u64 = 115; // create a thread sharing the CALLER's address space: entry, stack_top, arg -> tid
 pub const SYS_SET_SUPERVISOR: u64 = 81; // make caller the fault supervisor of tid rdi (notif slot rsi)
 pub const SYS_FAULT_INFO: u64 = 82; // fault info of faulted task rdi -> u64[3] at rsi (addr,rip,err); returns 1/0
 pub const SYS_TASK_KILL: u64 = 83; // kill task rdi (supervisor action)
@@ -793,6 +794,15 @@ fn syscall(f: &mut TrapFrame) {
                     Some(c) => c as u64,
                     None => u64::MAX,
                 }
+            }
+        }
+        SYS_THREAD_CREATE => {
+            // rdi = entry, rsi = user stack top, rdx = arg (passed in a register to
+            // the new thread's start). Creates a TCB that SHARES the caller's CR3
+            // (seL4 VSpace sharing): memory is common to both threads. Returns tid.
+            match sched::thread_create(tid, f.rdi, f.rsi, f.rdx) {
+                Some(c) => c as u64,
+                None => u64::MAX,
             }
         }
         SYS_WAIT => sched::wait(f.rdi as usize) as u64,

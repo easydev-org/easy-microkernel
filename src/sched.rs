@@ -79,6 +79,10 @@ pub struct Task {
     pub pending_reply_to: i16,
     pub pending_reply_ep: u64,
     pub parent: i16,   // parent tid (-1 for root/kernel-spawned)
+    /// True when this thread SHARES another TCB's VSpace (CR3). A thread created
+    /// via SYS_THREAD_CREATE does not own its page tables, so teardown must NOT
+    /// free_cr3 (the owner's exit does). Mirrors seL4's TCB VSpace sharing.
+    pub shared_vspace: bool,
     /// Fault delegation (seL4-style): if `sup_tid >= 0`, a fault in this task is
     /// reported to that supervisor (its notification cap at `sup_notif`) instead
     /// of the task being killed unconditionally. -1 = no supervisor.
@@ -120,6 +124,7 @@ impl Task {
             entry: 0,
             user_rsp: 0,
             start_arg: 0,
+            shared_vspace: false,
             fpu_disabled: false,
             caps: CapTable::new(),
             blk_ep: 0,
@@ -1021,7 +1026,7 @@ pub fn reclaim_dead() {
     for i in 1..MAX_TASKS {
         let t = task_mut(i);
         if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
-            paging::free_user_space(t.cr3);
+            if !t.shared_vspace { paging::free_user_space(t.cr3); }
             free_kstack(t.kstack_phys);
             t.cr3 = 0;
             t.pcid = 0;
@@ -1766,6 +1771,42 @@ pub struct Seg {
 
 /// Create a task from an explicit list of memory segments (mechanism only — the
 /// kernel does NOT know about ELF; a user-space loader builds `segs`).
+/// Create a new thread in the CALLER's address space (shared CR3), seL4-style
+/// (`seL4_TCB_Configure(vspace_root = parent's vspace)`). The new TCB gets its own
+/// kernel stack and user stack/entry but reuses `parent`'s page tables, so memory
+/// written by one thread is visible to the other — the basis for real threads
+/// (tokio multi-task, one-thread-per-vCPU in easy-hypervisor). Teardown of a
+/// shared-vspace thread does NOT free the page tables (the owner frees them).
+pub fn thread_create(parent: usize, entry: u64, stack_top: u64, arg: u64) -> Option<usize> {
+    let _l = crate::sync::SCHED.lock();
+    let parent_cr3 = task(parent).cr3;
+    let parent_pcid = task(parent).pcid;
+    if parent_cr3 == 0 { return None; }
+    let tid = unsafe {
+        let mut found = None;
+        for i in 1..MAX_TASKS {
+            if task(i).state == ST_UNUSED { found = Some(i); break; }
+        }
+        found?
+    };
+    let t = task_mut(tid);
+    t.cr3 = parent_cr3;        // SHARE the address space
+    t.pcid = parent_pcid;      // same PCID (same page tables)
+    t.shared_vspace = true;
+    t.entry = entry;
+    t.user_rsp = stack_top;
+    t.start_arg = arg;
+    t.state = ST_RUNNABLE;
+    t.blk_kind = 0;
+    t.parent = parent as i16;
+    t.pref_cpu = crate::smp::this_cpu() as u8;
+    let (kphys, ktop) = alloc_kstack().expect("kstack alloc");
+    init_task_kstack(t, kphys, ktop);
+    t.caps.mint(ObjKind::ClockPage, Rights::READ, 0);
+    rq_enqueue_locked(tid);
+    Some(tid)
+}
+
 pub fn spawn_from_segments(parent: usize, entry: u64, stack_top: u64, segs: &[Seg]) -> Option<usize> {
     let (pml4) = crate::user::build_from_segments(segs, stack_top)?;
     let _l = crate::sync::SCHED.lock();
@@ -1816,7 +1857,7 @@ pub fn spawn(image: &[u8]) -> Option<usize> {
             for i in 1..MAX_TASKS {
                 let t = task_mut(i);
                 if t.state == ST_DEAD && t.cr3 != 0 && t.cr3 != active {
-                    paging::free_user_space(t.cr3);
+                    if !t.shared_vspace { paging::free_user_space(t.cr3); }
                     free_kstack(t.kstack_phys);
                     t.cr3 = 0;
                     t.pcid = 0;

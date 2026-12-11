@@ -1343,6 +1343,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
         );
     }
 
+    // SYS_THREAD_CREATE: real threads sharing one address space (seL4 VSpace share).
+    {
+        let img = unsafe {
+            let s = &_binary_build_threaddemo_elf_start as *const u8;
+            let e = &_binary_build_threaddemo_elf_end as *const u8;
+            core::slice::from_raw_parts(s, e as usize - s as usize)
+        };
+        let tid = sched::spawn(img).expect("spawn threaddemo");
+        sched::run();
+        pass(
+            sched::task_exit_code(tid) == 0,
+            "kernel: SYS_THREAD_CREATE — 2 threads shared one address space (seL4 VSpace sharing), COUNTER=3000",
+        );
+    }
+
     // Session/RPC demo: a safe-Rust calc service + client speaking through a
     // typed Session (shared opcode definition in libeasyrt::calc, atomic SYS_CALL).
     {
@@ -3170,6 +3185,8 @@ extern "C" {
     static _binary_build_hello_rs_elf_end: u8;
     static _binary_build_asyncdemo_elf_start: u8;
     static _binary_build_asyncdemo_elf_end: u8;
+    static _binary_build_threaddemo_elf_start: u8;
+    static _binary_build_threaddemo_elf_end: u8;
     static _binary_build_calcserver_rs_elf_start: u8;
     static _binary_build_calcserver_rs_elf_end: u8;
     static _binary_build_calcclient_rs_elf_start: u8;
