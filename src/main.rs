@@ -2782,7 +2782,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0 nokaslr acpi=off initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
+                let cmd = b"console=ttyS0 nokaslr acpi=off lpj=5750000 initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());

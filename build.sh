@@ -22,6 +22,7 @@ UL="$USERLAND/build"
 echo "[build] wrapping bzImage"
 ld -r -b binary -o "$OUT/bzImage_bin.o" testprog/bzImage.bin
 ld -r -b binary -o "$OUT/vmlinux_bin.o" testprog/vmlinux.bin
+ld -r -b binary -o "$OUT/initramfs_bin.o" testprog/initramfs.cpio
 
 echo "[build] building embedded test server ELF"
 ./testprog/build.sh >/dev/null
@@ -117,6 +118,7 @@ rustc \
   -C link-arg="-zmax-page-size=0x1000" \
   -C link-arg="$OUT/bzImage_bin.o" \
   -C link-arg="$OUT/vmlinux_bin.o" \
+  -C link-arg="$OUT/initramfs_bin.o" \
   -C link-arg="$OUT/hello_elf.o" \
   -C link-arg="$OUT/virtio_input_rs_elf.o" \
   -C link-arg="$OUT/virtio_blk_rs_elf.o" \
