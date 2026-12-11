@@ -2998,8 +2998,100 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     } // end PVH_GUEST FADT/DSDT
 
                     // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
-                    core::ptr::write_unaligned(bp.add(0x070) as *mut u64, 0xE0000);
+                    core::ptr::write_unaligned(bp.add(0x070) as *mut u64, if PVH_GUEST { 0 } else { 0xE0000 });
+                    if PVH_GUEST {
+                        // Suppress ACPI for PVH guests: FreeBSD/NetBSD MICROVM are built with
+                        // ACPI disabled and use the MP table. Publishing an ACPI RSDP routes them
+                        // down an ACPI/pmap ordering that faults early.
+                        core::ptr::write_bytes(base.add(0xE0000), 0, 16); // clear "RSD PTR "
+                    }
                     let _ = xsdt_pa;
+                }
+                // ---- Intel MP table for non-ACPI PVH guests (FreeBSD/NetBSD MICROVM) ----
+                // Both are built with "ACPI disabled, use legacy MP tables"; they enumerate the
+                // ioapic and virtio-mmio transports ONLY through an MP table at 0xF0000. Without
+                // this, NetBSD never finds mainbus/ioapic and FreeBSD's pmap ordering differs.
+                // (Ported from easyemu's mptable.rs: floating pointer @0xF0000, config @0xF1000.)
+                if PVH_GUEST {
+                    unsafe {
+                        let fp = base.add(0xF0000usize);
+                        let mpc = base.add(0xF1000usize);
+                        core::ptr::write_bytes(fp, 0, 0x1000);
+                        core::ptr::write_bytes(mpc, 0, 0x1000);
+                        // Build the config table body into mpc + 44 (after the 44-byte header).
+                        let mut o = 44usize; // current offset within the config table
+                        let wb = |mo: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), mpc.add(mo), v.len()); };
+                        let wu16 = |mo: usize, v: u16| core::ptr::write_unaligned(mpc.add(mo) as *mut u16, v);
+                        let wu32 = |mo: usize, v: u32| core::ptr::write_unaligned(mpc.add(mo) as *mut u32, v);
+                        // One processor (BSP).
+                        // MpcCpu: type(0) apicid(1) apicver(2) cpuflag(3) cpufeature(4..8)
+                        //         featureflag(8..12) reserved(12..20) = 20 bytes
+                        *mpc.add(o+0) = 0;      // MP_PROCESSOR
+                        *mpc.add(o+1) = 0;      // apic id 0
+                        *mpc.add(o+2) = 0x14;   // apic version
+                        *mpc.add(o+3) = 1 | 2;  // enabled | boot processor
+                        wu32(o+4, 0x600);       // cpu signature (family 6)
+                        wu32(o+8, 0x201);       // APIC | FPU
+                        o += 20;
+                        // One ISA bus.
+                        // MpcBus: type(0) busid(1) bustype(2..8) = 8 bytes
+                        *mpc.add(o+0) = 1;      // MP_BUS
+                        *mpc.add(o+1) = 0;      // bus id 0
+                        wb(o+2, b"ISA   ");
+                        o += 8;
+                        // One IOAPIC at 0xFEC00000.
+                        // MpcIoapic: type(0) apicid(1) apicver(2) flags(3) apicaddr(4..8) = 8 bytes
+                        *mpc.add(o+0) = 2;      // MP_IOAPIC
+                        *mpc.add(o+1) = 2;      // ioapic id
+                        *mpc.add(o+2) = 0x14;   // version
+                        *mpc.add(o+3) = 1;      // usable
+                        wu32(o+4, 0xFEC0_0000);
+                        o += 8;
+                        // Legacy ISA IRQ routing INT entries 0..=15.
+                        // MpcIntsrc: type(0) irqtype(1) irqflag(2..4) srcbus(4) srcbusirq(5)
+                        //            dstapic(6) dstirq(7) = 8 bytes
+                        for i in 0..16u8 {
+                            *mpc.add(o+0) = 3;   // MP_INTSRC
+                            *mpc.add(o+1) = 0;   // MP_INT
+                            wu16(o+2, 0);        // irqflag: default (bus conforming)
+                            *mpc.add(o+4) = 0;   // src bus 0 (ISA)
+                            *mpc.add(o+5) = i;   // src bus irq
+                            *mpc.add(o+6) = 2;   // dest ioapic id
+                            *mpc.add(o+7) = i;   // dest ioapic pin
+                            o += 8;
+                        }
+                        // LINT0 = ExtINT, LINT1 = NMI.
+                        // MpcLintsrc: type(0) irqtype(1) irqflag(2..4) srcbusid(4) srcbusirq(5)
+                        //             destapic(6) destapiclint(7) = 8 bytes
+                        *mpc.add(o+0) = 4; *mpc.add(o+1) = 3; wu16(o+2,0); *mpc.add(o+4)=0; *mpc.add(o+5)=0; *mpc.add(o+6)=0; *mpc.add(o+7)=0; o += 8; // ExtINT
+                        *mpc.add(o+0) = 4; *mpc.add(o+1) = 1; wu16(o+2,0); *mpc.add(o+4)=0; *mpc.add(o+5)=0; *mpc.add(o+6)=0xFF; *mpc.add(o+7)=1; o += 8; // NMI
+                        let entry_count: u16 = 1 + 1 + 1 + 16 + 2;
+                        // Config table header (44 bytes).
+                        wb(0, b"PCMP");
+                        wu16(4, o as u16);   // table length
+                        *mpc.add(6) = 4;     // spec
+                        *mpc.add(7) = 0;     // checksum placeholder
+                        wb(8, b"EASYOS  ");  // OEM (8)
+                        wb(16, b"000000000000"); // product id (12)
+                        wu32(28, 0); wu16(32, 0); // oem table ptr/size
+                        wu16(34, entry_count);
+                        wu32(36, 0xFEE0_0000); // local apic addr
+                        wu32(40, 0);
+                        // checksum whole table (offset 7)
+                        let mut sum = 0u8; for i in 0..o { sum = sum.wrapping_add(*mpc.add(i)); }
+                        *mpc.add(7) = 0u8.wrapping_sub(sum);
+                        // Floating pointer (16 bytes) at 0xF0000:
+                        //   signature(4)@0="_MP_", physptr(u32)@4=0xF1000, length(1)@8=1,
+                        //   spec(1)@9=4, checksum(1)@10, feature bytes @11..16 = 0.
+                        wb(0, b"_MP_");
+                        wu32(4, 0xF1000);
+                        *fp.add(8) = 1;   // length (in 16-byte units)
+                        *fp.add(9) = 4;   // MP spec version
+                        *fp.add(10) = 0;  // checksum placeholder
+                        *fp.add(11) = 0; *fp.add(12) = 0; *fp.add(13) = 0; *fp.add(14) = 0; *fp.add(15) = 0;
+                        let mut fsum = 0u8; for i in 0..16 { fsum = fsum.wrapping_add(*fp.add(i)); }
+                        *fp.add(10) = 0u8.wrapping_sub(fsum);
+                    }
                 }
                 // ---- DIRECT vmlinux load (bypass the self-decompressor) ----
                 // The extracted vmlinux ELF has:
