@@ -2796,6 +2796,42 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     // Also clear KASLR flag in loadflags (bit 2 = KASLR_FLAG)
                     *bp.add(0x211) &= !0x04;
                 }
+                // ---- Minimal initramfs (cpio newc with static /init) ----
+                // With acpi=off the ACPI tables are unused, so initrd relocation cannot
+                // hurt. Stage the cpio above the kernel image and point the boot-protocol
+                // ramdisk_image/size at it; setup_arch->reserve_initrd() then unpacks it
+                // and runs /init as PID 1.
+                unsafe {
+                    extern "C" {
+                        static _binary_testprog_initramfs_cpio_start: u8;
+                        static _binary_testprog_initramfs_cpio_end: u8;
+                    }
+                    let istart = &_binary_testprog_initramfs_cpio_start as *const u8;
+                    let iend = &_binary_testprog_initramfs_cpio_end as *const u8;
+                    let ilen = (iend as usize).wrapping_sub(istart as usize);
+                    let initrd_gpa = 0x6000000usize; // 96MiB, above kernel bss
+                    core::ptr::copy_nonoverlapping(istart, base.add(initrd_gpa), ilen);
+                    // type_of_loader (offset 0x210, u8): reserve_initrd() bails out to
+                    // "no initrd provided by bootloader" unless this is nonzero!
+                    *bp.add(0x210) = 0xFF;
+                    core::ptr::write_unaligned(bp.add(0x218) as *mut u32, initrd_gpa as u32);
+                    core::ptr::write_unaligned(bp.add(0x21c) as *mut u32, ilen as u32);
+                    core::ptr::write_unaligned(bp.add(0x22c) as *mut u32, 0xfeff000u32);
+                    let ver = core::ptr::read_unaligned(bp.add(0x206) as *const u16);
+                    if ver < 0x0200 { core::ptr::write_unaligned(bp.add(0x206) as *mut u16, 0x020f); }
+                    // boot protocol validation fields: boot_flag@0x1fe=0xAA55, header@0x202="HdrS"
+                    core::ptr::write_unaligned(bp.add(0x1fe) as *mut u16, 0xAA55);
+                    let hh = core::ptr::read_unaligned(bp.add(0x202) as *const u32);
+                    if hh != 0x53726448 { // "HdrS" little-endian
+                        core::ptr::write_unaligned(bp.add(0x202) as *mut u32, 0x53726448);
+                    }
+                    let got_img = core::ptr::read_unaligned(bp.add(0x218) as *const u32);
+                    serial::write_str("[mk]   bp[0x218]ramdisk_image="); serial::write_hex(got_img as u64);
+                    serial::write_str(" bp[0x21c]size="); serial::write_hex(core::ptr::read_unaligned(bp.add(0x21c) as *const u32) as u64);
+                    serial::write_str("\n[mk]   initramfs staged at 0x6000000 (+type_of_loader) len=");
+                    serial::write_u32(ilen as u32);
+                    serial::write_str("\n");
+                }
                 // ---- Minimal ACPI tables: RSDP -> XSDT -> MADT (one Local APIC) ----
                 // So the kernel finds an APIC (no real firmware tables exist in the guest).
                 unsafe {
