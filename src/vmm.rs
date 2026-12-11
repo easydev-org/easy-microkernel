@@ -386,6 +386,12 @@ fn read_dtr(gdt: bool) -> (u64, u64) {
 }
 
 fn load_vmcs(v: &Vcpu) -> bool {
+    // Ensure we're in VMX operation: another task sharing this CPU may have cleared
+    // CR4.VMXE (create() toggles it around VMXON). Re-set VMXE if needed so vmptrld
+    // does not #UD/#GP.
+    if read_cr4() & (1u64 << 13) == 0 {
+        write_cr4(read_cr4() | (1u64 << 13));
+    }
     let pa = v.vmcs_pa;
     let err: u8;
     unsafe { asm!("vmptrld [{r}]", "setna {e}", r = in(reg) &pa, e = out(reg_byte) err, options(nostack)); }
