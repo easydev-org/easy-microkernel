@@ -358,6 +358,7 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
                 sched::fault_current(0, f.rip, f.error);
                 return;
             }
+            crate::vmm::dump_exit_log();
             let cr3: u64;
             unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)); }
             serial::write_str(" cr3=");
