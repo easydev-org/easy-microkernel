@@ -2894,6 +2894,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 }
                 // ---- Minimal ACPI tables: RSDP -> XSDT -> MADT (one Local APIC) ----
                 // So the kernel finds an APIC (no real firmware tables exist in the guest).
+                // PVH guests (FreeBSD/NetBSD) need a FADT+DSDT to load the ACPI namespace;
+                // Linux boots fine with just the MADT and its ACPI interpreter is unhappy with
+                // a minimal/partial FADT (AE_BAD_ADDRESS), so only add FADT for PVH guests.
+                const PVH_GUEST: bool = false; // true only when booting a FreeBSD/NetBSD PVH guest (keeps Linux ACPI clean)
                 unsafe {
                     let acpi = base.add(0xE0000); // RSDP in the EBDA region (identity-mapped)
                     // RSDP (v2), 36 bytes at 0xE0000
@@ -2917,16 +2921,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let mut sum2 = 0u8; for i in 0..36 { sum2 = sum2.wrapping_add(*rsdp.add(i)); }
                     *rsdp.add(32) = 0u8.wrapping_sub(sum2);
 
-                    // XSDT at 0xE1000: header(36) + one entry (MADT addr)
+                    // XSDT at 0xE1000: header(36) + two entries (MADT, FADT). FreeBSD's ACPI
+                    // subsystem requires a FADT (-> DSDT) to load the namespace; without one it
+                    // faults in AcpiTbLoadNamespace. Linux tolerates the extra FADT.
                     let xsdt = base.add(0xE1000);
                     core::ptr::write_bytes(xsdt, 0, 0x40);
                     let wx = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), xsdt.add(o), v.len()); };
                     wx(0, b"XSDT");
-                    core::ptr::write_unaligned(xsdt.add(4) as *mut u32, 44); // length = 36 + 8
                     *xsdt.add(10) = 0; // checksum placeholder
                     wx(10, b"EASYOS");
                     core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
-                    let mut sx = 0u8; for i in 0..44 { sx = sx.wrapping_add(*xsdt.add(i)); }
+                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // -> FADT
+                    let xlen = if PVH_GUEST { 36+16 } else { 36+8 };
+                    core::ptr::write_unaligned(xsdt.add(4) as *mut u32, xlen as u32);
+                    let mut sx = 0u8; for i in 0..xlen { sx = sx.wrapping_add(*xsdt.add(i)); }
                     *xsdt.add(9) = 0u8.wrapping_sub(sx);
 
                     // MADT at 0xE2000: header(44) + Local APIC entry (8) + IOAPIC? keep minimal.
@@ -2957,6 +2965,37 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let mlen = 44+8+12;
                     let mut sm = 0u8; for i in 0..mlen { sm = sm.wrapping_add(*madt.add(i)); }
                     *madt.add(9) = 0u8.wrapping_sub(sm);
+
+                    // FADT ("FACP") at 0xE3000: ACPI 6.x layout, DSDT -> 0xE4000.
+                    if PVH_GUEST {
+                    let fadt = base.add(0xE3000);
+                    core::ptr::write_bytes(fadt, 0, 0x120);
+                    let wf = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), fadt.add(o), v.len()); };
+                    wf(0, b"FACP");
+                    core::ptr::write_unaligned(fadt.add(4) as *mut u32, 0xF4); // length 244 (rev6 min)
+                    *fadt.add(8) = 6;   // revision (ACPI 6.x)
+                    wf(10, b"EASYOS");
+                    wf(16, b"EASYFADT");  // OEM table id
+                    core::ptr::write_unaligned(fadt.add(36) as *mut u32, 0); // FIRMWARE_CTRL
+                    core::ptr::write_unaligned(fadt.add(40) as *mut u32, 0xE4000); // DSDT (32-bit)
+                    // X_DSDT (u64) at offset 0x8C (140) for ACPI 2.0+.
+                    core::ptr::write_unaligned(fadt.add(140) as *mut u64, 0xE4000);
+                    // SCI interrupt + PM fields: harmless zeros are fine for boot; leave 0.
+                    let mut sf = 0u8; for i in 0..0xF4 { sf = sf.wrapping_add(*fadt.add(i)); }
+                    *fadt.add(9) = 0u8.wrapping_sub(sf);
+
+                    // DSDT at 0xE4000: header only (36 bytes, empty AML) — valid namespace.
+                    let dsdt = base.add(0xE4000);
+                    core::ptr::write_bytes(dsdt, 0, 0x40);
+                    let wd = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), dsdt.add(o), v.len()); };
+                    wd(0, b"DSDT");
+                    core::ptr::write_unaligned(dsdt.add(4) as *mut u32, 36);
+                    *dsdt.add(8) = 2;   // revision
+                    wd(10, b"EASYOS");
+                    wd(16, b"EASYDSDT");
+                    let mut sd = 0u8; for i in 0..36 { sd = sd.wrapping_add(*dsdt.add(i)); }
+                    *dsdt.add(9) = 0u8.wrapping_sub(sd);
+                    } // end PVH_GUEST FADT/DSDT
 
                     // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
                     core::ptr::write_unaligned(bp.add(0x070) as *mut u64, 0xE0000);
@@ -3056,15 +3095,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                                 }
                             }
                             if phys32_entry == 0 { phys32_entry = 0xffffff8020b460 & 0xffff_ffff; }
-                            // hvm_start_info (PVH v1) at GPA 0x20000; memmap + cmdline after.
+                            // hvm_start_info (PVH v1) at GPA 0x20000. Exact v1 layout:
+                            //   @0  magic=0x336ec578  @4  version=1  @8  flags=0
+                            //   @12 nr_modules=0      @16 modlist_paddr=0 (MUST be 0 when nr_modules=0)
+                            //   @24 cmdline_paddr     @32 rsdp_paddr=0
+                            //   @40 memmap_paddr      @48 memmap_entries  @52 reserved
+                            // (Getting @16 wrong made FreeBSD read a bogus modlist and halt with
+                            //  "ERROR: modlist_paddr != 0 but nr_modules == 0".)
                             let si = 0x20000usize;
                             let si_p = base.add(si);
-                            core::ptr::write_bytes(si_p, 0, 0x200);
-                            // magic 0x336ec578, version 1, flags 0, nr_modules 0
-                            core::ptr::write_unaligned(si_p as *mut u32, 0x336e_c578);
-                            core::ptr::write_unaligned(si_p.add(4) as *mut u32, 1);
-                            core::ptr::write_unaligned(si_p.add(8) as *mut u32, 0);
-                            core::ptr::write_unaligned(si_p.add(12) as *mut u32, 0);
+                            core::ptr::write_bytes(si_p, 0, 0x300);
+                            core::ptr::write_unaligned(si_p as *mut u32, 0x336e_c578); // magic
+                            core::ptr::write_unaligned(si_p.add(4) as *mut u32, 1);    // version
+                            core::ptr::write_unaligned(si_p.add(8) as *mut u32, 0);    // flags
+                            core::ptr::write_unaligned(si_p.add(12) as *mut u32, 0);   // nr_modules
+                            core::ptr::write_unaligned(si_p.add(16) as *mut u64, 0);   // modlist_paddr = 0
                             // memmap at 0x20200: low 640K RAM + [1MB, top) RAM
                             let mm = base.add(0x20200);
                             let e820 = |o: usize, addr: u64, size: u64, typ: u32| {
@@ -3073,15 +3118,21 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                                 core::ptr::write_unaligned(mm.add(o+16) as *mut u32, typ);
                                 core::ptr::write_unaligned(mm.add(o+20) as *mut u32, 0);
                             };
-                            e820(0, 0, 0x9_FC00, 1);
-                            e820(24, 0x100000, 0x0FE00000 - 0x100000, 1);
-                            core::ptr::write_unaligned(si_p.add(16) as *mut u64, 0x20200); // memmap_paddr
-                            core::ptr::write_unaligned(si_p.add(20) as *mut u32, 2);       // memmap_entries
+                            // Match easyemu's PVH memmap exactly: low 640K RAM, EBDA/BIOS
+                            // reserved hole, then RAM from 1MiB to the top. FreeBSD's early
+                            // pmap_bootstrap sizes itself from this map; a missing EBDA entry
+                            // or a wrong top changes the page-table layout.
+                            e820(0, 0, 0x9_FC00, 1);          // [0, 640K) RAM
+                            e820(24, 0x9_FC00, 0x400, 2);     // [640K, 640K+1K) reserved (EBDA/BIOS)
+                            e820(48, 0x100000, 0x0FE00000 - 0x100000, 1); // [1MiB, 254MiB) RAM
                             // cmdline at 0x20400
-                            let cmd = b"-h";
+                            let cmd = b"console=comconsole";
                             core::ptr::copy_nonoverlapping(cmd.as_ptr(), base.add(0x20400), cmd.len());
                             *base.add(0x20400+cmd.len()) = 0;
-                            core::ptr::write_unaligned(si_p.add(24) as *mut u64, 0x20400);
+                            core::ptr::write_unaligned(si_p.add(24) as *mut u64, 0x20400); // cmdline_paddr
+                            core::ptr::write_unaligned(si_p.add(32) as *mut u64, 0);       // rsdp_paddr
+                            core::ptr::write_unaligned(si_p.add(40) as *mut u64, 0x20200); // memmap_paddr
+                            core::ptr::write_unaligned(si_p.add(48) as *mut u32, 3);       // memmap_entries
                             // Tell VMM: entry@0x1000, 32-bit PVH mode@0x1008=1, start_info@0x1010.
                             core::ptr::write_unaligned(base.add(0x1000) as *mut u64, phys32_entry);
                             *base.add(0x1008) = 1;
