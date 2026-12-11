@@ -8,13 +8,13 @@ export PATH=/root/.cargo/bin:$PATH
 OUT=build
 mkdir -p "$OUT"
 
-# User-space runtime lives in a SEPARATE repository (easy-userland), not vendored
-# here. Point USERLAND at it (default: sibling checkout ../easy-userland; override
+# User-space runtime lives in a SEPARATE repository (easy-os-userland), not vendored
+# here. Point USERLAND at it (default: sibling checkout ../easy-os-userland; override
 # with the USERLAND env var, e.g. in CI where it is cloned alongside this repo).
-USERLAND="${USERLAND:-$PWD/../easy-userland}"
+USERLAND="${USERLAND:-$PWD/../easy-os-userland}"
 if [ ! -f "$USERLAND/build.sh" ]; then
   echo "[build] ERROR: userland repo not found at $USERLAND" >&2
-  echo "[build]        clone easy-userland next to this repo, or set USERLAND=/path/to/easy-userland" >&2
+  echo "[build]        clone easy-os-userland next to this repo, or set USERLAND=/path/to/easy-os-userland" >&2
   exit 1
 fi
 UL="$USERLAND/build"
