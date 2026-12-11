@@ -354,6 +354,7 @@ pub extern "C" fn isr_dispatch(frame: *mut TrapFrame) {
                 // offending task exactly like a page fault, then return to `iretq`
                 // (the task re-executes the faulting instruction if resumed).
                 serial::write_str(" (user) -> delegate/kill task\n");
+                crate::vmm::dump_exit_log();
                 sched::fault_current(0, f.rip, f.error);
                 return;
             }

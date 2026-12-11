@@ -12,6 +12,38 @@
 //! privileged VT-x instructions and reports the raw exit reason back.
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+// Recent VM-exit ring for post-mortem diagnosis (reason, qual, guest RIP).
+static EXIT_LOG: [AtomicUsize; 48] = [const { AtomicUsize::new(0) }; 48];
+static EXIT_IDX: AtomicUsize = AtomicUsize::new(0);
+
+fn record_exit(reason: u16, qual: u64, rip: u64) {
+    let i = EXIT_IDX.fetch_add(1, Ordering::Relaxed) % 16;
+    EXIT_LOG[i*3].store(reason as usize, Ordering::Relaxed);
+    EXIT_LOG[i*3+1].store(qual as usize, Ordering::Relaxed);
+    EXIT_LOG[i*3+2].store(rip as usize, Ordering::Relaxed);
+}
+
+/// Dump the recent exit ring to the serial console (called on fatal user faults).
+pub fn dump_exit_log() {
+    let idx = EXIT_IDX.load(Ordering::Relaxed);
+    crate::serial::write_str("[mk]   last exits (reason qual rip):\n");
+    let start = idx.saturating_sub(16);
+    for k in start..idx {
+        let i = k % 16;
+        let r = EXIT_LOG[i*3].load(Ordering::Relaxed);
+        let q = EXIT_LOG[i*3+1].load(Ordering::Relaxed);
+        let rip = EXIT_LOG[i*3+2].load(Ordering::Relaxed);
+        crate::serial::write_str("    r=");
+        crate::serial::write_u32(r as u32);
+        crate::serial::write_str(" q=");
+        crate::serial::write_u32((q & 0xffff) as u32);
+        crate::serial::write_str(" rip=");
+        crate::serial::write_hex(rip as u64);
+        crate::serial::write_str("\n");
+    }
+}
 
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 const IA32_VMX_BASIC: u32 = 0x480;
@@ -478,7 +510,9 @@ pub fn run(id: u64) -> Option<u64> {
     if !was_launched {
         unsafe { core::ptr::write_unaligned((v.vmcs_pa + 8) as *mut u32, 1); }
     }
-    Some(v.last_exit_reason & 0xffff)
+    let reason = (v.last_exit_reason & 0xffff) as u16;
+    record_exit(reason, v.last_exit_qual, vmread(0x681e));
+    Some(reason as u64)
 }
 
 // Register-save + VMLAUNCH/VMRESUME. The exit trampoline restores the kernel
