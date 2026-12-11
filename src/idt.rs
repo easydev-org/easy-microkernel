@@ -175,6 +175,8 @@ pub const SYS_TASK_CREATE: u64 = 80; // create task from segments (ELF-agnostic)
 pub const SYS_THREAD_CREATE: u64 = 115; // create a thread sharing the CALLER's address space: entry, stack_top, arg -> tid
 pub const SYS_THREAD_PARK: u64 = 116; // block the current thread until unparked (lost-wakeup-safe)
 pub const SYS_THREAD_UNPARK: u64 = 117; // wake parked thread rdi (or latch a pending unpark)
+pub const SYS_VCPU_MSR_PASSTHRU: u64 = 118; // (cap slot, msr) -> 0; stop intercepting an MSR (L0 virtualizes it)
+pub const SYS_VCPU_SETMSRSHADOW: u64 = 119; // (cap slot, which, val) -> 0; set guest GS/KERNEL_GS/FS shadow
 pub const SYS_SET_SUPERVISOR: u64 = 81; // make caller the fault supervisor of tid rdi (notif slot rsi)
 pub const SYS_FAULT_INFO: u64 = 82; // fault info of faulted task rdi -> u64[3] at rsi (addr,rip,err); returns 1/0
 pub const SYS_TASK_KILL: u64 = 83; // kill task rdi (supervisor action)
@@ -1641,6 +1643,33 @@ fn syscall(f: &mut TrapFrame) {
                 Some(c) => match c.kind {
                     crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
                         Some(h) => { crate::vmm::trap_io(h, port, trap); 0 }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_MSR_PASSTHRU => {
+            let slot = f.rdi as usize;
+            let msr = f.rsi as u32;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => { crate::vmm::msr_passthrough(h, msr); 0 }
+                        None => u64::MAX,
+                    },
+                    _ => u64::MAX,
+                },
+                None => u64::MAX,
+            }
+        }
+        SYS_VCPU_SETMSRSHADOW => {
+            let slot = f.rdi as usize;
+            match unsafe { sched::task_mut_ref(tid).caps.get(slot) } {
+                Some(c) => match c.kind {
+                    crate::cap::ObjKind::Vcpu(id) => match crate::object::vcpu_handle(id) {
+                        Some(h) => { crate::vmm::set_guest_msr_shadow(h, f.rsi as u32, f.rdx); 0 }
                         None => u64::MAX,
                     },
                     _ => u64::MAX,

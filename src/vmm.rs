@@ -171,11 +171,17 @@ pub struct Vcpu {
     pub guest_r13: u64,
     pub guest_r14: u64,
     pub guest_r15: u64,
+    // Guest FS/GS base MSR shadow values (loaded/saved around vmx_enter). KERNEL_GS
+    // has no VMCS field, so we set the physical MSR to the guest's value before
+    // entry and save it back on exit; this makes the guest's `swapgs` correct.
+    pub guest_gs_base: u64,
+    pub guest_kernel_gs: u64,
+    pub guest_fs_base: u64,
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0, guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -229,6 +235,29 @@ pub fn trap_io(id: u64, port: u16, trap: bool) {
         }
     }
 }
+/// Let the guest's read+write of MSR be virtualized by L0 natively (no intercept).
+/// Needed for GS_BASE/KERNEL_GS_BASE so the guest's `swapgs` works (we must NOT
+/// emulate those MSRs; swapgs swaps the hardware MSRs which L0 virtualizes).
+pub fn msr_passthrough(id: u64, msr: u32) {
+    if let Some(v) = vcpu(id) {
+        let base = v.msr_bitmap_pa as *mut u8;
+        // ranges: 0x0000-0x1FFF and 0xC0000000-0xC0001FFF, read half [0..0x800),
+        // write half [0x800..0x1000). One byte per 8 MSRs; bit = msr & 7.
+        let (r_off, w_off): (usize, usize) = if msr < 0x2000 {
+            (0x000 + (msr as usize)/8, 0x800 + (msr as usize)/8)
+        } else if (0xc0000000..0xc0002000).contains(&msr) {
+            (0x400 + ((msr - 0xc0000000) as usize)/8, 0xc00 + ((msr - 0xc0000000) as usize)/8)
+        } else {
+            return;
+        };
+        let bit = 1u8 << (msr & 7);
+        unsafe {
+            *base.add(r_off) &= !bit;
+            *base.add(w_off) &= !bit;
+        }
+    }
+}
+
 pub fn msr_read(msr: u32) -> u64 {
     // Only read MSRs that are safe on the host; return 0 for others (e.g. x2APIC
     // 0x800-0x8ff, which would #GP if rdmsr'd directly in ring 0 and kill the kernel).
@@ -361,6 +390,7 @@ pub fn create() -> Option<u64> {
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
                     host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0,
+                    guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0,
                 };
                 return Some(i as u64);
             }
@@ -480,6 +510,19 @@ pub const VMFAIL: u64 = 0xFFFF;
 /// returns VMFAIL and stashes the VM-instruction-error in `last_exit_qual`.
 /// It performs NO instruction emulation — CPUID/MSR/CR/IO policy lives in the
 /// userland VMM, which reads/writes guest GPRs and the VMCS through syscalls.
+/// Set a guest MSR shadow field (0=GS_BASE,1=KERNEL_GS_BASE,2=FS_BASE) so the
+/// next run() loads KERNEL_GS_BASE into the physical MSR for guest swapgs.
+pub fn set_guest_msr_shadow(id: u64, which: u32, val: u64) {
+    if let Some(v) = vcpu(id) {
+        match which {
+            0 => v.guest_gs_base = val,
+            1 => v.guest_kernel_gs = val,
+            2 => v.guest_fs_base = val,
+            _ => {}
+        }
+    }
+}
+
 pub fn run(id: u64) -> Option<u64> {
     let v = vcpu(id)?;
     if !load_vmcs(v) { return None; }
@@ -498,7 +541,21 @@ pub fn run(id: u64) -> Option<u64> {
         vmwrite(0x4012, ent);
     }
     let was_launched = v.launched != 0;
+    // Guest FS/GS/KERNEL_GS base: GS_BASE and FS_BASE have VMCS fields loaded on
+    // entry, but KERNEL_GS_BASE has none. The guest's `swapgs` (syscall entry)
+    // swaps the PHYSICAL GS_BASE<->KERNEL_GS_BASE MSRs, so the physical
+    // KERNEL_GS_BASE must hold the guest's value across entry. easyos itself does
+    // not use KERNEL_GS_BASE (GS is permanently the per-cpu base), so it is safe
+    // to borrow it: save easyos's, load the guest's, enter, then save the guest's
+    // back (swapgs may have exchanged them) and restore easyos's.
+    let host_kgs = rdmsr(0xc0000102);
+    wrmsr(0xc0000102, v.guest_kernel_gs);
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    // After exit, the physical MSRs may have been swapped by guest swapgs. Save the
+    // guest's GS/KERNEL_GS back into the shadow, then restore easyos's KERNEL_GS.
+    v.guest_gs_base = rdmsr(0xc0000101);
+    v.guest_kernel_gs = rdmsr(0xc0000102);
+    wrmsr(0xc0000102, host_kgs);
     if r == u64::MAX {
         // VM-entry failed. Print raw return, vmcs_pa, load_vmcs result, instr-error.
         crate::serial::write_str("[mk]   VMFAIL r=");
