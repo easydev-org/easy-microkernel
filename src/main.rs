@@ -2782,7 +2782,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0 nokaslr acpi=off lpj=5750000 initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
+                let cmd = b"console=ttyS0 nokaslr acpi=off noapic nolapic lpj=5750000 clocksource=tsc tsc=reliable initcall_debug ignore_loglevel earlyprintk=serial,ttyS0,115200";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2809,7 +2809,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let istart = &_binary_testprog_initramfs_cpio_start as *const u8;
                     let iend = &_binary_testprog_initramfs_cpio_end as *const u8;
                     let ilen = (iend as usize).wrapping_sub(istart as usize);
-                    let initrd_gpa = 0x6000000usize; // 96MiB, above kernel bss
+                    let initrd_gpa = 0x2000000usize; // low, in early-mapped range (skip relocate)
                     core::ptr::copy_nonoverlapping(istart, base.add(initrd_gpa), ilen);
                     // type_of_loader (offset 0x210, u8): reserve_initrd() bails out to
                     // "no initrd provided by bootloader" unless this is nonzero!
@@ -2828,7 +2828,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let got_img = core::ptr::read_unaligned(bp.add(0x218) as *const u32);
                     serial::write_str("[mk]   bp[0x218]ramdisk_image="); serial::write_hex(got_img as u64);
                     serial::write_str(" bp[0x21c]size="); serial::write_hex(core::ptr::read_unaligned(bp.add(0x21c) as *const u32) as u64);
-                    serial::write_str("\n[mk]   initramfs staged at 0x6000000 (+type_of_loader) len=");
+                    serial::write_str("\n[mk]   initramfs staged at 0x2000000 (+type_of_loader) len=");
                     serial::write_u32(ilen as u32);
                     serial::write_str("\n");
                 }
