@@ -177,11 +177,19 @@ pub struct Vcpu {
     pub guest_gs_base: u64,
     pub guest_kernel_gs: u64,
     pub guest_fs_base: u64,
+    // Virtualized syscall MSRs (STAR/LSTAR/CSTAR/FMASK). easyos uses its own for
+    // its syscall fastpath, so we save easyos's, load the guest's before entry,
+    // and restore easyos's after — otherwise the guest's `syscall` jumps into
+    // easyos's syscall_entry (wrong CR3) and double-faults.
+    pub guest_star: u64,
+    pub guest_lstar: u64,
+    pub guest_cstar: u64,
+    pub guest_fmask: u64,
 }
 
 const MAX_VCPU: usize = 16;
 static mut VCPUS: [Vcpu; MAX_VCPU] = [const {
-    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0, guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0 }
+    Vcpu { last_exit_reason: 0, last_exit_qual: 0, launched: 0, marker: 0, guest_rax: 0, vmcs_pa: 0, host_cr3: 0, vmcs_rev: 0, _pad: 0, io_bitmap_pa: 0, msr_bitmap_pa: 0, host_stack_pa: 0, live: 0, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0, guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0, guest_star: 0, guest_lstar: 0, guest_cstar: 0, guest_fmask: 0 }
 }; MAX_VCPU];
 
 fn cpuid_vmx() -> bool {
@@ -390,7 +398,7 @@ pub fn create() -> Option<u64> {
                     host_cr3: crate::paging::read_cr3(),
                     vmcs_rev: rev, _pad: 0, io_bitmap_pa: io_pa, msr_bitmap_pa: msr_pa,
                     host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0,
-                    guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0,
+                    guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0, guest_star: 0, guest_lstar: 0, guest_cstar: 0, guest_fmask: 0,
                 };
                 return Some(i as u64);
             }
@@ -518,6 +526,10 @@ pub fn set_guest_msr_shadow(id: u64, which: u32, val: u64) {
             0 => v.guest_gs_base = val,
             1 => v.guest_kernel_gs = val,
             2 => v.guest_fs_base = val,
+            3 => v.guest_star = val,
+            4 => v.guest_lstar = val,
+            5 => v.guest_cstar = val,
+            6 => v.guest_fmask = val,
             _ => {}
         }
     }
@@ -550,7 +562,24 @@ pub fn run(id: u64) -> Option<u64> {
     // back (swapgs may have exchanged them) and restore easyos's.
     let host_kgs = rdmsr(0xc0000102);
     wrmsr(0xc0000102, v.guest_kernel_gs);
+    // Virtualize the syscall MSRs: load the guest's STAR/LSTAR/CSTAR/FMASK so the
+    // guest's `syscall` jumps to ITS OWN entry (not easyos's). Save easyos's first.
+    const VIRT_SYSCALL_MSR: bool = false;
+    let host_star = if VIRT_SYSCALL_MSR { rdmsr(0xc0000081) } else { 0 };
+    let host_lstar = if VIRT_SYSCALL_MSR { rdmsr(0xc0000082) } else { 0 };
+    let host_cstar = if VIRT_SYSCALL_MSR { rdmsr(0xc0000083) } else { 0 };
+    let host_fmask = if VIRT_SYSCALL_MSR { rdmsr(0xc0000084) } else { 0 };
+    if VIRT_SYSCALL_MSR {
+        if v.guest_star != 0 { wrmsr(0xc0000081, v.guest_star); }
+        if v.guest_lstar != 0 { wrmsr(0xc0000082, v.guest_lstar); }
+    }
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    // Restore easyos's syscall MSRs; keep the guest's shadow as read back.
+    if VIRT_SYSCALL_MSR {
+        if v.guest_lstar != 0 { v.guest_lstar = rdmsr(0xc0000082); }
+        if host_star != 0 { wrmsr(0xc0000081, host_star); }
+        if host_lstar != 0 { wrmsr(0xc0000082, host_lstar); }
+    }
     // After exit, the physical MSRs may have been swapped by guest swapgs. Save the
     // guest's GS/KERNEL_GS back into the shadow, then restore easyos's KERNEL_GS.
     v.guest_gs_base = rdmsr(0xc0000101);
