@@ -605,7 +605,13 @@ pub fn run(id: u64) -> Option<u64> {
     // reliably re-save this field, so we must re-impose our shadow each entry or the
     // guest's next swapgs computes from a stale GS and KERNEL_GS_BASE ends up 0 —
     // which makes the syscall-entry `swapgs` yield GS=0 and fault on %gs.
-    vmwrite(VMCS_GUEST_GS_BASE, v.guest_gs_base);
+    // Re-impose the guest GS_BASE shadow only once it is non-zero. During early boot the shadow is 0
+    // and the ring-3 VMM owns GUEST_GS_BASE (it vmwrites 0x6810 from the guest's WRMSR(GS_BASE)
+    // handler). Unconditionally writing the (still-0) shadow here would clobber the VMM's correct value
+    // right before entry, so the guest would run with GS=0 and fault this_cpu_ptr in the page allocator.
+    if v.guest_gs_base != 0 {
+        vmwrite(VMCS_GUEST_GS_BASE, v.guest_gs_base);
+    }
     let irqs_were_on = crate::cpu::interrupts_enabled();
     crate::cpu::disable_interrupts();
     // Only load the guest's values once it has actually programmed them; before
