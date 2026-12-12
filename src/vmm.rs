@@ -614,6 +614,15 @@ pub fn run(id: u64) -> Option<u64> {
     }
     let irqs_were_on = crate::cpu::interrupts_enabled();
     crate::cpu::disable_interrupts();
+    // Load the guest's KERNEL_GS_BASE into the physical MSR so the guest's user->kernel `swapgs`
+    // (exception/syscall entry) yields the correct kernel per-CPU GS. KERNEL_GS_BASE has no VMCS
+    // field and VM-entry MSR lists aren't honored under nested KVM, so it must be set here every
+    // entry. Save easyos's value and restore it after exit. Without this the guest's #PF/#GP entry
+    // `swapgs` produces a bad GS -> recursive fault in the handler -> double fault as init starts.
+    let host_kgs = rdmsr(0xc0000102);
+    if v.guest_kernel_gs != 0 {
+        wrmsr(0xc0000102, v.guest_kernel_gs);
+    }
     // Only load the guest's values once it has actually programmed them; before
     // that (v.guest_*==0) keep easyos's host values so the guest's early boot
     // (which may still syscall/sysret through its own setup) isn't broken by STAR=0.
@@ -635,6 +644,13 @@ pub fn run(id: u64) -> Option<u64> {
     }
     let pgs = rdmsr(0xc0000101);
     let pkgs = rdmsr(0xc0000102);
+    // The guest's physical KERNEL_GS_BASE may have been swapped by a guest `swapgs`. Preserve the
+    // current physical KGS as the guest's shadow (so the next entry re-loads the right value), then
+    // restore easyos's KERNEL_GS_BASE.
+    if v.guest_kernel_gs != 0 {
+        v.guest_kernel_gs = pkgs;
+    }
+    wrmsr(0xc0000102, host_kgs);
     // Restore easyos's syscall MSRs immediately after the guest exits.
     wrmsr(0xc0000081, host_star);
     wrmsr(0xc0000082, host_lstar);
