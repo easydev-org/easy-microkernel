@@ -2861,7 +2861,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable idle=poll lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0xF0000000:10 root=/dev/vda rw init=/init";
+                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable idle=poll lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0xF0000000:10 root=/dev/vda rw";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
