@@ -619,6 +619,14 @@ pub fn run(id: u64) -> Option<u64> {
         if v.guest_fmask != 0 { wrmsr(0xc0000084, v.guest_fmask); }
     }
     let r = unsafe { vmx_enter(v as *mut Vcpu) };
+    // Capture CR2 immediately after VM-exit: on a guest #PF, CR2 holds the faulting
+    // LINEAR address (not available in any VMCS field). This is pure mechanism —
+    // policy (what to do about it) stays in the ring-3 VMM. Mirrors LAST_PGS/KGS.
+    {
+        let cr2: u64;
+        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nostack)) };
+        LAST_CR2.store(cr2 as usize, Ordering::Relaxed);
+    }
     let pgs = rdmsr(0xc0000101);
     let pkgs = rdmsr(0xc0000102);
     // Restore easyos's syscall MSRs immediately after the guest exits.

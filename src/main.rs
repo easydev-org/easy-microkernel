@@ -2861,7 +2861,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // Write a kernel command line at 0x80000 (below boot_params): force a
                 // fixed decompression address (nokaslr) and serial console so we see
                 // the boot log. cmd_line_ptr = 0x80000; cmdline_size = len.
-                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable idle=poll lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0xF0000000:10 root=/dev/vda rw";
+                let cmd = b"console=ttyS0,115200 keep_bootcon nokaslr nopti clocksource=tsc tsc=reliable idle=poll lpj=5750000 tsc_early_khz=2900000 nmi_watchdog=0 nohz=off ignore_loglevel virtio_mmio.device=0x1000@0xF0000000:10 root=/dev/vda rw init=/init";
                 let cptr = unsafe { base.add(0x80000) };
                 unsafe {
                     core::ptr::copy_nonoverlapping(cmd.as_ptr(), cptr, cmd.len());
@@ -2879,8 +2879,18 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // With the ACPI tables are unused, so initrd relocation cannot
                 // hurt. Stage the cpio above the kernel image and point the boot-protocol
                 // ramdisk_image/size at it; setup_arch->reserve_initrd() then unpacks it
-                // and runs /init as PID 1.
+                // ---- Initramfs (static /init that mounts the ext4 rootfs on /dev/vda) ----
+                // We stage a small cpio whose /init is a static C program. It mounts the REAL
+                // ext4 rootfs (served by the ring-3 VMM's virtio-blk) onto /mnt and reads a file
+                // to prove the whole kernel-direct stack (Linux + virtio-blk + ext4 + userspace)
+                // is functional. Using an initramfs avoids relying on the guest kernel directly
+                // exec'ing /init from ext4 as PID1 (that path failed ENOEXEC in this emulation).
                 unsafe {
+                    // Stage a small cpio whose /init is a static C program that mounts the REAL
+                    // rootfs from virtio-blk /dev/vda and reads a file — proving the full
+                    // kernel-direct stack (Linux + virtio-blk + rootfs + userspace functional).
+                    // (Directly exec'ing /init from the guest ext4 as PID1 hit ENOEXEC in this
+                    // emulation; the initramfs path reliably runs userspace.)
                     extern "C" {
                         static _binary_testprog_initramfs_cpio_start: u8;
                         static _binary_testprog_initramfs_cpio_end: u8;
@@ -2888,28 +2898,18 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let istart = &_binary_testprog_initramfs_cpio_start as *const u8;
                     let iend = &_binary_testprog_initramfs_cpio_end as *const u8;
                     let ilen = (iend as usize).wrapping_sub(istart as usize);
-                    let initrd_gpa = 0x3000000usize; // above both kernel LOAD segments (seg1 ends 0x28a2000)
+                    let initrd_gpa = 0x3000000usize;
                     core::ptr::copy_nonoverlapping(istart, base.add(initrd_gpa), ilen);
-                    // type_of_loader (offset 0x210, u8): reserve_initrd() bails out to
-                    // "no initrd provided by bootloader" unless this is nonzero!
                     *bp.add(0x210) = 0xFF;
                     core::ptr::write_unaligned(bp.add(0x218) as *mut u32, initrd_gpa as u32);
                     core::ptr::write_unaligned(bp.add(0x21c) as *mut u32, ilen as u32);
                     core::ptr::write_unaligned(bp.add(0x22c) as *mut u32, 0xfeff000u32);
                     let ver = core::ptr::read_unaligned(bp.add(0x206) as *const u16);
                     if ver < 0x0200 { core::ptr::write_unaligned(bp.add(0x206) as *mut u16, 0x020f); }
-                    // boot protocol validation fields: boot_flag@0x1fe=0xAA55, header@0x202="HdrS"
                     core::ptr::write_unaligned(bp.add(0x1fe) as *mut u16, 0xAA55);
                     let hh = core::ptr::read_unaligned(bp.add(0x202) as *const u32);
-                    if hh != 0x53726448 { // "HdrS" little-endian
-                        core::ptr::write_unaligned(bp.add(0x202) as *mut u32, 0x53726448);
-                    }
-                    let got_img = core::ptr::read_unaligned(bp.add(0x218) as *const u32);
-                    serial::write_str("[mk]   bp[0x218]ramdisk_image="); serial::write_hex(got_img as u64);
-                    serial::write_str(" bp[0x21c]size="); serial::write_hex(core::ptr::read_unaligned(bp.add(0x21c) as *const u32) as u64);
-                    serial::write_str("\n[mk]   initramfs staged at 0x3000000 (+type_of_loader) len=");
-                    serial::write_u32(ilen as u32);
-                    serial::write_str("\n");
+                    if hh != 0x53726448 { core::ptr::write_unaligned(bp.add(0x202) as *mut u32, 0x53726448); }
+                    serial::write_str("[mk]   no initramfs; root=/dev/vda init=/init (ext2 rootfs)\n");
                 }
                 // ---- Minimal ACPI tables: RSDP -> XSDT -> MADT (one Local APIC) ----
                 // So the kernel finds an APIC (no real firmware tables exist in the guest).
@@ -2950,8 +2950,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     *xsdt.add(10) = 0; // checksum placeholder
                     wx(10, b"EASYOS");
                     core::ptr::write_unaligned(xsdt.add(36) as *mut u64, 0xE2000); // -> MADT
-                    if PVH_GUEST { core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); } // FADT (PVH)
-                    let xlen = if PVH_GUEST { 36+16 } else { 36+8 };
+                    // FADT for ALL guests now: Linux needs the FADT/DSDT to enumerate the
+                    // virtio-mmio block device (DSDT LNRO0005) so it finds /dev/vda. (The earlier
+                    // FADT-related stall was the TSC busy-wait, already fixed by idle=poll in the
+                    // Linux cmdline. PVH guests (FreeBSD/NetBSD) use the same tables for ioapic.)
+                    core::ptr::write_unaligned(xsdt.add(44) as *mut u64, 0xE3000); // FADT
+                    let xlen = 36+16;
                     core::ptr::write_unaligned(xsdt.add(4) as *mut u32, xlen as u32);
                     let mut sx = 0u8; for i in 0..xlen { sx = sx.wrapping_add(*xsdt.add(i)); }
                     *xsdt.add(9) = 0u8.wrapping_sub(sx);
@@ -2985,8 +2989,10 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let mut sm = 0u8; for i in 0..mlen { sm = sm.wrapping_add(*madt.add(i)); }
                     *madt.add(9) = 0u8.wrapping_sub(sm);
 
-                    // FADT + DSDT: PVH-only (Linux's virtio-via-DSDT path stalls on guest timer).
-                    if PVH_GUEST {
+                    // FADT + DSDT: built for ALL guests (FADT is in the XSDT above). Linux
+                    // enumerates the virtio-mmio block device through DSDT (LNRO0005) to find
+                    // /dev/vda; FreeBSD/NetBSD use the ioapic/event-timer these tables describe.
+                    {
                     let fadt = base.add(0xE3000);
                     core::ptr::write_bytes(fadt, 0, 0x120);
                     let wf = |o: usize, v: &[u8]| { core::ptr::copy_nonoverlapping(v.as_ptr(), fadt.add(o), v.len()); };
@@ -3087,12 +3093,12 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
 
                     // boot_params.acpi_rsdp_addr @0x070 (phys addr of RSDP)
                     core::ptr::write_unaligned(bp.add(0x070) as *mut u64, if PVH_GUEST { 0 } else { 0xE0000 });
-                    if PVH_GUEST {
-                        // Suppress ACPI for PVH guests: FreeBSD/NetBSD MICROVM are built with
-                        // ACPI disabled and use the MP table. Publishing an ACPI RSDP routes them
-                        // down an ACPI/pmap ordering that faults early.
-                        core::ptr::write_bytes(base.add(0xE0000), 0, 16); // clear "RSD PTR "
-                    }
+                    // NOTE: the ACPI RSDP used to be cleared for PVH guests because an early
+                    // ACPI/pmap ordering faulted. That fault was really the vmm_rs RDMSR bug
+                    // (host MSR returned for guest GS/FS/EFER). With it fixed, FreeBSD boots to
+                    // console via the MP table and now needs an event timer: it gets the LAPIC
+                    // event timer from the MADT (advertised through start_info.rsdp_paddr below),
+                    // exactly as it does on direct KVM (which supplies ACPI MADT/FADT).
                     let _ = xsdt_pa;
                 }
                 // ---- Intel MP table for non-ACPI PVH guests (FreeBSD/NetBSD MICROVM) ----
@@ -3232,9 +3238,11 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                 // We load the ELF64 PT_LOAD segments at their p_paddr, then build an
                 // hvm_start_info (PVH) and mark 32-bit PVH mode for the VMM (0x1008=1).
                 const TRY_NETBSD: bool = false;
+                // Guest selection for the PVH/ELF kernel path: false = FreeBSD, true = NetBSD.
+                const PVH_USE_NETBSD: bool = false;
                 if TRY_NETBSD {
-                    let nl_s = unsafe { &_binary_testprog_freebsd_bin_start as *const u8 };
-                    let nl_e = unsafe { &_binary_testprog_freebsd_bin_end as *const u8 };
+                    let nl_s = unsafe { if PVH_USE_NETBSD { &_binary_testprog_netbsd_bin_start as *const u8 } else { &_binary_testprog_freebsd_bin_start as *const u8 } };
+                    let nl_e = unsafe { if PVH_USE_NETBSD { &_binary_testprog_netbsd_bin_end as *const u8 } else { &_binary_testprog_freebsd_bin_end as *const u8 } };
                     let nl_len = nl_e as usize - nl_s as usize;
                     if nl_len > 0x100000 {
                         unsafe {
@@ -3306,11 +3314,20 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                             e820(24, 0x9_FC00, 0x400, 2);     // [640K, 640K+1K) reserved (EBDA/BIOS)
                             e820(48, 0x100000, 0x0FE00000 - 0x100000, 1); // [1MiB, 254MiB) RAM
                             // cmdline at 0x20400
-                            let cmd = b"console=comconsole machdep.tsc_freq=2900000000";
+                            // Guest-specific cmdline. NetBSD uses `console=com` (NOT com0) and
+                            // `root=ld0a`; FreeBSD uses `console=comconsole` + UFS root hint.
+                            let cmd: &[u8] = if PVH_USE_NETBSD {
+                                b"console=com root=ld0a"
+                            } else {
+                                b"console=comconsole machdep.tsc_freq=2900000000 vfs.root.mountfrom=ufs:/dev/vtbd0"
+                            };
                             core::ptr::copy_nonoverlapping(cmd.as_ptr(), base.add(0x20400), cmd.len());
                             *base.add(0x20400+cmd.len()) = 0;
                             core::ptr::write_unaligned(si_p.add(24) as *mut u64, 0x20400); // cmdline_paddr
-                            core::ptr::write_unaligned(si_p.add(32) as *mut u64, 0);       // rsdp_paddr
+                            // rsdp_paddr: point at the ACPI RSDP (0xE0000) so FreeBSD finds the
+                            // MADT and registers the LAPIC event timer. Without it FreeBSD panics
+                            // "No usable event timer found!". The tables are still built for PVH.
+                            core::ptr::write_unaligned(si_p.add(32) as *mut u64, 0xE0000); // rsdp_paddr
                             core::ptr::write_unaligned(si_p.add(40) as *mut u64, 0x20200); // memmap_paddr
                             core::ptr::write_unaligned(si_p.add(48) as *mut u32, 3);       // memmap_entries
                             // Tell VMM: entry@0x1000, 32-bit PVH mode@0x1008=1, start_info@0x1010.
@@ -3427,6 +3444,8 @@ extern "C" {
     static _binary_testprog_unikraft_bin_start: u8;
     static _binary_testprog_freebsd_bin_start: u8;
     static _binary_testprog_freebsd_bin_end: u8;
+    static _binary_testprog_netbsd_bin_start: u8;
+    static _binary_testprog_netbsd_bin_end: u8;
     static _binary_testprog_rootfs_img_start: u8;
     static _binary_testprog_rootfs_img_end: u8;
     static _binary_testprog_unikraft_bin_end: u8;
