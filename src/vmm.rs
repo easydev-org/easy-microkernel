@@ -816,10 +816,16 @@ vmx_exit_trampoline:
     mov rdi, [rip + vmr_vcpu]
     movzx rdx, ax
     mov [rdi + 0], rdx        /* last_exit_reason (low 16) */
-    /* Stash the EXIT_QUALIFICATION (0x6400) into last_exit_qual — for IO exits this
-       holds direction/port; for other exits the qualification. */
+    /* For EPT violations (reason 48) stash GUEST_PHYSICAL_ADDRESS (0x2400); else EXIT_QUALIFICATION. */
+    cmp rdx, 48
+    jne 4f
+    mov rax, 0x2400
+    vmread rcx, rax
+    jmp 5f
+4:
     mov rax, 0x6400
     vmread rcx, rax
+5:
     mov [rdi + 8], rcx
     /* Return value = last_exit_reason, NOT the leftover field-id in rax. */
     movzx rax, dx
