@@ -2898,7 +2898,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                     let istart = &_binary_testprog_initramfs_cpio_start as *const u8;
                     let iend = &_binary_testprog_initramfs_cpio_end as *const u8;
                     let ilen = (iend as usize).wrapping_sub(istart as usize);
-                    let initrd_gpa = 0x3000000usize;
+                    let initrd_gpa = 0x6000000usize; // above the decompressed kernel (init_size=0x44c3000 ends ~0x54c3000) so unpacking does not corrupt it
                     core::ptr::copy_nonoverlapping(istart, base.add(initrd_gpa), ilen);
                     *bp.add(0x210) = 0xFF;
                     core::ptr::write_unaligned(bp.add(0x218) as *mut u32, initrd_gpa as u32);
@@ -3344,7 +3344,7 @@ pub extern "C" fn kmain(start_info: u64) -> ! {
                         serial::write_str("[mk]   WARN netbsd not embedded\n");
                     }
                 }
-                const TRY_DIRECT_VMLINUX: bool = true;
+                const TRY_DIRECT_VMLINUX: bool = false;
                 if TRY_DIRECT_VMLINUX {
                     let vl_s = unsafe { &_binary_testprog_fc_vmlinux_bin_start as *const u8 };
                     let vl_e = unsafe { &_binary_testprog_fc_vmlinux_bin_end as *const u8 };
