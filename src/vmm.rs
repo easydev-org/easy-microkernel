@@ -250,6 +250,25 @@ pub fn trap_io(id: u64, port: u16, trap: bool) {
 /// Let the guest's read+write of MSR be virtualized by L0 natively (no intercept).
 /// Needed for GS_BASE/KERNEL_GS_BASE so the guest's `swapgs` works (we must NOT
 /// emulate those MSRs; swapgs swaps the hardware MSRs which L0 virtualizes).
+/// Set (trap=1) or clear (trap=0) the MSR-bitmap bit for `msr` (bit=1 means trap -> VM-exit).
+pub fn trap_msr(id: u64, msr: u32, trap: bool) {
+    if let Some(v) = vcpu(id) {
+        let base = v.msr_bitmap_pa as *mut u8;
+        let (r_off, w_off): (usize, usize) = if msr < 0x2000 {
+            ((msr as usize) / 8, 0x800 + (msr as usize) / 8)
+        } else if (0xc000_0000..0xc000_2000).contains(&msr) {
+            (0x400 + ((msr - 0xc000_0000) as usize) / 8, 0xc00 + ((msr - 0xc000_0000) as usize) / 8)
+        } else {
+            return;
+        };
+        let bit = 1u8 << (msr & 7);
+        unsafe {
+            if trap { *base.add(r_off) |= bit; *base.add(w_off) |= bit; }
+            else { *base.add(r_off) &= !bit; *base.add(w_off) &= !bit; }
+        }
+    }
+}
+
 pub fn msr_passthrough(id: u64, msr: u32) {
     if let Some(v) = vcpu(id) {
         let base = v.msr_bitmap_pa as *mut u8;
@@ -336,7 +355,11 @@ pub fn create() -> Option<u64> {
         // (0x3f8) and other ports are forwarded by KVM to the host. The VMM sets specific
         // trap bits (e.g. RTC 0x70/0x71) via vcpu_trap_io.
         core::ptr::write_bytes(io_pa as *mut u8, 0x00, 8192);
-        core::ptr::write_bytes(msr_pa as *mut u8, 0xff, 4096);
+        // MSR bitmap: 0 = pass-through (native, no exit), 1 = trap. Start all-PASS: trapping every
+        // MSR made each userspace syscall (which reads MSRs like SPEC_CTRL/GS on the entry path)
+        // produce a VM-exit, so init crawled. Only the MSRs we must virtualize are trapped below
+        // (see the trap_msr calls after VMCS setup).
+        core::ptr::write_bytes(msr_pa as *mut u8, 0x00, 4096);
     }
     crate::serial::write_str("[vmm] create: vmclear\n");
     let vpa = vmcs_pa;
@@ -392,6 +415,8 @@ pub fn create() -> Option<u64> {
     vmwrite(VMCS_CTL_IOA, io_pa);
     vmwrite(VMCS_CTL_IOB, io_pa + 4096);
     vmwrite(VMCS_CTL_MSR, msr_pa);
+    // Trap only the MSRs the VMM virtualizes (the rest pass through natively, keeping userspace
+    // syscalls fast). These are applied once the Vcpu entry exists; see trap_virtualized_msrs().
     crate::serial::write_str("[vmm] create: done\n");
 
     for i in 0..MAX_VCPU {
@@ -404,7 +429,19 @@ pub fn create() -> Option<u64> {
                     host_stack_pa, live: 1, guest_esi: 0, guest_rbx: 0, guest_rcx: 0, guest_rdx: 0, guest_rsi: 0, guest_rdi: 0, guest_rbp: 0, guest_r8: 0, guest_r9: 0, guest_r10: 0, guest_r11: 0, guest_r12: 0, guest_r13: 0, guest_r14: 0, guest_r15: 0,
                     guest_gs_base: 0, guest_kernel_gs: 0, guest_fs_base: 0, guest_star: 0, guest_lstar: 0, guest_cstar: 0, guest_fmask: 0,
                 };
-                return Some(i as u64);
+                let id = i as u64;
+                // Trap only the MSRs the ring-3 VMM emulates; all others pass through natively so a
+                // userspace syscall does not VM-exit on every rdmsr/wrmsr (which made init crawl).
+                // EFER(0x80), FS_BASE, GS_BASE, KERNEL_GS_BASE; SYSCALL STAR/LSTAR/CSTAR/FMASK;
+                // TSC (read), APIC_BASE (read), TSC_AUX, TSC_DEADLINE (write).
+                for m in [
+                    0xc000_0080u32, 0xc000_0081, 0xc000_0082, 0xc000_0083, 0xc000_0084,
+                    0xc000_0100, 0xc000_0101, 0xc000_0102, 0xc000_0103,
+                    0x0000_0010, 0x0000_001b, 0x0000_06e0,
+                ] {
+                    trap_msr(id, m, true);
+                }
+                return Some(id);
             }
         }
     }
